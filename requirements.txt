@@ -1,0 +1,15 @@
+# OpenFriday Core Runtime Requirements (Python >= 3.10)
+PyQt6>=6.5.0
+numpy>=1.24.0
+sounddevice>=0.4.6
+Pillow>=10.0.0
+pyautogui>=0.9.54
+pyperclip>=1.8.2
+pywinctl>=0.3
+requests>=2.31.0
+pywin32>=306; sys_platform == "win32"
+
+# Optional enhancements (uncomment or install via extras: pip install -e ".[voice,docs,wayland]")
+# faster-whisper>=1.0.0
+# openpyxl>=3.1.0
+# evdev>=1.6.0; sys_platform == "linux"

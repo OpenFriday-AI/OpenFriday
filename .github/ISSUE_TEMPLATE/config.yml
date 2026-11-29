@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture & Engineering Guidelines (AGENTS.md)
+    url: https://github.com/OpenFriday/OpenFriday/blob/main/AGENTS.md
+    about: Review our strict architectural contracts, 60 FPS rendering rules, and hardware execution specs.
+  - name: Contributing Guidelines (CONTRIBUTING.md)
+    url: https://github.com/OpenFriday/OpenFriday/blob/main/CONTRIBUTING.md
+    about: Check the pre-PR verification checklist and environment setup instructions.
+  - name: Community Discussions
+    url: https://github.com/OpenFriday/OpenFriday/discussions
+    about: Discuss feature ideas, ask setup questions, or share your offline workflows with the community.

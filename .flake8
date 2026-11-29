@@ -1,0 +1,4 @@
+[flake8]
+max-line-length = 127
+extend-ignore = E203,W503
+exclude = .venv,test_venv,build,.git,__pycache__,models,.agents,logs,.lh-harness,lfm3_inference_engines/bin

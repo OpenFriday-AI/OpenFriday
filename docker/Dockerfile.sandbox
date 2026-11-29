@@ -1,0 +1,108 @@
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    DISPLAY=:99 \
+    SCREEN_WIDTH=1280 \
+    SCREEN_HEIGHT=720 \
+    SCREEN_DEPTH=24 \
+    GTK_MODULES=gail:atk-bridge \
+    QT_ACCESSIBILITY=1 \
+    ACCESSIBILITY_ENABLED=1 \
+    NO_AT_BRIDGE=0 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    FRIDAY_LLM_ENDPOINT=http://host.docker.internal:18089 \
+    VIRTUAL_ENV=/opt/sandbox-venv \
+    PATH="/opt/sandbox-venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Core X11 virtual desktop, window manager, noVNC, AT-SPI2 accessibility, OCR, audio, Firefox ESR, and dev tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    wget \
+    git \
+    sudo \
+    procps \
+    xvfb \
+    openbox \
+    x11-utils \
+    x11-xserver-utils \
+    x11vnc \
+    novnc \
+    websockify \
+    xdotool \
+    wmctrl \
+    xclip \
+    xsel \
+    scrot \
+    dbus \
+    dbus-x11 \
+    at-spi2-core \
+    python3-pyatspi \
+    libatk-adaptor \
+    libgail-common \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    tesseract-ocr-spa \
+    pulseaudio \
+    pulseaudio-utils \
+    playerctl \
+    mpv \
+    ffmpeg \
+    firefox-esr \
+    fonts-dejavu-core \
+    fonts-liberation \
+    python3 \
+    python3-pip \
+    python3-venv \
+    python3-tk \
+    python3-dev \
+    libportaudio2 \
+    libgl1 \
+    libglib2.0-0 \
+    libegl1 \
+    libdbus-1-3 \
+    libxkbcommon-x11-0 \
+    libxcb-cursor0 \
+    libxcb-icccm4 \
+    libxcb-image0 \
+    libxcb-keysyms1 \
+    libxcb-render-util0 \
+    libxcb-xinerama0 \
+    && ln -sf /usr/bin/firefox-esr /usr/local/bin/firefox \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create Python venv with --system-site-packages so apt's python3-pyatspi is importable
+RUN python3 -m venv --system-site-packages /opt/sandbox-venv \
+    && /opt/sandbox-venv/bin/pip install --no-cache-dir --upgrade pip \
+    && /opt/sandbox-venv/bin/pip install --no-cache-dir \
+        "Pillow>=10.0.0" \
+        "numpy>=1.24.0" \
+        "pyautogui>=0.9.54" \
+        "pyperclip>=1.8.2" \
+        "pywinctl>=0.3" \
+        "requests>=2.31.0" \
+        "pytest>=8.0" \
+        "pytesseract>=0.3.10" \
+        "openpyxl>=3.1.0" \
+        "mss>=9.0.1" \
+        "PyQt6>=6.5.0" \
+        "sounddevice>=0.4.6"
+
+# Create non-root desktop user with full sudo inside the ephemeral sandbox
+RUN useradd -m -s /bin/bash friday \
+    && echo "friday ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/friday \
+    && chmod 0440 /etc/sudoers.d/friday \
+    && mkdir -p /home/friday/Desktop /home/friday/Downloads /home/friday/Documents /home/friday/Music /home/friday/Pictures /workspace \
+    && chown -R friday:friday /home/friday /workspace
+
+COPY entrypoint.sh /usr/local/bin/sandbox-entrypoint.sh
+RUN chmod +x /usr/local/bin/sandbox-entrypoint.sh
+
+USER friday
+WORKDIR /workspace
+
+EXPOSE 6080 5900
+
+ENTRYPOINT ["/usr/local/bin/sandbox-entrypoint.sh"]
+CMD ["sleep", "infinity"]

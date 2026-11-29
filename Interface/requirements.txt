@@ -1,0 +1,13 @@
+# Friday AI Desktop Assistant Interface Requirements
+# Compatible with Python 3.10+ on Windows, macOS, and Linux
+
+# Recommended Qt Binding (either PyQt6 or PySide6 works)
+PyQt6>=6.5.0
+numpy>=1.24.0
+sounddevice>=0.4.6
+
+# Optional alternative Qt Binding:
+# PySide6>=6.5.0
+
+# For standalone PyInstaller binary builds, install the [dist] extra from the repo root:
+#   pip install -e ".[dist]"

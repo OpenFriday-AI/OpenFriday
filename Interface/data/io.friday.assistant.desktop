@@ -1,0 +1,30 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Friday
+GenericName=AI Desktop Assistant
+Comment=OLED monochrome desktop AI voice assistant with acoustic wave visualizer
+Icon=io.friday.assistant
+Exec=friday-ui %u
+Terminal=false
+Categories=Utility;AudioVideo;Accessibility;ArtificialIntelligence;
+Keywords=ai;assistant;voice;speech;friday;llm;whisper;
+StartupNotify=true
+StartupWMClass=io.friday.assistant
+DBusActivatable=false
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true
+
+Actions=ToggleListening;QuickQuery;
+
+[Desktop Action ToggleListening]
+Name=Listen / Voice Mode
+Name[es]=Escuchar / Modo Voz
+Exec=friday-ui --listen
+Icon=audio-input-microphone
+
+[Desktop Action QuickQuery]
+Name=Quick Query
+Name[es]=Escribir Consulta
+Exec=friday-ui --query-input
+Icon=edit-find

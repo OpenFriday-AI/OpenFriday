@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=64.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "friday-assistant"
+version = "1.0.0"
+description = "OLED monochrome docked desktop AI assistant interface with acoustic wave visualizer"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "OpenFriday Contributors" }
+]
+keywords = ["ai", "assistant", "voice", "pyqt6"]
+dependencies = [
+    "PyQt6>=6.5.0",
+    "numpy>=1.24.0",
+    "sounddevice>=0.4.6",
+]
+
+[project.scripts]
+friday-ui = "interface:main"
+
+[tool.setuptools]
+py-modules = ["interface"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["friday_ui*"]
+
+[tool.setuptools.data-files]
+"share/applications" = ["data/io.friday.assistant.desktop"]
+"share/icons/hicolor/scalable/apps" = ["data/icons/io.friday.assistant.svg"]
+"share/metainfo" = ["data/io.friday.assistant.metainfo.xml"]
+"share/dbus-1/services" = ["data/org.friday.Assistant.service"]

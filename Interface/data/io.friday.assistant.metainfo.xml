@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.friday.assistant</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Friday</name>
+  <summary>Floating local AI assistant with volumetric wave visualizer</summary>
+  <description>
+    <p>
+      Friday is a minimalist, local AI assistant designed for desktop environments.
+      Featuring a sleek translucent floating card and a volumetric wave visualizer, it connects directly to local inference models with low latency.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.friday.assistant.desktop</launchable>
+
+  <provides>
+    <binary>friday-ui</binary>
+    <dbus type="session">org.friday.Assistant</dbus>
+  </provides>
+
+  <categories>
+    <category>Utility</category>
+    <category>AudioVideo</category>
+    <category>Accessibility</category>
+  </categories>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="1.0.0" date="2026-10-31">
+      <description>
+        <p>Initial desktop interface release with cross-platform translucent visualizer.</p>
+      </description>
+    </release>
+  </releases>
+</component>

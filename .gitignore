@@ -1,0 +1,143 @@
+# =============================================================================
+# OpenFriday Master .gitignore
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Operating System Caches & Metadata
+# -----------------------------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.directory
+.fuse_hidden*
+.nfs*
+
+# -----------------------------------------------------------------------------
+# IDEs & Developer Tooling
+# -----------------------------------------------------------------------------
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*.swo
+*.bak
+*.sublime-project
+*.sublime-workspace
+
+# -----------------------------------------------------------------------------
+# Python Caches, Virtual Environments & Packaging
+# -----------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+wheels/
+*.venv/
+.venv/
+venv/
+env/
+ENV/
+test_venv/
+env.bak/
+venv.bak/
+
+# Testing & Linting Caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+
+# -----------------------------------------------------------------------------
+# C++ / Qt6 Build Outputs & Intermediate Files
+# -----------------------------------------------------------------------------
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+
+# Qt Meta-Object Compiler & UI Output
+moc_*.cpp
+moc_*.o
+moc_*.h
+moc_predefs.h
+ui_*.h
+qrc_*.cpp
+
+# QMake & CMake Artifacts
+.qmake.stash
+Makefile.qmake
+*.pro.user
+*.pro.user.*
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+
+# Interface Native Binaries & Build Output
+Interface/build/
+Interface/dist/
+Interface/.tmp/
+Interface/friday_interface
+Interface/friday_interface.exe
+Interface/friday_interface.app
+Interface/openfriday_interface
+
+# -----------------------------------------------------------------------------
+# Scratch Files, Logs, Dumps & External Workspaces
+# -----------------------------------------------------------------------------
+.trash/
+.cache/
+*.log
+logs/
+core.*
+.lh-harness/
+.agents/
+generated_script.py
+scratch_*.py
+*.scratch.py
+lfm3_inference_engines/results/
+*.npz
+Agent-S/
+LongHorizon-Harness/
+OSWorld-V2/
+
+# -----------------------------------------------------------------------------
+# Large Weights & Model Binaries (>1 GB)
+# Strict Invariant: NEVER commit >1 GB weights to Git (AGENTS.md Section 7.1)
+# -----------------------------------------------------------------------------
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+*.weights
+*.ckpt
+models/*
+!models/README.md
+lfm3_inference_engines/bin/

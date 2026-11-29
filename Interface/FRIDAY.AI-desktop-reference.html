@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1e1e1e">
+  <title>FRIDAY.AI — Desktop Assistant</title>
+  <!--
+  FRIDAY.AI DESKTOP IMPLEMENTATION HANDOFF
+  This file is the approved standalone visual reference. The desktop/file-manager area is illustrative;
+  agent actions, file operations, history, and task progress are simulated, not production behavior.
+  When porting to a desktop application, preserve the assistant UI and visual tokens while replacing
+  all simulated behaviors with event-driven native/agent services. See FRIDAY_DESKTOP_IMPLEMENTATION_BRIEF.md.
+  -->
+  <style>
+    :root {
+      color-scheme: dark;
+      --app:#181818;--panel:#1e1e1e;--raised:#272727;--input:#282828;
+      --line:#343434;--line-soft:#2b2b2b;--hover:#303030;
+      --text:#eeeeee;--sub:#b9b9b9;--muted:#909090;--faint:#858585;
+      --accent:#92b1fd;--accent-bg:rgba(135,172,255,.10);
+      --success:#8cd5b1;--danger:#ee9991;--shadow:0 24px 90px #0008;
+    }
+    html[data-theme="light"] {
+      color-scheme:light;
+      --app:#e8e8e7;--panel:#fafaf9;--raised:#f0f0ee;--input:#f0f0ee;
+      --line:#dededb;--line-soft:#e9e9e6;--hover:#eaeae8;
+      --text:#1f1f1f;--sub:#525252;--muted:#707070;--faint:#747474;
+      --accent:#4169a8;--accent-bg:rgba(72,104,171,.09);
+      --success:#32845c;--danger:#be554b;--shadow:0 24px 90px #0002;
+    }
+    *,*:before,*:after{box-sizing:border-box}
+    html,body{height:100%;margin:0;min-width:320px;overflow:hidden}
+    body{background:var(--app);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+    button,input,textarea{font:inherit}button{cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}
+    button:focus-visible,input:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+    svg{display:block;flex-shrink:0}.icon{height:18px;width:18px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+    .shell{height:100dvh;width:100%;display:flex;overflow:hidden}
+    /* The left workspace is illustrative; all interaction happens in the assistant. */
+    .desktop{position:relative;flex:1;min-width:0;overflow:hidden;background:#191a1b}
+    html[data-theme="light"] .desktop{background:#e6e7e8}
+    .system-bar{height:43px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #ffffff12;padding:0 26px;font-size:12px;color:#a6a7a9}
+    .system-bar b{font-weight:600;color:#dbdbdc}.system-bar .system-left,.system-bar .system-right{display:flex;align-items:center;gap:19px}
+    .system-bar .system-right{gap:15px}.system-icon{width:7px;height:7px;border-radius:50%;background:#777}
+    .file-window{position:absolute;width:min(830px,calc(100% - 112px));height:min(600px,calc(100% - 160px));min-height:360px;left:50%;top:51%;transform:translate(-50%,-50%);background:#212121;color:#e8e8e8;border:1px solid #3f3f3f;border-radius:11px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 30px 80px #0006}
+    .file-toolbar{height:58px;flex:none;display:flex;align-items:center;gap:21px;border-bottom:1px solid #343434;padding:0 20px}.traffic{display:flex;gap:8px}.traffic i{display:block;height:10px;width:10px;border-radius:50%;background:#484848;border:1px solid #5e5e5e}.arrows{display:flex;gap:15px;color:#888;font-size:24px}.path{border:1px solid #3b3b3b;border-radius:6px;padding:6px 12px;color:#b3b3b3;display:flex;align-items:center;gap:9px;flex:1;min-width:0;font-size:12px}.path .icon{width:15px;height:15px}.path strong{font-weight:550;color:#e5e5e5}
+    .file-layout{display:flex;flex:1;min-height:0}.file-nav{width:167px;flex:none;border-right:1px solid #333;padding:24px 12px;font-size:12px;color:#aaa}.file-nav .eyebrow{font-size:10px;letter-spacing:.1em;color:#747474;margin:0 12px 14px}.file-nav .place{display:flex;align-items:center;gap:12px;border-radius:6px;padding:9px 11px}.file-nav .place.on{background:#363636;color:#f6f6f6}.file-nav .icon{width:15px;height:15px}
+    .file-main{flex:1;min-width:0;padding:23px 27px}.file-main h2{font-weight:640;letter-spacing:-.5px;font-size:23px;margin:0}.file-main .file-sub{font-size:12px;color:#939393;margin:2px 0 27px}.file-table-head,.file-row{display:grid;grid-template-columns:minmax(0,1fr) 100px 65px;gap:8px;align-items:center}.file-table-head{font-size:11px;color:#979797;border-bottom:1px solid #363636;padding:0 7px 12px}.file-row{position:relative;min-height:46px;border-bottom:1px solid #303030;padding:0 7px;font-size:12px;color:#d7d7d7}.file-row .file-name{min-width:0;display:flex;align-items:center;gap:11px}.file-row .file-name span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file-row .icon{width:15px;height:15px;color:#a2a2a2}.file-row .muted-col{color:#919191}
+    .file-row.focused{background:rgba(130,170,255,.08);outline:1px solid #89aaff;outline-offset:-1px;z-index:1}.file-row.focused:after{content:"";position:absolute;inset:-1px;pointer-events:none;border:1px solid #89aaff;box-shadow:0 0 0 2px #91b2ff16}.focus-label{display:none;position:absolute;right:10px;top:-13px;border:1px solid #6f93d9;background:#2a3448;color:#c8d8ff;padding:3px 8px;border-radius:5px;font-size:10px;z-index:2}.focused .focus-label{display:block}
+    .desktop-caption{position:absolute;left:26px;bottom:23px;color:#85868a;font-size:11px;display:flex;align-items:center;gap:7px}.desktop-caption .icon{height:14px;width:14px}
+    /* The assistant surface */
+    .assistant{width:428px;flex:0 0 428px;background:var(--panel);border-left:1px solid var(--line);height:100%;min-width:0;display:flex;flex-direction:column;position:relative;z-index:2}
+    .header{height:62px;min-height:62px;display:flex;align-items:center;justify-content:space-between;padding:0 14px 0 21px;border-bottom:1px solid var(--line-soft)}
+    .brand{display:flex;align-items:center;gap:10px;min-width:0}.brand-star{height:21px;width:21px;display:grid;place-items:center;color:var(--text)}.brand-star svg{height:19px;width:19px}.brand-word{font-size:13.5px;font-weight:675;letter-spacing:-.25px;white-space:nowrap}.brand-word span{font-weight:500;color:var(--muted)}
+    .header-actions{display:flex;gap:2px;align-items:center}.icon-button{display:grid;place-items:center;border:0;background:transparent;color:var(--muted);width:38px;height:38px;border-radius:9px;flex:none;transition:background .16s,color .16s}.icon-button:hover,.icon-button.selected{background:var(--hover);color:var(--text)}.icon-button.close:hover{background:#f16d6419;color:var(--danger)}
+    .screen-titlebar{padding:19px 24px 10px;min-height:55px;display:flex;align-items:center;justify-content:space-between;gap:12px}.screen-titlebar h1{font-size:14px;letter-spacing:-.1px;font-weight:620;margin:0}.screen-titlebar p{margin:2px 0 0;font-size:11px;color:var(--muted)}
+    .status-chip{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:11px;white-space:nowrap}.status-chip i{height:6px;width:6px;background:var(--muted);border-radius:50%}.status-chip.busy i{background:var(--accent)}
+    .scroll{flex:1;min-height:0;overflow-y:auto;scrollbar-color:#4b4b4b transparent;scrollbar-width:thin;overscroll-behavior:contain}.scroll-content{padding:11px 23px 28px;min-height:100%;display:flex;flex-direction:column}
+    .welcome{display:flex;flex:1;min-height:0;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0 2px 6px}.welcome-orb{width:61px;height:61px;border-radius:50%;background:radial-gradient(circle at 38% 33%,#353941,#24262a 73%);border:1px solid #606678;box-shadow:0 0 0 4px #8795b409,inset 0 1px #ffffff19;position:relative;color:#f2f3f5;display:grid;place-items:center;cursor:pointer;transition:transform .17s,box-shadow .17s}.welcome-orb:before{content:"";position:absolute;inset:7px;border:1px solid #9298a8;border-radius:50%;opacity:.7}.welcome-orb:hover{transform:scale(1.05);box-shadow:0 0 0 6px #829edf16}.welcome-orb svg{height:20px;width:20px;position:relative}.welcome h2{font-size:21px;font-weight:600;letter-spacing:-.65px;margin:25px 0 5px}.welcome p{font-size:13px;color:var(--muted);line-height:1.6;margin:0 0 28px;max-width:285px}.suggestions{width:100%;display:flex;flex-direction:column;gap:7px;max-width:355px}.suggestion{width:100%;display:flex;align-items:center;gap:13px;text-align:left;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--sub);min-height:47px;padding:0 13px;font-size:12.5px;transition:background .16s,color .16s}.suggestion:hover{background:var(--raised);color:var(--text)}.suggestion .icon{color:var(--muted);width:16px;height:16px}.suggestion span{flex:1}.suggestion .arrow{width:14px;height:14px;color:var(--faint)}
+    .timeline-date{text-align:center;color:var(--faint);font-size:11px;margin:5px 0 23px}.turn{display:flex;gap:10px;align-items:flex-start;margin-bottom:23px}.turn.user{justify-content:flex-end}.user-bubble{max-width:calc(100% - 32px);border-radius:13px;padding:11px 14px;background:var(--raised);color:var(--text);font-size:13px;line-height:1.55;overflow-wrap:anywhere}.assistant-avatar{height:24px;width:24px;flex:none;display:grid;place-items:center;color:var(--text);margin-top:1px}.assistant-avatar svg{width:17px;height:17px}.assistant-message{min-width:0;flex:1}.assistant-message p{margin:1px 0 10px;color:var(--text);font-size:13px;line-height:1.65}.assistant-message .muted{color:var(--muted);font-size:12px}.message-tools{display:flex;gap:8px;margin:3px 0 14px}.inline-button{border:0;background:transparent;color:var(--muted);font-size:11.5px;padding:5px 8px 5px 0;display:flex;gap:6px;align-items:center;border-radius:5px}.inline-button:hover{color:var(--text)}.inline-button .icon{width:13px;height:13px}
+    .task{border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden;margin-top:13px}.task-top{display:flex;align-items:start;gap:10px;padding:13px 14px 11px}.task-icon{width:19px;height:19px;color:var(--muted);margin-top:2px}.task-heading{min-width:0;flex:1}.task-heading strong{font-weight:590;display:block;font-size:12.5px;color:var(--text)}.task-heading small{display:block;color:var(--muted);font-size:11px;margin-top:2px}.task-state{font-size:10.5px;color:var(--muted);white-space:nowrap;margin-top:2px}.task-state.waiting{color:var(--accent)}.task-state.done{color:var(--success)}
+    .progress{height:2px;background:var(--line);margin:0 14px}.progress i{height:100%;display:block;background:var(--sub);transition:width .3s ease}.task-row{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:10px 14px 9px}.step-now{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--sub);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.step-now .icon{height:13px;width:13px}.text-button{display:flex;gap:5px;align-items:center;border:0;background:transparent;color:var(--muted);font-size:11px;padding:4px 0 4px 7px;white-space:nowrap}.text-button:hover{color:var(--text)}.text-button .icon{height:13px;width:13px;transition:transform .15s}.text-button[aria-expanded="true"] .icon{transform:rotate(180deg)}
+    .steps{margin:0;padding:4px 14px 11px;list-style:none;border-top:1px solid var(--line-soft)}.steps li{display:flex;gap:8px;align-items:center;min-height:28px;color:var(--muted);font-size:11px}.steps .icon{height:13px;width:13px}.steps li.current{color:var(--text)}.steps li.finished .icon{color:var(--success)}.steps li>span{flex:1}.steps em{font-style:normal;color:var(--faint);font-size:10px}
+    .task-controls{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--line-soft);padding:9px 12px 9px 14px}.task-controls .hint{font-size:10px;color:var(--muted);max-width:140px;line-height:1.3}.control-group{display:flex;gap:6px}.control{min-height:31px;display:flex;gap:6px;align-items:center;padding:0 10px;border:1px solid var(--line);border-radius:7px;color:var(--sub);background:var(--raised);font-size:11px}.control .icon{width:13px;height:13px}.control:hover{background:var(--hover);color:var(--text)}.control.danger:hover{color:var(--danger)}
+    .approval{padding:12px 14px;border-top:1px solid var(--line-soft)}.approval-title{font-size:12px;font-weight:590;margin:0 0 5px}.approval-desc{font-size:11px;color:var(--muted);margin:0 0 12px}.approval-actions{display:flex;justify-content:flex-end;gap:7px}.primary-action{background:var(--text);color:var(--panel);border:1px solid var(--text);border-radius:7px;padding:6px 12px;font-size:11px;font-weight:620;min-height:31px}.primary-action:hover{opacity:.84}
+    .answer-note{font-size:11px;color:var(--muted);margin-top:11px}.answer-note .icon{display:inline-block;vertical-align:middle;width:12px;height:12px;margin-right:4px}
+    .history-list{display:flex;flex-direction:column;gap:2px}.history-item{width:100%;border:0;background:transparent;text-align:left;color:var(--text);display:flex;align-items:center;gap:13px;border-radius:9px;padding:12px 10px;min-height:59px}.history-item:hover{background:var(--raised)}.history-item>.icon{height:17px;width:17px;color:var(--muted)}.history-item .item-copy{flex:1;min-width:0}.history-item strong{font-size:12.5px;font-weight:550;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.history-item small{display:block;color:var(--muted);font-size:11px;margin-top:1px}.history-item .icon:last-child{height:14px;width:14px}.history-label{font-size:11px;color:var(--muted);margin:4px 0 12px}.back-row{padding:0 0 10px;display:flex;align-items:center}.back-link{border:0;background:none;color:var(--muted);display:flex;align-items:center;gap:6px;font-size:12px;padding:5px 0}.back-link:hover{color:var(--text)}.back-link .icon{height:15px;width:15px;transform:rotate(180deg)}
+    /* Composer stays anchored; no second input or floating chat box. */
+    .footer{flex:none;border-top:1px solid var(--line-soft);padding:13px 15px 13px;background:var(--panel)}.composer{position:relative;border:1px solid #414141;border-radius:12px;padding:11px 10px 9px 13px;background:var(--input);transition:border-color .16s}html[data-theme="light"] .composer{border-color:#d6d6d2}.composer:focus-within{border-color:var(--muted)}
+    .composer textarea{display:block;width:100%;height:43px;min-height:43px;max-height:124px;resize:none;border:0;outline:0;background:transparent;color:var(--text);padding:0;font-size:13px;line-height:1.55;overflow:auto}.composer textarea::placeholder{color:var(--muted)}.composer textarea:focus-visible{outline:0}.composer-bottom{display:flex;justify-content:space-between;align-items:center;gap:7px}.compose-left,.compose-right{display:flex;align-items:center;gap:3px}.compose-left button{border:0;border-radius:6px;background:transparent;color:var(--muted);height:33px;padding:0 7px;display:flex;align-items:center;gap:6px;font-size:11px}.compose-left button:hover,.compose-left button.on{background:var(--hover);color:var(--text)}.compose-left .icon{height:15px;width:15px}.send,.microphone{height:33px;width:33px;border-radius:50%;border:0;display:grid;place-items:center}.send{background:transparent;color:var(--sub)}.send:not(:disabled):hover{background:var(--hover);color:var(--text)}.microphone{background:var(--text);color:var(--panel);margin-left:3px}.microphone:hover{opacity:.86}.microphone.active{background:var(--accent);color:#111827;box-shadow:0 0 0 5px var(--accent-bg)}.microphone .icon,.send .icon{height:17px;width:17px}
+    .attachment{max-width:100%;width:max-content;display:flex;align-items:center;gap:7px;background:var(--raised);border:1px solid var(--line);border-radius:6px;color:var(--sub);padding:5px 5px 5px 9px;font-size:11px;margin:0 0 9px}.attachment span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:215px}.attachment button{border:0;background:transparent;color:var(--muted);display:grid;place-items:center;padding:3px}.attachment .icon{height:13px;width:13px}
+    .footer-help{margin:7px 3px 0;display:flex;align-items:center;justify-content:space-between;gap:9px;font-size:10px;color:var(--faint)}.footer-help .shortcut{white-space:nowrap}.footer-help span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .popover{display:none;position:absolute;z-index:5;left:16px;right:16px;bottom:143px;border:1px solid var(--line);border-radius:12px;background:var(--raised);padding:15px;box-shadow:var(--shadow)}.popover.open{display:block}.popover h3{font-size:12px;margin:0 0 4px;font-weight:620}.popover p{font-size:11px;line-height:1.6;color:var(--muted);margin:0 0 11px}.popover .switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px}.popover-close{position:absolute;right:8px;top:8px;width:28px;height:28px}
+    .toggle{height:22px;width:38px;flex:none;border-radius:20px;border:1px solid #636363;background:#4b4b4b;position:relative;padding:0}.toggle:after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;background:#fff;border-radius:50%;transition:transform .16s}.toggle[aria-checked="true"]{background:#6482be;border-color:#6482be}.toggle[aria-checked="true"]:after{transform:translateX(16px)}
+    .settings-layer{display:none;position:absolute;inset:0;z-index:10;background:#0006}.settings-layer.open{display:block}.settings{position:absolute;right:0;top:0;bottom:0;width:min(360px,100%);background:var(--panel);border-left:1px solid var(--line);padding:20px 19px;overflow:auto;box-shadow:var(--shadow)}.settings-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:30px}.settings h2{font-size:17px;margin:0;font-weight:650}.setting-label{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);margin:23px 0 9px;font-weight:620}.theme-select{border:1px solid var(--line);border-radius:8px;padding:4px;display:flex;gap:3px}.theme-select button{border:0;flex:1;border-radius:5px;background:transparent;color:var(--muted);min-height:31px;font-size:12px}.theme-select button.on{background:var(--raised);color:var(--text)}.setting-row{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:14px 0;border-bottom:1px solid var(--line-soft)}.setting-row strong{font-size:12px;font-weight:550}.setting-row small{display:block;color:var(--muted);font-size:11px;margin-top:3px;line-height:1.45}.settings-note{font-size:11px;line-height:1.7;color:var(--muted);margin-top:24px}.settings-note strong{color:var(--sub);font-weight:550}
+    .toast{position:absolute;bottom:152px;left:50%;transform:translate(-50%,8px);border:1px solid var(--line);color:var(--text);background:var(--raised);border-radius:9px;padding:9px 13px;font-size:11.5px;width:max-content;max-width:calc(100% - 32px);box-shadow:0 12px 40px #0004;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:12;text-align:center}.toast.visible{opacity:1;transform:translate(-50%,0)}
+    .reopen{display:none;position:fixed;right:23px;bottom:22px;border:1px solid #525252;background:#272727;color:#eeeeee;border-radius:12px;padding:12px 16px;font-size:12px;font-weight:600;align-items:center;gap:10px;z-index:6;box-shadow:0 12px 32px #0006}.reopen svg{height:17px;width:17px}.reopen:hover{background:#333}.shell.closed .assistant{display:none}.shell.closed .reopen{display:flex}
+    .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+    .no-motion *, .no-motion *:before,.no-motion *:after{animation:none!important;transition:none!important}
+    @media(max-width:1050px){.assistant{flex-basis:414px;width:414px}.file-window{width:calc(100% - 58px)}.file-nav{width:132px}.file-table-head,.file-row{grid-template-columns:minmax(0,1fr) 79px 55px}}
+    @media(max-width:760px){.desktop{display:none}.assistant{width:100%;flex:1;border-left:0}.header{height:59px;min-height:59px}.scroll-content{padding:10px 20px 25px}.screen-titlebar{padding:17px 21px 8px}.footer{padding:11px 12px 13px}.popover{bottom:141px;left:12px;right:12px}.shell.closed .desktop{display:block}.shell.closed .desktop .file-window{display:none}.shell.closed .desktop-caption{display:none}.reopen{right:17px;bottom:17px}}
+    @media(max-height:760px){.scroll-content{padding-top:4px}.welcome{padding-bottom:10px}.welcome h2{margin-top:17px}.welcome p{margin-bottom:16px}.timeline-date{margin-bottom:15px}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+  </style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-star" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 1.8c1.2 6.1 3.1 8 9.2 10.2-6.1 1.2-8 3.1-9.2 10.2C10.8 16.1 8.9 14.2 2.8 12 8.9 10.8 10.8 7.9 12 1.8Z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 14.4l1.6 1.2-2 3.4-1.9-.7a8.7 8.7 0 0 1-2.2 1.3l-.4 2h-4l-.4-2a8.7 8.7 0 0 1-2.2-1.3l-1.9.7-2-3.4 1.6-1.2a8.4 8.4 0 0 1 0-2.8l-1.6-1.2 2-3.4 1.9.7a8.7 8.7 0 0 1 2.2-1.3l.4-2h4l.4 2a8.7 8.7 0 0 1 2.2 1.3l1.9-.7 2 3.4-1.6 1.2a8.4 8.4 0 0 1 0 2.8Z" transform="translate(0 -1) scale(1 .98)"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7V5Z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v11H3V7Z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h4"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.2"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0 1 5M20 4v6h-6"/></symbol>
+</svg>
+<div class="shell" id="shell">
+  <section class="desktop" aria-label="Illustrative desktop workspace">
+    <div class="system-bar"><div class="system-left"><b>Files</b><span>Activities</span></div><div class="system-right"><span class="system-icon"></span><span>9:41</span></div></div>
+    <div class="file-window" aria-hidden="true">
+      <div class="file-toolbar"><div class="traffic"><i></i><i></i><i></i></div><div class="arrows"><span>‹</span><span>›</span></div><div class="path"><svg class="icon"><use href="#i-folder"/></svg><strong>Home</strong><span>/</span><span>Downloads</span></div></div>
+      <div class="file-layout"><div class="file-nav"><div class="eyebrow">PLACES</div><div class="place"><svg class="icon"><use href="#i-clock"/></svg>Recent</div><div class="place"><svg class="icon"><use href="#i-folder"/></svg>Home</div><div class="place"><svg class="icon"><use href="#i-folder"/></svg>Documents</div><div class="place on"><svg class="icon"><use href="#i-folder"/></svg>Downloads</div></div><div class="file-main"><h2>Downloads</h2><p class="file-sub" id="file-count">7 items</p><div class="file-table-head"><span>Name</span><span>Modified</span><span>Size</span></div><div id="file-list"></div></div></div>
+    </div>
+    <div class="desktop-caption"><svg class="icon"><use href="#i-info"/></svg>Illustrative workspace · no computer access</div>
+  </section>
+  <aside class="assistant" id="assistant" aria-label="FRIDAY.AI assistant">
+    <header class="header">
+      <div class="brand"><span class="brand-star"><svg><use href="#i-star"/></svg></span><span class="brand-word">FRIDAY<span>.AI</span></span></div>
+      <div class="header-actions">
+        <button class="icon-button" type="button" id="new-button" title="New conversation" aria-label="New conversation"><svg class="icon"><use href="#i-plus"/></svg></button>
+        <button class="icon-button" type="button" id="history-button" title="Conversation history" aria-label="Conversation history"><svg class="icon"><use href="#i-clock"/></svg></button>
+        <button class="icon-button" type="button" id="settings-button" title="Settings" aria-label="Open settings"><svg class="icon"><use href="#i-settings"/></svg></button>
+        <button class="icon-button close" type="button" id="close-button" title="Close Friday" aria-label="Close assistant"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+    </header>
+    <div class="screen-titlebar"><div><h1 id="page-title">New conversation</h1><p id="page-subtitle">Ask anything, or start with a task</p></div><span class="status-chip" id="status-chip"><i></i><span id="header-status">Idle</span></span></div>
+    <div class="scroll" id="scroll"><main class="scroll-content" id="content"></main></div>
+    <div class="popover" id="context-popover" role="dialog" aria-label="Screen context options">
+      <button class="icon-button popover-close" id="context-close" aria-label="Close screen context"><svg class="icon"><use href="#i-x"/></svg></button>
+      <h3>Screen context</h3><p>This design can display a sample focus outline. Access to your real screen is not enabled.</p>
+      <div class="switch-row"><span>Show sample highlight</span><button class="toggle" id="context-toggle" role="switch" aria-checked="true" aria-label="Show sample highlight"></button></div>
+    </div>
+    <footer class="footer">
+      <div class="composer">
+        <div id="attachment-slot"></div>
+        <label for="message" class="sr-only">Message Friday</label>
+        <textarea id="message" rows="2" placeholder="Ask Friday anything…" aria-label="Message Friday"></textarea>
+        <div class="composer-bottom"><div class="compose-left">
+          <button id="attach-button" type="button" title="Attach a file" aria-label="Attach a file"><svg class="icon"><use href="#i-plus"/></svg></button>
+          <button id="screen-button" type="button" title="Screen context settings" aria-expanded="false" aria-controls="context-popover"><svg class="icon"><use href="#i-monitor"/></svg><span id="screen-label">Screen</span></button>
+        </div><div class="compose-right">
+          <button id="send-button" type="button" class="send" aria-label="Send message" title="Send message" disabled><svg class="icon"><use href="#i-up"/></svg></button>
+          <button id="mic-button" type="button" class="microphone" aria-label="Start voice input" title="Voice input"><svg class="icon"><use href="#i-mic"/></svg></button>
+        </div></div>
+      </div>
+      <input id="file-input" class="sr-only" tabindex="-1" type="file" accept=".txt,.md,.pdf,.png,.jpg,.jpeg,.csv,.docx,.xlsx">
+      <div class="footer-help"><span id="footer-status">Interface only · AI not connected</span><span class="shortcut">Ctrl / ⌘ + K</span></div>
+    </footer>
+    <div class="settings-layer" id="settings-layer"><section class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-heading">
+      <div class="settings-head"><h2 id="settings-heading">Settings</h2><button class="icon-button" id="settings-close" aria-label="Close settings"><svg class="icon"><use href="#i-x"/></svg></button></div>
+      <div class="setting-label">Appearance</div><div class="theme-select" role="group" aria-label="Appearance"><button data-theme-choice="dark" class="on">Dark</button><button data-theme-choice="light">Light</button></div>
+      <div class="setting-label">Interaction</div>
+      <div class="setting-row"><div><strong>Target highlights</strong><small>Outline focused items in the sample desktop</small></div><button class="toggle" id="setting-highlights" role="switch" aria-checked="true" aria-label="Target highlights"></button></div>
+      <div class="setting-row"><div><strong>Reduce motion</strong><small>Disable nonessential interface animations</small></div><button class="toggle" id="setting-motion" role="switch" aria-checked="false" aria-label="Reduce motion"></button></div>
+      <p class="settings-note"><strong>About this interface</strong><br>FRIDAY.AI is a front-end prototype. Messages, file changes, and computer actions are illustrative. No external AI or desktop-control service is connected.</p>
+    </section></div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </aside>
+  <button class="reopen" id="reopen-button" type="button" aria-label="Open Friday assistant"><svg class="icon"><use href="#i-star"/></svg> Open Friday</button>
+</div>
+<script>
+(() => {
+  'use strict';
+  const el = id => document.getElementById(id);
+  const svg = (id,cls='icon') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+  const esc = str => String(str).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const steps = ['Opened Downloads','Identified 3 invoices','Prepared a new folder','Confirm the change'];
+  const files=[
+    {name:'Invoice_2034.pdf',kind:'file',modified:'Today',size:'124 KB',invoice:true},
+    {name:'presentation-final.pdf',kind:'file',modified:'Today',size:'2.4 MB'},
+    {name:'Invoice_Oct.pdf',kind:'file',modified:'Yesterday',size:'83 KB',invoice:true},
+    {name:'IMG_0218.jpg',kind:'file',modified:'Yesterday',size:'1.2 MB'},
+    {name:'receipt-2026.pdf',kind:'file',modified:'Oct 28',size:'64 KB',invoice:true},
+    {name:'notes.txt',kind:'file',modified:'Oct 27',size:'9 KB'},
+    {name:'wallpaper.png',kind:'file',modified:'Oct 22',size:'4.9 MB'}
+  ];
+  let theme='dark';try{theme=localStorage.getItem('friday-theme')||'dark'}catch(_){}
+  const state={view:'chat',session:'new',question:'',reply:'',followups:[],task:'none',step:0,details:false,highlights:false,reduced:false,attachment:null,listening:false,theme,sessionKey:null,history:[]};
+  document.documentElement.dataset.theme=state.theme;
+  let timer=null,toastTimer=null,recognition=null,previousFocus=null;
+  function notify(message){const t=el('toast');t.textContent=message;t.classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('visible'),2800)}
+  function stopTimer(){clearTimeout(timer);timer=null}
+  function scrollEnd(){requestAnimationFrame(()=>{el('scroll').scrollTop=el('scroll').scrollHeight})}
+  function fileList(){
+    const done=state.session==='downloads'&&state.task==='completed';
+    const items=done?[{name:'Invoices',kind:'folder',modified:'Just now',size:'3 items'},...files.filter(f=>!f.invoice)]:files;
+    el('file-count').textContent=items.length+' items';
+    el('file-list').innerHTML=items.map((f,i)=>{
+      const focused=state.session==='downloads'&&state.task==='working'&&state.highlights&&f.invoice&&f.name==='Invoice_Oct.pdf';
+      return `<div class="file-row ${focused?'focused':''}"><div class="file-name">${svg(f.kind==='folder'?'folder':'file')}<span>${esc(f.name)}</span></div><span class="muted-col">${esc(f.modified)}</span><span class="muted-col">${esc(f.size)}</span>${focused?'<span class="focus-label">Friday focusing</span>':''}</div>`;
+    }).join('');
+  }
+  function taskMarkup(){
+    const status={working:'Working',paused:'Paused',awaiting:'Needs approval',completed:'Completed',stopped:'Stopped'}[state.task]||'Ready';
+    const statusClass=state.task==='completed'?'done':state.task==='awaiting'?'waiting':'';
+    const percent=state.task==='completed'?100:state.task==='awaiting'?75:state.task==='stopped'?state.step*25:state.step*25;
+    const now={working:steps[Math.min(state.step,2)],paused:'Task paused',awaiting:'Ready for your review',completed:'3 files grouped into Invoices',stopped:'Task stopped'}[state.task];
+    return `<section class="task" aria-label="Computer task"><div class="task-top">${svg('folder','icon task-icon')}<div class="task-heading"><strong>Organize Downloads</strong><small>3 invoice files · proposed folder</small></div><span class="task-state ${statusClass}" role="status" aria-live="polite">${status}</span></div>
+      <div class="progress" aria-label="Task progress"><i style="width:${percent}%"></i></div>
+      <div class="task-row"><span class="step-now">${svg('circle')} ${esc(now)}</span><button class="text-button" type="button" data-action="details" aria-expanded="${state.details}">${state.details?'Hide steps':'View steps'} ${svg('chevron')}</button></div>
+      ${state.details?`<ol class="steps">${steps.map((s,i)=>`<li class="${i<state.step||state.task==='completed'?'finished':i===state.step?'current':''}">${svg(i<state.step||state.task==='completed'?'check':'circle')}<span>${esc(s)}</span>${i===state.step&&state.task==='working'?'<em>Current</em>':''}</li>`).join('')}</ol>`:''}
+      ${state.task==='awaiting'?`<div class="approval"><p class="approval-title">Review before applying</p><p class="approval-desc">Move 3 matching files into a new “Invoices” folder.</p><div class="approval-actions"><button class="control" data-action="stop">Cancel</button><button class="primary-action" data-action="approve">Approve changes</button></div></div>`:''}
+      ${['working','paused','stopped','completed'].includes(state.task)?`<div class="task-controls"><span class="hint">Example only · no files changed</span><div class="control-group">${state.task==='working'?`<button class="control" data-action="pause">${svg('pause')} Pause</button><button class="control danger" data-action="stop">${svg('stop')} Stop</button>`:''}${state.task==='paused'?`<button class="control" data-action="resume">${svg('play')} Resume</button><button class="control danger" data-action="stop">${svg('stop')} Stop</button>`:''}${['completed','stopped'].includes(state.task)?`<button class="control" data-action="rerun">${svg('rotate')} Run again</button>`:''}</div></div>`:''}
+    </section>`;
+  }
+  function chatMarkup(){
+    if(state.session==='new')return `<section class="welcome"><button class="welcome-orb" type="button" data-action="voice" aria-label="Start voice input" title="Speak to Friday"><svg><use href="#i-star"/></svg></button><h2>How can I help?</h2><p>Ask a question, give me a task, or talk it through.</p><div class="suggestions"><button class="suggestion" data-action="sample-downloads">${svg('folder')}<span>Organize my Downloads</span>${svg('arrow','icon arrow')}</button><button class="suggestion" data-action="sample-screen">${svg('monitor')}<span>Help me with this screen</span>${svg('arrow','icon arrow')}</button><button class="suggestion" data-action="sample-notes">${svg('file')}<span>Summarize a document</span>${svg('arrow','icon arrow')}</button></div></section>`;
+    const replies=state.followups.map(m=>`<div class="turn user"><div class="user-bubble">${esc(m)}</div></div><div class="turn assistant"><span class="assistant-avatar">${svg('star')}</span><div class="assistant-message"><p class="muted">Message added to this interface. Connect an AI provider to receive a real answer.</p></div></div>`).join('');
+    const body=state.session==='downloads'?taskMarkup():state.session==='screen'?`<p class="answer-note">${svg('info')} Screen access is off. You can explore the context control below to see the visual outline example.</p>`:'';
+    return `<div class="timeline-date">Today</div><div class="turn user"><div class="user-bubble">${esc(state.question)}</div></div><div class="turn assistant"><span class="assistant-avatar">${svg('star')}</span><div class="assistant-message"><p>${esc(state.reply)}</p><div class="message-tools"><button type="button" class="inline-button" data-action="copy">${svg('copy')} Copy</button></div>${body}</div></div>${replies}`;
+  }
+  function historyMarkup(){return `<div class="back-row"><button class="back-link" data-action="back">${svg('arrow')} Back to conversation</button></div><p class="history-label">Recent conversations</p>${state.history.length?`<div class="history-list">${state.history.map(h=>`<button class="history-item" data-open="${esc(h.id)}">${svg('clock')}<span class="item-copy"><strong>${esc(h.title)}</strong><small>${esc(h.detail)}</small></span>${svg('arrow')}</button>`).join('')}</div>`:`<div style="padding:36px 10px;text-align:center;color:var(--muted);font-size:12px;line-height:1.7">No conversations yet.<br>Start a conversation and it will appear here.</div>`}`}
+  function updateStatus(){
+    const history=state.view==='history';
+    el('page-title').textContent=history?'History':state.session==='new'?'New conversation':state.session==='downloads'?'Organize Downloads':state.session==='screen'?'Screen assistance':state.session==='notes'?'Meeting notes':'Conversation';
+    el('page-subtitle').textContent=history?'Your recent activity':state.session==='new'?'Ask anything, or start with a task':state.session==='downloads'?'Desktop task': 'Chat with Friday';
+    el('header-status').textContent=state.session==='downloads'&&state.task==='working'?'Working':state.session==='downloads'&&state.task==='awaiting'?'Review':state.session==='downloads'&&state.task==='paused'?'Paused':'Ready';
+    el('status-chip').classList.toggle('busy',state.session==='downloads'&&state.task==='working');
+    el('history-button').classList.toggle('selected',history);el('history-button').setAttribute('aria-pressed',String(history));
+    el('screen-button').classList.toggle('on',state.highlights);el('context-toggle').setAttribute('aria-checked',String(state.highlights));el('setting-highlights').setAttribute('aria-checked',String(state.highlights));el('setting-motion').setAttribute('aria-checked',String(state.reduced));
+    document.body.classList.toggle('no-motion',state.reduced);
+    document.querySelectorAll('[data-theme-choice]').forEach(b=>b.classList.toggle('on',b.dataset.themeChoice===state.theme));
+    el('footer-status').textContent=state.listening?'Listening · browser microphone': 'Interface only · AI not connected';
+  }
+  function render(){el('content').innerHTML=state.view==='history'?historyMarkup():chatMarkup();updateStatus();fileList()}
+  function addHistory(kind,title,detail){const id=state.sessionKey||`${kind}-${Date.now()}`;state.sessionKey=id;state.history=state.history.filter(h=>h.id!==id);state.history.unshift({id,title,detail,kind,question:state.question,reply:state.reply,followups:[...state.followups],task:state.task,step:state.step});}
+  function remember(){const h=state.history.find(x=>x.id===state.sessionKey);if(h){h.question=state.question;h.reply=state.reply;h.followups=[...state.followups];h.task=state.task;h.step=state.step;}}
+  function openHistory(id){const h=state.history.find(x=>x.id===id);if(!h)return;stopTimer();state.view='chat';state.session=h.kind;state.sessionKey=h.id;state.question=h.question;state.reply=h.reply;state.followups=[...h.followups];state.task=h.task==='working'?'paused':h.task;state.step=h.step;state.details=false;remember();render();el('scroll').scrollTop=0;}
+  function loadExample(which){
+    stopTimer();state.view='chat';state.session=which;state.sessionKey=null;state.followups=[];state.details=false;state.step=0;
+    if(which==='downloads'){state.question='Can you organize my Downloads and put the invoices in one folder?';state.reply='I found three invoice files. I’ll prepare the changes and ask for your approval before applying anything.';state.task='working';addHistory(which,'Organize Downloads','Example workflow');scheduleNext();}
+    if(which==='screen'){state.question='Can you help me with this screen?';state.reply='I can guide you through what’s visible. For now, the desktop on the left is an illustrative workspace.';state.task='none';addHistory(which,'Help with this screen','Example conversation');}
+    if(which==='notes'){state.question='Can you summarize my meeting notes?';state.reply='Attach the document you want summarized. File selection is available here; analysis requires a connected AI service.';state.task='none';addHistory(which,'Summarize meeting notes','Example conversation');}
+    render();el('scroll').scrollTop=0;
+  }
+  function scheduleNext(){stopTimer();if(state.session!=='downloads'||state.task!=='working')return;timer=setTimeout(()=>{if(state.task!=='working')return;state.step++;if(state.step>=3){state.task='awaiting';state.step=3;notify('Review required before changes');}render();if(state.task==='working')scheduleNext();remember()},2400)}
+  function newConversation(){if(state.task==='working'){state.task='paused';remember()}stopTimer();state.session='new';state.sessionKey=null;state.task='none';state.view='chat';state.question='';state.reply='';state.followups=[];state.attachment=null;el('file-input').value='';el('message').value='';renderAttachment();el('send-button').disabled=true;closeContext();render();el('scroll').scrollTop=0;el('message').focus()}
+  function runAction(action){
+    if(action==='voice'){toggleMicrophone();return}
+    if(action==='sample-downloads'){loadExample('downloads');return}
+    if(action==='sample-screen'){loadExample('screen');return}
+    if(action==='sample-notes'){loadExample('notes');el('file-input').click();return}
+    if(action==='back'){state.view='chat';render();return}
+    if(action==='details'){state.details=!state.details;render();return}
+    if(action==='pause'&&state.task==='working'){state.task='paused';stopTimer();notify('Task paused')}
+    if(action==='resume'&&state.task==='paused'){state.task='working';scheduleNext();notify('Task resumed')}
+    if(action==='stop'&&['working','paused','awaiting'].includes(state.task)){state.task='stopped';stopTimer();notify('Task stopped')}
+    if(action==='approve'&&state.task==='awaiting'){state.task='completed';state.step=4;notify('Example completed; no real files changed')}
+    if(action==='rerun'){loadExample('downloads');return}
+    if(action==='copy'){const text=state.reply;if(navigator.clipboard?.writeText){navigator.clipboard.writeText(text).then(()=>notify('Copied response')).catch(()=>notify('Unable to copy'));}else notify('Clipboard is unavailable');return}
+    remember();render();
+  }
+  function renderAttachment(){el('attachment-slot').innerHTML=state.attachment?`<div class="attachment">${svg('file')}<span>${esc(state.attachment.name)}</span><button id="remove-attachment" aria-label="Remove attached file" title="Remove file">${svg('x')}</button></div>`:''}
+  function send(){const message=el('message').value.trim();if(!message&&!state.attachment)return;const text=message||`Attached ${state.attachment.name}`;el('message').value='';el('send-button').disabled=true;state.attachment=null;el('file-input').value='';renderAttachment();
+    if(state.session==='new'){
+      if(/(download|invoice|organize)/i.test(text)){loadExample('downloads');state.question=text;render()}
+      else{stopTimer();state.session='custom';state.sessionKey=null;state.view='chat';state.question=text;state.reply='This interface is ready for an AI connection. Your message appears here, but no model has been called.';state.followups=[];addHistory('custom',text.length>36?text.slice(0,33)+'…':text,'New conversation');render()}
+    }else{state.view='chat';state.followups.push(text);remember();render()}
+    scrollEnd();
+  }
+  function closeContext(){el('context-popover').classList.remove('open');el('screen-button').setAttribute('aria-expanded','false')}
+  function toggleContext(){const open=!el('context-popover').classList.contains('open');el('context-popover').classList.toggle('open',open);el('screen-button').setAttribute('aria-expanded',String(open))}
+  function toggleHighlights(){state.highlights=!state.highlights;render();notify(state.highlights?'Target highlights on':'Target highlights off')}
+  function openSettings(){previousFocus=document.activeElement;closeContext();el('settings-layer').classList.add('open');el('settings-close').focus()}
+  function closeSettings(){el('settings-layer').classList.remove('open');if(previousFocus?.isConnected)previousFocus.focus()}
+  function toggleMicrophone(){
+    if(state.listening){recognition?.stop();return}
+    const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!SpeechRecognition){notify('Voice input is not supported by this browser. Use the text field.');return}
+    try{recognition=new SpeechRecognition();recognition.lang=navigator.language||'en-US';recognition.interimResults=true;recognition.continuous=false;
+      recognition.onstart=()=>{state.listening=true;el('mic-button').classList.add('active');el('mic-button').setAttribute('aria-label','Stop voice input');updateStatus()};
+      recognition.onresult=e=>{let transcript='';for(let i=0;i<e.results.length;i++)transcript+=e.results[i][0].transcript;el('message').value=transcript;el('send-button').disabled=!transcript.trim()};
+      recognition.onerror=e=>{if(e.error!=='no-speech')notify('Microphone error: '+e.error.replaceAll('-',' '))};
+      recognition.onend=()=>{state.listening=false;el('mic-button').classList.remove('active');el('mic-button').setAttribute('aria-label','Start voice input');updateStatus()};
+      recognition.start();
+    }catch(_){notify('The microphone could not be started')}
+  }
+  el('new-button').addEventListener('click',newConversation);
+  el('history-button').addEventListener('click',()=>{state.view=state.view==='history'?'chat':'history';render();el('scroll').scrollTop=0});
+  el('settings-button').addEventListener('click',openSettings);
+  el('settings-close').addEventListener('click',closeSettings);
+  el('settings-layer').addEventListener('click',e=>{if(e.target===el('settings-layer'))closeSettings()});
+  el('close-button').addEventListener('click',()=>{stopTimer();closeContext();el('shell').classList.add('closed');el('reopen-button').focus()});
+  el('reopen-button').addEventListener('click',()=>{el('shell').classList.remove('closed');if(state.task==='working')scheduleNext();el('message').focus()});
+  el('content').addEventListener('click',e=>{const action=e.target.closest('[data-action]');if(action){runAction(action.dataset.action);return}const open=e.target.closest('[data-open]');if(open)openHistory(open.dataset.open)});
+  el('attach-button').addEventListener('click',()=>el('file-input').click());
+  el('file-input').addEventListener('change',()=>{state.attachment=el('file-input').files[0]||null;renderAttachment();el('send-button').disabled=!state.attachment&&!el('message').value.trim();if(state.attachment)notify('File selected; not uploaded')});
+  el('attachment-slot').addEventListener('click',e=>{if(e.target.closest('#remove-attachment')){state.attachment=null;el('file-input').value='';renderAttachment();el('send-button').disabled=!el('message').value.trim()}});
+  el('screen-button').addEventListener('click',toggleContext);el('context-close').addEventListener('click',closeContext);el('context-toggle').addEventListener('click',toggleHighlights);
+  el('setting-highlights').addEventListener('click',toggleHighlights);
+  el('setting-motion').addEventListener('click',()=>{state.reduced=!state.reduced;render()});
+  document.querySelectorAll('[data-theme-choice]').forEach(b=>b.addEventListener('click',()=>{state.theme=b.dataset.themeChoice;document.documentElement.dataset.theme=state.theme;try{localStorage.setItem('friday-theme',state.theme)}catch(_){}updateStatus()}));
+  el('message').addEventListener('input',()=>{el('send-button').disabled=!el('message').value.trim()&&!state.attachment});
+  el('message').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
+  el('send-button').addEventListener('click',send);el('mic-button').addEventListener('click',toggleMicrophone);
+  document.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();el('shell').classList.remove('closed');state.view='chat';render();el('message').focus()}
+    if(e.key==='Escape'){if(el('settings-layer').classList.contains('open'))closeSettings();else closeContext();if(state.listening)recognition?.stop()}
+    if(el('settings-layer').classList.contains('open')&&e.key==='Tab'){
+      const focusables=[...el('settings-layer').querySelectorAll('button:not(:disabled)')];const first=focusables[0],last=focusables[focusables.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}
+    }
+  });
+  render();
+})();
+</script>
+</body>
+</html>

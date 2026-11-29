@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=64.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openfriday"
+version = "1.0.0"
+description = "OpenFriday — Offline-first multimodal desktop AI assistant with OLED sidebar UI and local GGUF inference"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "OpenFriday Contributors" }
+]
+keywords = ["ai", "assistant", "voice", "desktop", "llama-cpp", "pyqt6"]
+dependencies = [
+    "PyQt6>=6.5.0",
+    "numpy>=1.24.0",
+    "sounddevice>=0.4.6",
+    "Pillow>=10.0.0",
+    "pyautogui>=0.9.54",
+    "pyperclip>=1.8.2",
+    "pywinctl>=0.3",
+    "requests>=2.31.0",
+    "pywin32>=306; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+voice = [
+    "faster-whisper>=1.0.0",
+]
+docs = [
+    "openpyxl>=3.1.0",
+]
+wayland = [
+    "evdev>=1.6.0; sys_platform == 'linux'",
+]
+dev = [
+    "pytest>=8.0",
+    "flake8>=7.0",
+]
+dist = [
+    "pyinstaller>=6.4.0",
+]
+
+[project.scripts]
+openfriday = "friday_bridge.cli:main"
+friday-ui = "Interface.interface:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["friday_bridge*", "friday_harness*", "Interface*", "lfm3_inference_engines*"]

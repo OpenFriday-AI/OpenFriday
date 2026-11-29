@@ -1,0 +1,18 @@
+services:
+  jarvis-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile.sandbox
+    container_name: jarvis-sandbox
+    network_mode: "host"
+    shm_size: "2gb"
+    environment:
+      - DISPLAY=:99
+      - SCREEN_WIDTH=1280
+      - SCREEN_HEIGHT=720
+      - SCREEN_DEPTH=24
+      - FRIDAY_LLM_ENDPOINT=http://127.0.0.1:18089
+    volumes:
+      # Mount repository into /workspace so tests and live probes run against latest code
+      - "..:/workspace"
+    restart: unless-stopped

@@ -1,0 +1,901 @@
+"""Production FRIDAY.AI desktop window backed by the shared agent controller."""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+try:
+    from PyQt6.QtCore import QEvent, QLocale, Qt, QTimer, pyqtSignal, pyqtSlot
+    from PyQt6.QtWidgets import QFileDialog, QMenu, QWidget
+except ImportError:
+    from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, Signal as pyqtSignal, Slot as pyqtSlot
+    from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
+
+from ..core.config import ConfigManager
+from ..core.conversation_history import (
+    Conversation, Exchange, MAX_CONVERSATIONS, MAX_TURNS, TERMINAL_STATUSES,
+    load_history, save_history,
+)
+from ..core.native_response import visible_reply
+from ..core.request_context import (
+    ATTACHMENT_EXTENSIONS,
+    probe_screen_capture_permission,
+    screen_capture_unavailable_reason,
+)
+from ..core.state import AssistantState
+from ..core.task_model import ApprovalRequest, TaskSession, _sanitize_stream_text
+from ..core.workers import HarnessExecutionWorker
+from ..core.xdg import XDGPaths
+from .assistant_window import AssistantWindow
+from .desktop_view import ApprovalView, DesktopView, HistoryEntry, MessageView, StepView, TaskView
+
+_RUNNING_STATUSES = frozenset({"active", "running", "working"})
+_STEP_STATES = {"active": "current", "running": "current", "blocked": "failed"}
+_DISPLAY_STATUSES = {
+    "done": "Completed", "failed": "Failed", "blocked": "Blocked",
+    "cancelled": "Stopped", "interrupted": "Interrupted",
+}
+_DOWNLOADS_PROMPT = (
+    "List the invoice files in my Downloads folder and suggest which files belong together. "
+    "Only read file names. Do not move, rename, create, or delete any files."
+)
+
+
+class DesktopAssistantWindow(AssistantWindow):
+    """Own the conversation surface while sharing the agent, IPC, and pill lifecycle."""
+
+    SIDEBAR_WIDTH = DesktopView.SIDEBAR_WIDTH
+    LEFT_SEAM_WIDTH = 0
+    _screen_probe_done = pyqtSignal(bool, str, bool)
+
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        config_manager: ConfigManager | None = None,
+        history_path: Path | None = None,
+    ) -> None:
+        self.desktop: DesktopView | None = None
+        super().__init__(parent, config_manager)
+        self.setWindowTitle("FRIDAY.AI")
+        self.setMinimumSize(1, 1)
+
+        self._history_path = (
+            Path(history_path) if history_path is not None
+            else XDGPaths.get_state_dir() / "conversations.json"
+        )
+        self._conversations = load_history(self._history_path)
+        self._conversation_id: str | None = None
+        self._task_owners: dict[str, tuple[Conversation, Exchange]] = {}
+        self._history_visible = False
+        self._attachments: tuple[str, ...] = ()
+        self._share_screen = False
+        self._voice_draft = False
+        self._speech_engine = None
+        self._standalone_text = ""
+        self._next_turn: Exchange | None = None
+        self._stopped_task: str | None = None
+        self._approval_owner: str | None = None
+        self._approval_id: str | None = None
+        self._approval_deadline = 0.0
+        self._desktop_theme: str | None = None
+        self._history_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FridayHistory")
+        self._write_future = None
+        self._shutting_down = False
+
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(24)
+        self._render_timer.timeout.connect(self._render_conversation)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(300)
+        self._save_timer.timeout.connect(self._persist_history)
+        self._approval_timeout = QTimer(self)
+        self._approval_timeout.setSingleShot(True)
+        self._approval_timeout.timeout.connect(self._expire_approval)
+        self._position_save_timer = QTimer(self)
+        self._position_save_timer.setSingleShot(True)
+        self._position_save_timer.setInterval(350)
+        self._position_save_timer.timeout.connect(self._save_window_position)
+
+        # Keep the old controls for legacy controller methods and IPC, off the
+        # native layout and out of the focus chain.
+        for legacy in (self._top_spacer, self._body_widget):
+            self._root_layout.removeWidget(legacy)
+            legacy.hide()
+        self.desktop = DesktopView(self)
+        self._root_layout.addWidget(self.desktop, 1)
+        self.desktop.setVisible(not self.is_collapsed)
+        self._connect_desktop()
+        self._screen_probe_done.connect(self._on_screen_probe_done)
+        self._sync_desktop_preferences()
+        if self.config.screen_context_always_on and self._screen_context_available:
+            self._share_screen = True
+            self.desktop.set_preferences(screen_enabled=True, screen_always_on=True)
+            QTimer.singleShot(250, lambda: self._verify_screen_permission_async(silent_on_ok=True))
+        self._render_conversation()
+        self._update_pill_animation()
+
+        header = self.desktop.findChild(QWidget, "desktopHeader")
+        header.installEventFilter(self)
+
+    def _connect_desktop(self) -> None:
+        view = self.desktop
+        view.new_requested.connect(self._new_conversation)
+        view.history_requested.connect(self._toggle_history)
+        view.back_requested.connect(self._toggle_history)
+        view.conversation_requested.connect(self._open_conversation)
+        view.close_requested.connect(self.close)
+        view.voice_requested.connect(self._request_voice)
+        view.attachment_requested.connect(self._select_attachments)
+        view.attachment_removed.connect(self._remove_attachment)
+        view.screen_changed.connect(self._set_screen_sharing)
+        view.setting_changed.connect(self._update_preference)
+        view.screen_permission_check_requested.connect(
+            lambda: self._verify_screen_permission_async(silent_on_ok=False)
+        )
+        view.submitted.connect(self._submit)
+        view.suggestion_requested.connect(self._suggestion)
+        view.approval_decided.connect(self._resolve_active_approval)
+        view.task_action.connect(self._task_action)
+
+    # Native window lifecycle
+
+    def _compute_sidebar_width(self) -> int:
+        return min(self.SIDEBAR_WIDTH, max(1, self._available_screen_rect().width()))
+
+    def _compute_expanded_height(self) -> int:
+        available = self._available_screen_rect().height()
+        if self.config.dock_mode == "floating":
+            return min(available, max(480, int(available * 0.86)))
+        return max(1, available)
+
+    def paintEvent(self, event) -> None:
+        if self.desktop is None or self.is_collapsed:
+            super().paintEvent(event)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._stealth_hidden:
+            self._stealth_hidden = False
+            self._stealth_was_visible = False
+        if self.desktop is not None:
+            if self.config.dock_mode == "right":
+                self.snap_to_right(persist=False)
+            self._update_pill_animation()
+
+    def hideEvent(self, event) -> None:
+        if self.desktop is not None:
+            self.desktop.dismiss_overlay()
+            if not self._stealth_hidden:
+                self.cancel_pending_approval()
+                if self.wave.state == AssistantState.LISTENING:
+                    self.set_state(AssistantState.IDLE)
+                self._stop_speech()
+            self._update_pill_animation()
+        super().hideEvent(event)
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        if self.desktop is not None and self.config.dock_mode == "floating" and not self.is_collapsed:
+            self._position_save_timer.start()
+
+    def _save_window_position(self) -> None:
+        if self.config.dock_mode == "floating" and not self.is_collapsed:
+            self.config_manager.update(floating_x=self.x(), floating_y=self.y())
+
+    def set_collapsed(self, collapsed: bool, animate: bool = True, persist: bool = True) -> None:
+        super().set_collapsed(collapsed, animate and not self.config.reduced_motion, persist)
+        self._sync_native_visibility()
+
+    def _on_collapse_anim_finished(self) -> None:
+        super()._on_collapse_anim_finished()
+        self._sync_native_visibility()
+
+    def _sync_native_visibility(self) -> None:
+        if self.desktop is None:
+            return
+        self._top_spacer.hide()
+        self._body_widget.hide()
+        self.desktop.setVisible(not self.is_collapsed)
+        self._update_pill_animation()
+
+    def _update_pill_animation(self) -> None:
+        if self.isVisible() and self.is_collapsed and not self.config.reduced_motion:
+            if not self.anim_timer.isActive():
+                self.last_frame_time = time.perf_counter()
+                self.anim_timer.start()
+        else:
+            self.anim_timer.stop()
+
+    def eventFilter(self, watched, event) -> bool:
+        if (
+            self.desktop is not None and watched.objectName() == "desktopHeader"
+            and event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.config.dock_mode == "floating"
+        ):
+            handle = self.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                return True
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event) -> None:
+        if self.desktop is not None and not self.is_collapsed:
+            if event.key() == Qt.Key.Key_Escape:
+                if self.desktop.dismiss_overlay():
+                    return
+                if self._approval_id is not None:
+                    self._resolve_active_approval(self._approval_id, False)
+                elif self.wave.state == AssistantState.LISTENING:
+                    self.set_state(AssistantState.IDLE)
+                else:
+                    self.close()
+                return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        if self.is_collapsed:
+            super().contextMenuEvent(event)
+            return
+        menu = QMenu(self)
+        menu.addAction(self.tr("Settings"), self.desktop.open_settings)
+        if self.config.dock_mode == "right":
+            menu.addAction(self.tr("Float sidebar"), lambda: self._on_dock_mode_selected("floating"))
+        else:
+            menu.addAction(self.tr("Dock to right edge"), lambda: self.snap_to_right())
+        menu.addAction(self.tr("Collapse to pill"), self.toggle_collapsed)
+        language = menu.addMenu(self.tr("Voice reply language"))
+        for key, name in (("auto", self.tr("Automatic")), ("en", "English"), ("es", "Español")):
+            item = language.addAction(name, lambda _checked=False, key=key: self._on_language_selected(key))
+            item.setCheckable(True)
+            item.setChecked(self.config.language == key)
+        wave = menu.addMenu(self.tr("Compact wave style"))
+        for style, name in enumerate(("Whisper", "Chromatic", "Harmonic", "Braided"), start=1):
+            item = wave.addAction(self.tr(name), lambda _checked=False, style=style: self.set_wave_style(style))
+            item.setCheckable(True)
+            item.setChecked(style == self.get_wave_style())
+        speech = menu.addAction(self.tr("Speak voice replies"))
+        speech.setCheckable(True)
+        speech.setChecked(self.config.voice_replies)
+        speech.toggled.connect(lambda enabled: self.config_manager.update(voice_replies=enabled))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+    def focus_input(self) -> None:
+        if self.is_collapsed:
+            self.set_collapsed(False, animate=False)
+        if self.desktop is None:
+            super().focus_input()
+        else:
+            if self.isVisible() and self.windowHandle() is not None:
+                self.windowHandle().requestActivate()
+            self.desktop.focus_input()
+
+    def _toggle_settings_popover(self) -> None:
+        if self.desktop is None:
+            super()._toggle_settings_popover()
+        else:
+            if self.is_collapsed:
+                self.set_collapsed(False, animate=False)
+            self.desktop.open_settings()
+
+    # Settings, composition, and worker input
+
+    def _on_config_changed(self, cfg) -> None:
+        super()._on_config_changed(cfg)
+        if self.desktop is not None:
+            self._sync_desktop_preferences()
+            self._update_pill_animation()
+
+    def _sync_desktop_preferences(self) -> None:
+        if self._desktop_theme != self.config.theme:
+            self.desktop.set_theme(self.config.theme)
+            self._desktop_theme = self.config.theme
+        reason = screen_capture_unavailable_reason()
+        self._screen_context_available = not reason
+        if not self._screen_context_available and self._share_screen:
+            self._share_screen = False
+        elif self.config.screen_context_always_on and self._screen_context_available:
+            self._share_screen = True
+        self.desktop.set_preferences(
+            highlights=self.config.hud_enabled,
+            reduced_motion=self.config.reduced_motion,
+            screen_enabled=self._share_screen,
+            screen_always_on=self.config.screen_context_always_on and self._screen_context_available,
+        )
+        reduce_hud_motion = getattr(self.action_hud, "set_reduced_motion", None)
+        if callable(reduce_hud_motion):
+            reduce_hud_motion(self.config.reduced_motion)
+        self.desktop.set_screen_available(not reason, reason)
+
+    def _update_preference(self, key: str, value: Any) -> None:
+        if key == "highlights":
+            self._on_hud_toggled(bool(value))
+        elif key == "screen_context_always_on":
+            enabled = bool(value) and self._screen_context_available
+            self.config_manager.update(screen_context_always_on=enabled)
+            self._set_screen_sharing(enabled)
+            if enabled:
+                self._verify_screen_permission_async(silent_on_ok=False)
+        elif key in {"theme", "reduced_motion"}:
+            self.config_manager.update(**{key: value})
+
+    def _verify_screen_permission_async(self, *, silent_on_ok: bool = False) -> None:
+        """Probe desktop screen capture permission off the UI thread."""
+        if self._shutting_down or not self._screen_context_available:
+            return
+
+        def _probe() -> None:
+            ok, msg = probe_screen_capture_permission()
+            if not self._shutting_down:
+                self._screen_probe_done.emit(ok, msg, silent_on_ok)
+
+        self._history_writer.submit(_probe)
+
+    @pyqtSlot(bool, str, bool)
+    def _on_screen_probe_done(self, ok: bool, message: str, silent_on_ok: bool) -> None:
+        if self.desktop is None or self._shutting_down:
+            return
+        if ok:
+            if not silent_on_ok:
+                self.desktop.show_notice(self.tr("Screen context permission verified."))
+        else:
+            self.desktop.show_notice(message)
+
+    def _set_screen_sharing(self, enabled: bool) -> None:
+        self._share_screen = enabled and self._screen_context_available
+        self.desktop.set_preferences(screen_enabled=self._share_screen)
+        self._sync_task_views()
+
+    def _select_attachments(self) -> None:
+        patterns = " ".join(f"*{extension}" for extension in ATTACHMENT_EXTENSIONS)
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, self.tr("Attach a file"), "", self.tr("Supported files ({0})").format(patterns),
+        )
+        selected = tuple(dict.fromkeys((*self._attachments, *paths)))
+        if len(selected) > 4:
+            self.desktop.show_notice(self.tr("Select up to four files per message."))
+        self._attachments = selected[:4]
+        self.desktop.set_attachments(self._attachments)
+        self.desktop.focus_input()
+
+    def _remove_attachment(self, path: str) -> None:
+        self._attachments = tuple(item for item in self._attachments if item != path)
+        self.desktop.set_attachments(self._attachments)
+
+    def _suggestion(self, action: str) -> None:
+        if action == "downloads":
+            exchange = Exchange(self.tr("Organize my Downloads"), read_only=True)
+            self._launch(exchange, _DOWNLOADS_PROMPT)
+        elif action == "screen":
+            self.desktop.set_draft(self.tr("Can you help me with what is on my screen?"))
+            self.desktop.focus_input()
+            if not self._share_screen:
+                self.desktop.show_notice(self.tr("Enable Screen context for this request."))
+        elif action == "document":
+            self._select_attachments()
+            if self._attachments:
+                self.desktop.set_draft(self.tr("Summarize the attached document."))
+                self.desktop.focus_input()
+
+    def handle_external_query(self, query: str) -> None:
+        """Retain the IPC entrypoint without consuming permissions from a pending draft."""
+        if self.desktop is None:
+            super().handle_external_query(query)
+        else:
+            self._launch(Exchange(query), query)
+
+    def _submit(self, text: str) -> None:
+        cleaned = text.strip()
+        if not cleaned and not self._attachments:
+            return
+        attached = tuple(self._attachments)
+        shown = cleaned
+        if attached:
+            names = ", ".join(Path(path).name for path in attached)
+            shown = f"{shown}\n{self.tr('Attached: {0}').format(names)}".lstrip()
+        exchange = Exchange(
+            shown, attachments=attached, include_screen=self._share_screen,
+            speak_reply=self._voice_draft and self.config.voice_replies,
+        )
+        query = cleaned or self.tr("Help me with the attached files.")
+        if self._launch(exchange, query):
+            self.desktop.clear_draft()
+            self._voice_draft = False
+            self._attachments = ()
+            self.desktop.set_attachments(())
+            keep_screen = bool(self.config.screen_context_always_on and self._screen_context_available)
+            self._set_screen_sharing(keep_screen)
+            self.desktop.set_preferences(screen_enabled=keep_screen)
+
+    def _launch(self, exchange: Exchange, query: str) -> bool:
+        if not query.strip():
+            return False
+        if self._is_running():
+            self.desktop.show_notice(self.tr("Wait for the current task or stop it first."))
+            return False
+
+        self._next_turn = exchange
+        self._history_visible = False
+        self._standalone_text = ""
+        self._stop_speech()
+        try:
+            super().handle_external_query(query)
+        finally:
+            self._next_turn = None
+        return bool(exchange.task_id)
+
+    def _start_harness_worker(self, query: str, task_id: str) -> None:
+        exchange = self._next_turn or Exchange(query)
+        conversation = self._current_conversation()
+        if conversation is None:
+            conversation = self._create_conversation(exchange.saved_record()["user"])
+            self._conversation_id = conversation.id
+        self._bind_task(conversation, task_id, exchange)
+        super()._start_harness_worker(query, task_id)
+        self._sync_submission_state()
+        self._schedule_history_save()
+
+    def _new_harness_worker(self, query: str, task_id: str) -> HarnessExecutionWorker:
+        conversation, exchange = self._task_owners[task_id]
+        history = tuple(
+            (turn.user, turn.assistant)
+            for turn in conversation.turns[:-1] if turn.assistant and turn.status == "done"
+        )[-8:]
+        return HarnessExecutionWorker(
+            query, task_id=task_id, attachments=exchange.attachments,
+            conversation_history=history, include_screen=exchange.include_screen,
+            read_only=exchange.read_only, native_chat=True,
+        )
+
+    def _request_voice(self) -> None:
+        if self.audio_worker is None:
+            self.desktop.show_notice(self.tr("Microphone input is unavailable."))
+        elif not self._is_running():
+            self._stop_speech()
+            state = AssistantState.IDLE if self.wave.state == AssistantState.LISTENING else AssistantState.LISTENING
+            self.set_state(state)
+
+    @pyqtSlot(str)
+    def receive_transcription(self, text: str) -> None:
+        """Capture native dictation as a draft, ready for review and submission."""
+        if self.wave.state != AssistantState.LISTENING:
+            return
+        self.set_state(AssistantState.IDLE)
+        draft = self.desktop.draft()
+        self.desktop.set_draft(f"{draft.rstrip()} {text}".lstrip())
+        self._voice_draft = True
+        self.desktop.focus_input()
+
+    @pyqtSlot()
+    def on_listening_timeout(self) -> None:
+        if self.wave.state == AssistantState.LISTENING:
+            self.set_state(AssistantState.IDLE)
+
+    @pyqtSlot(str)
+    def on_capture_error(self, message: str) -> None:
+        self.on_listening_timeout()
+        self.desktop.show_notice(message)
+
+    def _stop_speech(self) -> None:
+        if self._speech_engine is not None:
+            self._speech_engine.stop()
+
+    def _speak_reply(self, text: str) -> None:
+        if not text or not self.isVisible():
+            return
+        if self._speech_engine is None:
+            try:
+                from PyQt6.QtTextToSpeech import QTextToSpeech
+            except ImportError:
+                try:
+                    from PySide6.QtTextToSpeech import QTextToSpeech
+                except ImportError:
+                    self.desktop.show_notice(self.tr("Speech output is unavailable."))
+                    return
+            engines = [engine for engine in QTextToSpeech.availableEngines() if engine != "mock"]
+            if not engines:
+                self.desktop.show_notice(self.tr("Speech output is unavailable."))
+                return
+            self._speech_engine = QTextToSpeech(engines[0], parent=self)
+            self._speech_engine.errorOccurred.connect(
+                lambda *args: self.desktop.show_notice(self.tr("Speech output is unavailable."))
+            )
+        if self._speech_engine.state() == self._speech_engine.State.Error:
+            self.desktop.show_notice(self.tr("Speech output is unavailable."))
+            return
+        desired_locale = QLocale(self._active_lang)
+        matching_locale = next((
+            locale for locale in self._speech_engine.availableLocales()
+            if locale.language() == desired_locale.language()
+        ), None)
+        if matching_locale is not None:
+            self._speech_engine.setLocale(matching_locale)
+        self._speech_engine.say(text)
+
+    # Agent and approval events
+
+    def set_state(self, state: AssistantState) -> None:
+        super().set_state(state)
+        if self.desktop is not None:
+            self.desktop.set_listening(state == AssistantState.LISTENING)
+            self._sync_task_views()
+
+    def _sync_task_views(self) -> None:
+        if self.desktop is not None and not self._shutting_down:
+            if not self._render_timer.isActive():
+                self._render_timer.start()
+        else:
+            super()._sync_task_views()
+
+    def set_streaming_text(self, text: str) -> None:
+        visible = self._safe_reply(text)
+        if not visible:
+            return
+        self.body_text = visible
+        task = self.task_manager.get_active_task()
+        if task is not None:
+            task.transcript = visible
+        self._sync_task_views()
+
+    def set_assistant_text(self, text: str) -> None:
+        previous = self.body_text
+        super().set_assistant_text(text)
+        if self.desktop is not None and self.body_text and self.body_text != previous:
+            task = self.task_manager.get_active_task()
+            if task is not None and task.task_id in self._task_owners and task.task_id != self._stopped_task:
+                task.transcript = self._safe_text(self.body_text)
+            else:
+                self._standalone_text = self._safe_text(self.body_text)
+            self._sync_task_views()
+
+    def apply_agent_event(self, event_dict: dict[str, Any]) -> None:
+        if isinstance(event_dict, dict):
+            event_task = self.task_manager.resolve_task(str(event_dict.get("task_id") or ""))
+            event_type = event_dict.get("event_type")
+            if event_task is not None:
+                if event_task.task_id == self._stopped_task:
+                    if event_type != "task_finished":
+                        return
+                    payload = event_dict.get("payload")
+                    payload = dict(payload) if isinstance(payload, dict) else {}
+                    payload["status"] = "cancelled"
+                    event_dict = {**event_dict, "payload": payload}
+                if event_type == "task_finished" and self._approval_id and self._approval_owner == event_task.task_id:
+                    self._resolve_active_approval(self._approval_id, False)
+        super().apply_agent_event(event_dict)
+
+    def _on_worker_harness_step_ready(
+        self, user_query: str, agent_text: str, tool_code: str, tool_output: str, success: bool,
+    ) -> None:
+        super()._on_worker_harness_step_ready(user_query, agent_text, tool_code, tool_output, success)
+        if success and tool_code == "computer.os.minimize_window()" and tool_output == "Window hidden":
+            self.hide()
+
+    def request_human_approval(self, payload, respond_cb) -> str:
+        requested_id = str(payload.get("task_id") or "")
+        task = self.task_manager.resolve_task(requested_id) if requested_id else self.task_manager.get_active_task()
+        if task is None:
+            task = self.task_manager.create_task(self.tr("Review computer action"), task_id=requested_id or None)
+        if task.task_id == self._stopped_task:
+            respond_cb(False)
+            return str(payload.get("request_id") or "")
+        if self._approval_id is not None:
+            self._resolve_active_approval(self._approval_id, False)
+        self.task_manager.select_task(task.task_id)
+        previous_id = self._conversation_id
+        conversation, _ = self._track_task(task)
+        if previous_id != conversation.id:
+            self._clear_draft_context()
+        self._conversation_id = conversation.id
+        self._history_visible = False
+        self._approval_owner = task.task_id
+        self._approval_id = super().request_human_approval(payload, respond_cb)
+        approval = task.pending_approval
+        if approval is not None:
+            timeout_ms = int(min(2_147_483_647, approval.timeout_s * 1000))
+            self._approval_deadline = time.monotonic() + timeout_ms / 1000
+            self._approval_timeout.start(timeout_ms)
+        self._end_stealth_hide(activate=True)
+        self._sync_submission_state()
+        if self.isVisible():
+            self._render_conversation()
+        return self._approval_id
+
+    def _expire_approval(self) -> None:
+        if self._approval_id is not None:
+            self._resolve_active_approval(self._approval_id, False)
+
+    def _resolve_active_approval(self, request_id: str, approved: bool) -> None:
+        if request_id == self._approval_id:
+            approved = approved and time.monotonic() < self._approval_deadline
+            if self._approval_owner is not None:
+                self.task_manager.select_task(self._approval_owner)
+            self._approval_timeout.stop()
+            self._approval_id = None
+            self._approval_owner = None
+            self._approval_deadline = 0.0
+        super()._resolve_active_approval(request_id, approved)
+        self._sync_submission_state()
+
+    def cancel_active_task(self) -> None:
+        self.cancel_pending_approval()
+        self._select_worker_task()
+        if self._harness_worker is not None:
+            self._stopped_task = getattr(self, "_active_worker_task_id", None)
+        super().cancel_active_task()
+
+    def _on_harness_thread_finished(self, thread, worker) -> None:
+        super()._on_harness_thread_finished(thread, worker)
+        self._sync_submission_state()
+        self._sync_task_views()
+
+    def _sync_submission_state(self) -> None:
+        if self.desktop is not None:
+            self.desktop.set_submission_available(not self._is_running())
+
+    def _on_harness_complete(self, summary: str) -> None:
+        super()._on_harness_complete(summary)
+        tracked = self._task_owners.get(getattr(self, "_active_worker_task_id", ""))
+        if tracked is not None and tracked[1].speak_reply:
+            self._refresh_tasks()
+            turn = tracked[1]
+            if turn.status == "done":
+                self._speak_reply(turn.assistant)
+
+    def _task_action(self, task_id: str, action: str) -> None:
+        if action == "rerun":
+            existing = self._task_owners.get(task_id)
+            task = self.task_manager.get_task(task_id)
+            if existing is not None and task is not None and task.user_query:
+                _, old = existing
+                # A fresh Screen opt-in is required for another capture.
+                if old.attachments or old.include_screen:
+                    self.desktop.set_draft(task.user_query)
+                    self.desktop.focus_input()
+                    self.desktop.show_notice(self.tr("Choose the context to include before sending again."))
+                else:
+                    self._launch(Exchange(old.user, read_only=old.read_only), task.user_query)
+            return
+
+        if task_id != getattr(self, "_active_worker_task_id", None) or self._harness_worker is None:
+            return
+        if action == "stop":
+            self.cancel_active_task()
+        elif action in {"pause", "resume"}:
+            handler = getattr(self._harness_worker, action, None)
+            if callable(handler) and handler():
+                self._render_conversation()
+
+    def _is_running(self) -> bool:
+        return self._harness_thread is not None or self._approval_id is not None
+
+    # Conversation model and rendering
+
+    def _current_conversation(self) -> Conversation | None:
+        return self._conversations.get(self._conversation_id)
+
+    def _create_conversation(self, initial_text: str) -> Conversation:
+        title = " ".join(initial_text.split())[:80] or self.tr("Conversation")
+        conversation = Conversation(uuid.uuid4().hex, title)
+        self._conversations[conversation.id] = conversation
+        return conversation
+
+    def _bind_task(self, conversation: Conversation, task_id: str, exchange: Exchange) -> None:
+        exchange.task_id = task_id
+        conversation.turns.append(exchange)
+        if len(conversation.turns) > MAX_TURNS:
+            old = conversation.turns.pop(0)
+            self._task_owners.pop(old.task_id, None)
+        conversation.updated_at = time.time()
+        self._task_owners[task_id] = conversation, exchange
+
+    def _track_task(self, task: TaskSession) -> tuple[Conversation, Exchange]:
+        tracked = self._task_owners.get(task.task_id)
+        if tracked is not None:
+            return tracked
+        conversation = self._create_conversation(task.user_query or task.title)
+        if self._conversation_id is None:
+            self._conversation_id = conversation.id
+        exchange = Exchange(task.user_query or task.title)
+        self._bind_task(conversation, task.task_id, exchange)
+        self._schedule_history_save()
+        return conversation, exchange
+
+    def _new_conversation(self) -> None:
+        self._conversation_id = None
+        self._history_visible = False
+        self._standalone_text = ""
+        self._clear_draft_context()
+        self._render_conversation()
+        self.desktop.focus_input()
+
+    def _clear_draft_context(self) -> None:
+        if self.wave.state == AssistantState.LISTENING:
+            self.set_state(AssistantState.IDLE)
+        self._stop_speech()
+        self.desktop.dismiss_overlay()
+        self._attachments = ()
+        self._voice_draft = False
+        keep_screen = bool(self.config.screen_context_always_on and self._screen_context_available)
+        self._set_screen_sharing(keep_screen)
+        self.desktop.set_attachments(())
+        self.desktop.clear_draft()
+
+    def _toggle_history(self) -> None:
+        self._history_visible = not self._history_visible
+        self._render_conversation()
+
+    def _open_conversation(self, conversation_id: str) -> None:
+        if conversation_id in self._conversations:
+            if self._conversation_id != conversation_id:
+                self._clear_draft_context()
+            self._conversation_id = conversation_id
+            self._history_visible = False
+            self._render_conversation()
+
+    @staticmethod
+    def _safe_text(text: str) -> str:
+        from friday_harness.safety import redact_secrets
+
+        return redact_secrets(_sanitize_stream_text(text or ""))
+
+    @staticmethod
+    def _safe_reply(text: str) -> str:
+        from friday_harness.safety import redact_secrets
+
+        return redact_secrets(visible_reply(text or "")).strip()
+
+    def _refresh_tasks(self) -> None:
+        for task in self.task_manager.list_tabs():
+            if not task.user_query or not task.status:
+                continue
+            conversation, exchange = self._track_task(task)
+            status = "cancelled" if task.task_id == self._stopped_task else task.status
+            answer = self._safe_reply(task.transcript)
+            if answer != exchange.assistant or status != exchange.status:
+                exchange.assistant = answer
+                exchange.status = status
+                if status in TERMINAL_STATUSES:
+                    conversation.updated_at = time.time()
+                    self._schedule_history_save()
+
+    def _approval_view(self, request: ApprovalRequest) -> ApprovalView | None:
+        if request.request_id != self._approval_id or request.request_id not in self._approval_callbacks:
+            return None
+        from friday_harness.safety import redact_secrets
+
+        action = request.action.replace("_", " ").strip()
+        args = redact_secrets(request.args)
+        arguments = json.dumps(args, ensure_ascii=False, indent=2) if args else ""
+        parts = (action, request.risk_tier.replace("_", " "), request.reason, arguments)
+        return ApprovalView(request.request_id, "\n".join(part for part in parts if part))
+
+    def _task_view(self, turn: Exchange) -> TaskView | None:
+        task = self.task_manager.get_task(turn.task_id)
+        if task is None:
+            return None
+        approval = self._approval_view(task.pending_approval) if task.pending_approval else None
+        is_local = task.task_id == getattr(self, "_active_worker_task_id", None) and self._harness_worker is not None
+        stopped = task.task_id == self._stopped_task
+        paused = is_local and bool(getattr(self._harness_worker, "is_paused", False))
+        if approval is None and task.status in {"idle", "done"} and not task.tool_steps and len(task.subtasks) < 2:
+            return None
+
+        status = "cancelled" if stopped else task.status
+        steps = tuple(
+            StepView(self._safe_text(step.title), _STEP_STATES.get(step.status.value, step.status.value),
+                     self._safe_text(step.detail or step.audit_reason))
+            for step in task.subtasks
+        ) + tuple(
+            StepView(self._safe_text(step.detail or step.verb), _STEP_STATES.get(step.status, step.status),
+                     self._safe_text(step.full_text or step.audit_reason))
+            for step in task.tool_steps if step.verb.lower() != "thought"
+        )
+        current = next((step.text for step in steps if step.state == "current"), "")
+        label = self.tr("Needs approval") if approval else self.tr("Paused") if paused else self.tr(
+            _DISPLAY_STATUSES.get(status, "Working")
+        )
+        actions = []
+        if is_local and status in _RUNNING_STATUSES and approval is None:
+            if hasattr(self._harness_worker, "pause"):
+                actions.append("resume" if paused else "pause")
+            actions.append("stop")
+        elif status in TERMINAL_STATUSES and task.user_query:
+            actions.append("rerun")
+        return TaskView(
+            task.task_id, self._safe_text(task.title),
+            subtitle=self._safe_text(task.context.active_window), status=label,
+            current_step=current or label, progress=int(task.progress_pct), steps=steps,
+            approval=approval, actions=tuple(actions),
+            status_tone="success" if status == "done" else "muted",
+        )
+
+    def _render_conversation(self) -> None:
+        view = self.desktop
+        if view is None:
+            return
+        self._refresh_tasks()
+        conversation = self._current_conversation()
+        status = self.tr("Idle")
+        if self.wave.state == AssistantState.LISTENING:
+            status = self.tr("Listening")
+        elif self._approval_id is not None:
+            status = self.tr("Review")
+        elif self._harness_worker is not None and getattr(self._harness_worker, "is_paused", False):
+            status = self.tr("Paused")
+        elif self._is_running():
+            status = self.tr("Working")
+        elif conversation is not None and conversation.turns and conversation.turns[-1].status in _RUNNING_STATUSES:
+            status = self.tr("Working")
+        self._sync_submission_state()
+        if self._history_visible:
+            entries = [
+                HistoryEntry(item.id, item.title, self.tr(_DISPLAY_STATUSES.get(item.turns[-1].status, "Conversation")))
+                for item in self._recent_conversations() if item.turns
+            ]
+            view.show_history(entries)
+            view.set_header(self.tr("History"), self.tr("Your recent activity"), status, self._is_running())
+        elif conversation is not None and conversation.turns:
+            turns: list[MessageView] = []
+            cards: dict[int, TaskView] = {}
+            for exchange in conversation.turns:
+                turns.append(MessageView("user", exchange.user))
+                card = self._task_view(exchange)
+                if exchange.assistant or card is not None:
+                    streaming = exchange is conversation.turns[-1] and exchange.status not in TERMINAL_STATUSES
+                    turns.append(MessageView("assistant", exchange.assistant, streaming=streaming))
+                    if card is not None:
+                        cards[len(turns) - 1] = card
+            date = datetime.fromtimestamp(conversation.updated_at).astimezone()
+            date_label = self.tr("Today") if date.date() == datetime.now().date() else date.strftime("%x")
+            view.show_conversation(turns, date_label=date_label, tasks=cards)
+            subtitle = self.tr("Desktop task") if cards else self.tr("Chat with Friday")
+            view.set_header(conversation.title, subtitle, status, self._is_running())
+        elif self._standalone_text:
+            view.show_conversation([MessageView("assistant", self._standalone_text)])
+        else:
+            view.show_welcome()
+            view.set_header(self.tr("New conversation"), self.tr("Ask anything, or start with a task"),
+                            status, self._is_running())
+        if self.wave.state == AssistantState.LISTENING:
+            footer = self.tr("Listening · Local microphone")
+        else:
+            footer = self.tr("Local assistant · Screen on for next message") if self._share_screen else self.tr("Local assistant")
+        view.set_footer_status(footer)
+
+    def _recent_conversations(self) -> list[Conversation]:
+        return sorted(self._conversations.values(), key=lambda item: item.updated_at, reverse=True)[:MAX_CONVERSATIONS]
+
+    def _schedule_history_save(self) -> None:
+        if not self._shutting_down:
+            self._save_timer.start()
+
+    def _persist_history(self) -> None:
+        if self._write_future is not None and not self._write_future.done():
+            self._schedule_history_save()
+            return
+        records = [item.saved_record() for item in self._recent_conversations() if item.turns]
+        self._write_future = self._history_writer.submit(save_history, self._history_path, records)
+
+    def shutdown_workers(self, timeout_ms: int = 1500) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        self._save_timer.stop()
+        self._render_timer.stop()
+        self._position_save_timer.stop()
+        self._stop_speech()
+        super().shutdown_workers(timeout_ms)
+        self._refresh_tasks()
+        records = [item.saved_record() for item in self._recent_conversations() if item.turns]
+        if records:
+            self._history_writer.submit(save_history, self._history_path, records)
+        self._history_writer.shutdown(wait=True)

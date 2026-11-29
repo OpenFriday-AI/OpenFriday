@@ -1,0 +1,120 @@
+# Contributing to OpenFriday
+
+Thank you for your interest in contributing to **OpenFriday**! OpenFriday is an offline-first, strictly private, on-device multimodal desktop assistant engineered for sub-second responsiveness, clean visual craft, and cross-platform desktop integration.
+
+This document outlines community guidelines, architectural contracts, coding standards, and pre-submission verification steps.
+
+---
+
+## Code of Conduct
+
+OpenFriday is committed to providing a welcoming, inclusive, and harassment-free environment for everyone:
+- Be respectful, courteous, and constructive in discussions, issues, and code reviews.
+- Focus on privacy, reliability, security, performance, and accessibility.
+- Gracefully accept constructive criticism and collaborate openly.
+
+---
+
+## Safety Rules & Engineering Invariants
+
+1. **Never Run Destructive Shell or VCS Commands**:
+   - Strictly prohibited: `rm -rf`, `rm -fr`, `rm -r`, `git reset --hard`, `git clean -f`, `git restore .`.
+   - Prefer non-destructive archival or isolating temporary files outside tracked trees.
+2. **Never Commit Large Model Weights (>1 GB)**:
+   - Weights and binaries (such as `*.gguf`, `*.safetensors`, `*.bin`, `*.pt`) must never be committed to Git. Use `python3 scripts/download_models.py` to fetch model files into `models/`.
+3. **Zero Blocking on GUI Thread (60 FPS Budget)**:
+   - Keep the Qt main GUI thread responsive for animation and input.
+   - Offload audio capture, transcription, model inference, and OS tool execution to background `QThread` workers with Qt signals.
+4. **Compositor Window Movement**:
+   - Floating windows cannot rely on `move(x, y)` alone under Wayland. Use native compositor handoff via `windowHandle()->startSystemMove()` with client-side drag fallback on X11, Windows, and macOS.
+5. **Respect User Customizations & XDG Standards**:
+   - Store and respect user configs under `$XDG_CONFIG_HOME/friday/` (default: `~/.config/friday/`).
+   - Use `$XDG_RUNTIME_DIR/friday/` for runtime sockets/PIDs, `$XDG_STATE_HOME/friday/` for state/logs, and `$XDG_CACHE_HOME/friday/` for caches.
+
+---
+
+## Development Environment Setup
+
+OpenFriday targets **Python 3.10+** across Linux, macOS, and Windows.
+
+### 1. Fast Setup with Cross-Platform Scripts
+
+#### Linux (Debian, Ubuntu, Fedora, Arch, openSUSE)
+```bash
+bash scripts/install_linux.sh
+```
+
+#### macOS (Apple Silicon & Intel)
+```bash
+bash scripts/install_macos.sh
+```
+
+#### Windows 10/11 (PowerShell)
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
+```
+
+### 2. Manual Environment Setup
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+
+python3 -m pip install --upgrade pip setuptools wheel
+python3 -m pip install -r requirements.txt
+python3 -m pip install -e ".[dev,voice]"
+
+# Fetch foundation models (LiquidAI LFM3-Omni-2B GGUF)
+python3 scripts/download_models.py
+```
+
+---
+
+## Architectural & Directory Guidelines
+
+| Directory / File | Stack | Architectural Invariant |
+| :--- | :--- | :--- |
+| `Interface/` | Python 3.10+, PyQt6/PySide6 | OLED monochrome docked sidebar & pill UI, FreeDesktop/D-Bus integration. Never block the GUI thread. |
+| `friday_bridge/` | Python 3.10+ | Cross-platform IPC abstraction (`ipc_channel.py`: UNIX sockets, Windows named pipes, D-Bus), wake word, Whisper STT, orchestrator. |
+| `friday_harness/` | Python 3.10+ | MEA agent loop, `SafetyPolicy` risk classification & HITL gating, secret-redacted `RunLedger`, cross-platform tools. |
+| `lfm3_inference_engines/` | Python, `llama.cpp` | Local GGUF inference via `llama-server`, CLI binaries, or `llama-cpp-python`. |
+| `models/` | GGUF | Local model storage with read-only (`0444`) protection; excluded from Git. |
+| `scripts/` | Bash, PowerShell, Batch, Python | Cross-platform installers/runners, model downloader, and 20-task benchmark harness. |
+| `docs/` | Markdown | Benchmark notes and calibration reference (`docs/BENCHMARKS.md`). |
+| `tests/` | Pytest / unittest | Deterministic headless test suite (`QT_QPA_PLATFORM=offscreen`). |
+
+---
+
+## Git & Development Workflow
+
+- Use Conventional Commits (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `ci`, `chore`).
+- Verify changes against the checklist below before opening a pull request.
+
+### Pre-Pull Request Verification Checklist
+
+- [ ] **Python Syntax Validation:**
+  ```bash
+  python3 -m py_compile bridge.py interactive.py
+  python3 -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for d in ['friday_bridge', 'friday_harness', 'Interface', 'lfm3_inference_engines', 'scripts', 'tests'] for p in pathlib.Path(d).rglob('*.py') if 'bin' not in p.parts]"
+  ```
+- [ ] **Critical Lint Check (`flake8`):**
+  ```bash
+  flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+  ```
+- [ ] **Unit & Integration Tests (Headless Mode):**
+  ```bash
+  QT_QPA_PLATFORM=offscreen pytest -v tests/
+  ```
+- [ ] **Model Downloader Dry-Run:**
+  ```bash
+  python3 scripts/download_models.py --dry-run
+  ```
+- [ ] **No Weights, Crash Dumps, Logs, or Secrets Staged:**
+  Verify `git status` contains zero `models/`, `.venv/`, `logs/`, `core.*`, or personal filesystem paths.
+
+---
+
+## Reporting Issues & Requesting Features
+
+- For bugs, use the [Bug Report Template](.github/ISSUE_TEMPLATE/bug_report.md).
+- For proposals, use the [Feature Request Template](.github/ISSUE_TEMPLATE/feature_request.md).
