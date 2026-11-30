@@ -759,29 +759,33 @@ class OsController:
             return "Paused"
         return "Stopped"
 
-    def get_mpris_players(self) -> List[Dict[str, Any]]:
+    def get_mpris_players(self, *, timeout: Optional[float] = None) -> List[Dict[str, Any]]:
         """
         Read-only inspection of running MPRIS media players on Linux via qdbus6/qdbus
         (with playerctl fallback). Returns:
-        [{"service": ..., "status": "Playing"|"Paused"|"Stopped", "title": ..., "artist": ..., "album": ...}]
+        [{"service": ..., "status": "Playing"|"Paused"|"Stopped", "title": ..., "artist": ..., "album": ..., "url": ...}]
         """
         if self.system != "Linux":
             return []
         env = self._ensure_desktop_env()
         players: List[Dict[str, Any]] = []
 
+        deadline = time.monotonic() + timeout if timeout is not None else None
+
+        def _probe(command):
+            remaining = min(1.5, deadline - time.monotonic()) if deadline is not None else 1.5
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            return subprocess.run(
+                command, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, timeout=remaining,
+            )
+
         for bus_tool in ("qdbus6", "qdbus"):
             if not shutil.which(bus_tool):
                 continue
             try:
-                list_res = subprocess.run(
-                    [bus_tool],
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    timeout=1.5,
-                )
+                list_res = _probe([bus_tool])
                 if list_res.returncode != 0:
                     continue
                 services = sorted(
@@ -797,31 +801,18 @@ class OsController:
                     title = ""
                     artist = ""
                     album = ""
+                    url = ""
                     try:
-                        st_res = subprocess.run(
-                            [bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.PlaybackStatus"],
-                            env=env,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            text=True,
-                            timeout=1.5,
-                        )
+                        st_res = _probe([bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.PlaybackStatus"])
                         if st_res.returncode == 0 and st_res.stdout:
                             status = self._normalize_mpris_status(st_res.stdout)
                     except Exception:
                         pass
                     try:
-                        meta_res = subprocess.run(
-                            [bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Metadata"],
-                            env=env,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            text=True,
-                            timeout=1.5,
-                        )
+                        meta_res = _probe([bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Metadata"])
                         if meta_res.returncode == 0 and meta_res.stdout:
                             for mline in meta_res.stdout.splitlines():
-                                m = re.match(r"^\s*xesam:(title|artist|album)\s*:\s*(.*)$", mline.strip(), re.IGNORECASE)
+                                m = re.match(r"^\s*xesam:(title|artist|album|url)\s*:\s*(.*)$", mline.strip(), re.IGNORECASE)
                                 if not m:
                                     continue
                                 key = m.group(1).lower()
@@ -832,6 +823,8 @@ class OsController:
                                     artist = val
                                 elif key == "album":
                                     album = val
+                                elif key == "url":
+                                    url = val
                     except Exception:
                         pass
                     players.append({
@@ -840,6 +833,7 @@ class OsController:
                         "title": title,
                         "artist": artist,
                         "album": album,
+                        "url": url,
                     })
                 if players:
                     return players
@@ -849,14 +843,7 @@ class OsController:
         # Fallback: playerctl
         if shutil.which("playerctl"):
             try:
-                p_list = subprocess.run(
-                    ["playerctl", "-l"],
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    timeout=1.5,
-                )
+                p_list = _probe(["playerctl", "-l"])
                 if p_list.returncode == 0 and p_list.stdout:
                     names = sorted(
                         {ln.strip() for ln in p_list.stdout.splitlines() if ln.strip()},
@@ -868,30 +855,18 @@ class OsController:
                         title = ""
                         artist = ""
                         album = ""
+                        url = ""
                         try:
-                            meta_res = subprocess.run(
-                                ["playerctl", "-p", name, "metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{album}}"],
-                                env=env,
-                                stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL,
-                                text=True,
-                                timeout=1.5,
-                            )
+                            meta_res = _probe(["playerctl", "-p", name, "metadata", "--format", "{{status}}\t{{title}}\t{{artist}}\t{{album}}\t{{xesam:url}}"])
                             if meta_res.returncode == 0 and meta_res.stdout.strip():
                                 parts = meta_res.stdout.rstrip("\r\n").split("\t")
                                 status = self._normalize_mpris_status(parts[0] if len(parts) > 0 else "")
                                 title = parts[1].strip() if len(parts) > 1 else ""
                                 artist = parts[2].strip() if len(parts) > 2 else ""
                                 album = parts[3].strip() if len(parts) > 3 else ""
+                                url = parts[4].strip() if len(parts) > 4 else ""
                             else:
-                                st_res = subprocess.run(
-                                    ["playerctl", "-p", name, "status"],
-                                    env=env,
-                                    stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL,
-                                    text=True,
-                                    timeout=1.5,
-                                )
+                                st_res = _probe(["playerctl", "-p", name, "status"])
                                 if st_res.returncode == 0 and st_res.stdout:
                                     status = self._normalize_mpris_status(st_res.stdout)
                         except Exception:
@@ -902,6 +877,7 @@ class OsController:
                             "title": title,
                             "artist": artist,
                             "album": album,
+                            "url": url,
                         })
             except Exception:
                 pass
@@ -1005,38 +981,26 @@ class OsController:
                 pass
         return None
 
-    def play_media(self) -> bool:
-        """Starts or resumes media playback across running players (preferring Spotify/browser) via MPRIS or playerctl."""
+    def play_media(self, *, player: str = "") -> bool:
+        """Send explicit Play, optionally to a specific MPRIS player."""
         env = self._ensure_desktop_env()
         try:
             for bus_tool in ("qdbus6", "qdbus"):
                 if shutil.which(bus_tool):
                     services = self._list_mpris_services(bus_tool, env)
                     for service in services:
-                        subprocess.run(
+                        name = service.lower().removeprefix("org.mpris.mediaplayer2.")
+                        if player and name != player.lower():
+                            continue
+                        res = subprocess.run(
                             [bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.Play"],
                             env=env,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             timeout=1.5,
                         )
-                        st_res = subprocess.run(
-                            [bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.PlaybackStatus"],
-                            env=env,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            text=True,
-                            timeout=1.5,
-                        )
-                        if "Playing" not in (st_res.stdout or ""):
-                            subprocess.run(
-                                [bus_tool, service, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player.PlayPause"],
-                                env=env,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                timeout=1.5,
-                            )
-                        return True
+                        if res.returncode == 0:
+                            return True
         except Exception:
             pass
         try:
@@ -1053,7 +1017,8 @@ class OsController:
                     {ln.strip() for ln in (p_list.stdout or "").splitlines() if ln.strip()},
                     key=self._mpris_service_priority,
                 ) if p_list.returncode == 0 else []
-                cmd = ["playerctl", "-p", names[0], "play"] if names else ["playerctl", "play"]
+                selected = player or (names[0] if names else "")
+                cmd = ["playerctl", "-p", selected, "play"] if selected else ["playerctl", "play"]
                 res = subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
                 if res.returncode == 0:
                     return True

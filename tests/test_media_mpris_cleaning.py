@@ -257,7 +257,7 @@ class TestMediaMprisAndCleaning(unittest.TestCase):
                 res = comp.open_spotify("BTS")
 
         mock_open_uri.assert_called_once_with("spotify:artist:3Nrfpe0tUJi4K4DXYWgMUX", player="spotify")
-        mock_play.assert_called_once()
+        mock_play.assert_not_called()
         mock_browser_open.assert_not_called()
         self.assertTrue(res["success"])
         self.assertTrue(res["audio_playing"])

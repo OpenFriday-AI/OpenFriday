@@ -434,15 +434,20 @@ class RequestContext:
 
 
 class ContextualInference:
-    """Supply reference data to the existing planner and specialist model calls."""
+    """Supply request references to reply and specialist inference."""
 
     def __init__(self, connector, context: RequestContext):
+        self._connector = connector
         self._generate = connector.generate if hasattr(connector, "generate") else connector
         parameters = inspect.signature(self._generate).parameters
         self._accepted = None if any(
             parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
         ) else frozenset(parameters)
         self._context = context
+
+    @property
+    def without_references(self):
+        return self._connector
 
     def generate(self, prompt: str, **kwargs):
         reference = self._context.text

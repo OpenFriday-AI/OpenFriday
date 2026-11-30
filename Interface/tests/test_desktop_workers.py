@@ -322,6 +322,63 @@ def test_planned_visual_capture_is_only_wired_after_native_opt_in(include_screen
     assert received == [expected]
 
 
+def test_native_media_worker_uses_fresh_visual_context_and_stops_after_playback(tmp_path, monkeypatch):
+    from PIL import Image
+    from friday_harness import ActionParser, FridayComputer
+    from friday_harness.playback import PlaybackObservation, PlaybackState
+    from Interface.friday_ui.core import request_context
+
+    frame = io.BytesIO()
+    Image.new("RGB", (1024, 576), "black").save(frame, format="JPEG")
+    fresh = base64.b64encode(frame.getvalue()).decode("ascii")
+    monkeypatch.setattr(request_context, "_capture_screen", lambda: "initial-context-frame")
+
+    observed = []
+
+    class LocalConnector:
+        _engine_type = "test"
+
+        def generate(self, prompt, image_base64=None, **kwargs):
+            observed.append((prompt, image_base64))
+            if image_base64:
+                return "agent.click(832, 173)"
+            return "<tool_call><function=open_spotify><parameter=query>BTS</parameter></function></tool_call>"
+
+    computer = FridayComputer(storage_root=tmp_path, headless=True)
+    monkeypatch.setattr(computer.browser, "open", lambda *_: {"success": True})
+    monkeypatch.setattr(computer.os, "focus_window", lambda *_: True)
+    monkeypatch.setattr(computer.os, "get_active_window", lambda: {"title": "Spotify Search"})
+    monkeypatch.setattr(
+        computer, "screenshot",
+        lambda **_: (fresh, {"scaled_width": 1024, "scaled_height": 576}),
+    )
+    actions = []
+
+    def click(x, y, **kwargs):
+        actions.append((x, y))
+        return {"success": True}
+
+    def observe(*_, **__):
+        return PlaybackObservation(PlaybackState.PLAYING, "mpris") if actions else PlaybackObservation()
+
+    monkeypatch.setattr(computer, "click", click)
+    monkeypatch.setattr(computer, "observe_playback", observe)
+    worker = HarnessExecutionWorker(
+        "Play BTS on Spotify", native_chat=True, include_screen=True, workspace_root=tmp_path,
+        conversation_history=(("Find private_reference_data", "Prior task completed."),),
+    )
+    monkeypatch.setattr(worker, "_get_components", lambda: (LocalConnector(), computer, ActionParser(computer)))
+    completions = []
+    worker.execution_complete.connect(completions.append)
+    worker.run()
+
+    assert completions == ["Playing 'BTS' on Spotify."]
+    assert actions == [(832, 173)]
+    assert [image for _, image in observed] == [None, fresh]
+    assert all("private_reference_data" not in prompt for prompt, _ in observed)
+    assert "<|vision_start|><|image|><|vision_end|>" in observed[1][0]
+
+
 def test_read_only_policy_blocks_mutations_and_shell_commands():
     control = ExecutionControl()
     policy = guarded_policy(control, read_only=True)

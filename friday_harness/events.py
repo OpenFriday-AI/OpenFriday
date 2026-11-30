@@ -57,6 +57,7 @@ class AgentEventType(str, Enum):
     PLAN_UPDATED = "plan_updated"
     SUBAGENT_STARTED = "subagent_started"
     SUBAGENT_FINISHED = "subagent_finished"
+    PLAYBACK_STATE = "playback_state"
     TOOL_STARTED = "tool_started"
     TOOL_LOG = "tool_log"
     TOOL_FINISHED = "tool_finished"
