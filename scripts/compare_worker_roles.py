@@ -45,8 +45,10 @@ def main():
             run = subprocess.run([
                 opts.binary, "-m", opts.model, "-p", prompt, "-n", "96", "-t", "4", "-ngl", "0",
                 "--seed", "42", "--temp", "0", "--no-conversation", "--no-display-prompt",
-                "--no-warmup", "--log-disable", "--special",
+                "--no-warmup", "--special",
             ], capture_output=True, text=True, check=True, timeout=120)
+            if not run.stdout.strip():
+                raise RuntimeError("llama-completion returned no visible output")
             calls = runner._extract_calls_preview(run.stdout)
             match = (len(calls) == 1 and calls[0]["name"] == tool
                      and calls[0].get("args", {}) == arguments)
