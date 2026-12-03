@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from .role_prompts import load_role_prompt
+
 
 @dataclass
 class EnvironmentSnapshot:
@@ -1886,7 +1888,7 @@ class HermesPromptBuilder:
                 )
 
             sys_prompt = (
-                "You are Friday, a visual desktop GUI agent.\n"
+                f"{load_role_prompt('ComputerAgent')}\n"
                 f"Screen: {screen_width}x{screen_height}. Keep <thought> to ONE short sentence, then output ONLY ONE <tool_call> XML block.\n"
                 "Actions:\n"
                 "- <tool_call><function=open_app><parameter=app_name>Spotify</parameter></function></tool_call>\n"
@@ -1933,7 +1935,7 @@ class HermesPromptBuilder:
                 grounding_rule = "1. Predict integer pixel coordinates (x, y) inside 0..width, 0..height. NEVER invent CSS selectors (e.g. button[role='button']).\n"
 
             sys_prompt = (
-                "You are Friday, a visual desktop GUI agent.\n"
+                f"{load_role_prompt('ComputerAgent')}\n"
                 f"Screen: {screen_width}x{screen_height}. Keep <thought> to ONE short sentence, then output ONLY ONE Python line inside ```python ... ```.\n"
                 "Actions:\n"
                 "- agent.open(app_name)  # e.g. 'Spotify', 'Browser', 'Presentation', 'Calendar', 'Text Editor', 'Mail', 'Files', 'Clock', 'Game'\n"

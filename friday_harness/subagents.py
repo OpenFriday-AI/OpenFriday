@@ -41,6 +41,7 @@ from .events import AgentEventEmitter, AgentEventType, AgentPhase
 from .ledger import RunLedger
 from .prompt import get_action_schema
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
+from .role_prompts import load_role_prompt
 from .safety import HumanConfirmHook, RiskTier, SafetyPolicy, redact_secrets
 
 if TYPE_CHECKING:
@@ -484,6 +485,9 @@ class SubAgentRegistry:
         "file_ops": "files",
         "filesystem": "files",
         "folders": "files",
+        "helper": "files",
+        "computeragent": "gui",
+        "softwareengineer": "code",
         "coder": "code",
         "codedev": "code",
         "code_dev": "code",
@@ -688,11 +692,7 @@ class SubAgentRegistry:
                 allowed_tools=_merge_tools(("files", "code", "documents", "system"), extra=("edit_image",)),
                 default_max_steps=5,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the WorkspaceAgent specialist. Handle local files, code, shell/git/packages, "
-                    "documents/spreadsheets/presentations, backups, and image edits (edit_image) using exact paths. "
-                    "When appending rows or summing a column in a CSV/spreadsheet, call update_spreadsheet directly."
-                ),
+                instructions=load_role_prompt("WorkspaceAgent"),
             ),
             SubAgentSpec(
                 role="web",
@@ -703,10 +703,7 @@ class SubAgentRegistry:
                 allowed_tools=_merge_tools(("browser",)),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the WebAgent specialist. Query with real terms from the step goal (never placeholder text) "
-                    "and summarize verified results concisely."
-                ),
+                instructions=load_role_prompt("WebAgent"),
             ),
             SubAgentSpec(
                 role="personal",
@@ -729,11 +726,7 @@ class SubAgentRegistry:
                 allowed_tools=_merge_tools(("email", "calendar", "communications", "daily_ops")),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the PersonalAgent specialist. Always draft emails with draft_email and prefer "
-                    "draft_only=true for chat messages unless live sending is explicitly requested. "
-                    "Never expose raw credentials; rely on the safety gate for high-risk confirmations."
-                ),
+                instructions=load_role_prompt("PersonalAgent"),
             ),
             SubAgentSpec(
                 role="media",
@@ -747,10 +740,7 @@ class SubAgentRegistry:
                 allowed_tools=media_tools,
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the MediaAgent specialist. Launch requested media cleanly, verify audio playback "
-                    "when required, and call handoff_to_gui if on-screen UI interaction is needed to start playback."
-                ),
+                instructions=load_role_prompt("MediaAgent"),
             ),
             by_legacy["gui"],
         ]
@@ -783,10 +773,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the FileOps specialist. Use only your scoped file and folder tools with exact paths. "
-                    "Never send emails or execute shell commands."
-                ),
+                instructions=load_role_prompt("Helper"),
             ),
             SubAgentSpec(
                 role="code",
@@ -812,10 +799,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=5,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the CodeDev specialist. Make minimal, accurate code edits and verify via bash/pytest "
-                    "or git tools. Never fabricate command outputs."
-                ),
+                instructions=load_role_prompt("SoftwareEngineer"),
             ),
             SubAgentSpec(
                 role="email",
@@ -833,10 +817,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the EmailAgent specialist. Always draft emails with draft_email rather than sending unless "
-                    "sending is explicitly requested and approved by safety policy."
-                ),
+                instructions=load_role_prompt("EmailAgent"),
             ),
             SubAgentSpec(
                 role="calendar",
@@ -855,10 +836,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the CalendarOps specialist. Use exact titles, dates, times, and durations from the step goal. "
-                    "Verify the calendar or to-do tool succeeds before finishing."
-                ),
+                instructions=load_role_prompt("CalendarOps"),
             ),
             SubAgentSpec(
                 role="documents",
@@ -881,12 +859,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the DocWriter specialist. Incorporate verified facts from the Shared Blackboard into notes, "
-                    "reports, spreadsheets, or presentations using exact output paths. "
-                    "When asked to append rows to or sum a column in a CSV/spreadsheet, call "
-                    "update_spreadsheet(path=..., append_rows=..., sum_column=...) directly rather than only reading it."
-                ),
+                instructions=load_role_prompt("DocWriter"),
             ),
             SubAgentSpec(
                 role="browser",
@@ -905,10 +878,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the WebResearch specialist. Query with real terms from the step goal (never placeholder text) "
-                    "and summarize verified results concisely."
-                ),
+                instructions=load_role_prompt("WebResearch"),
             ),
             SubAgentSpec(
                 role="media",
@@ -933,12 +903,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the MediaOps specialist. Launch requested media or image edits cleanly and verify "
-                    "audio playback when audio playback is part of the step. When asked to play music on Spotify "
-                    "or YouTube, call open_spotify or open_youtube directly—never fall back to play_ambient_sound "
-                    "or play_local_media."
-                ),
+                instructions=load_role_prompt("MediaAgent"),
             ),
             SubAgentSpec(
                 role="communications",
@@ -957,14 +922,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the CommsAgent specialist. When asked to join a Zoom, Google Meet, Webex, or video call, "
-                    "call join_video_call(platform=..., meeting_id_or_url=...) directly—never call open_slack. "
-                    "When asked to draft, save, or send a chat message on Slack, Discord, Teams, or WhatsApp, call "
-                    "send_chat_message(platform=..., channel_or_contact=..., message=..., draft_only=true) directly—"
-                    "never stop after only opening the channel app. Prefer draft_only=true unless live sending is "
-                    "explicitly requested; let the safety gate handle confirmation."
-                ),
+                instructions=load_role_prompt("CommsAgent"),
             ),
             SubAgentSpec(
                 role="daily_ops",
@@ -985,10 +943,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the DailyOps specialist. Never expose raw credentials or card numbers. "
-                    "Always emit the exact tool call so the safety gate enforces confirmation."
-                ),
+                instructions=load_role_prompt("DailyOps"),
             ),
             SubAgentSpec(
                 role="system",
@@ -1007,10 +962,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=4,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the SystemOps specialist. Execute backups, updates, or system checks safely and rely on "
-                    "the safety gate for high-risk confirmations."
-                ),
+                instructions=load_role_prompt("SystemOps"),
             ),
             SubAgentSpec(
                 role="gui",
@@ -1035,10 +987,7 @@ class SubAgentRegistry:
                 ),
                 default_max_steps=6,
                 max_new_tokens=512,
-                instructions=(
-                    "You are the DesktopGUI specialist. Emit one precise desktop GUI action per turn using exact coordinates "
-                    "or app names."
-                ),
+                instructions=load_role_prompt("ComputerAgent"),
             ),
         ]
 
