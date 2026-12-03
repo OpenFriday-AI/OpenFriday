@@ -7,22 +7,22 @@ from dataclasses import dataclass
 import math
 
 try:
-    from PyQt6.QtCore import QElapsedTimer, QEvent, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
+    from PyQt6.QtCore import QElapsedTimer, QEvent, QObject, QPoint, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import (
-        QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextOption,
+        QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextCursor, QTextOption,
     )
     from PyQt6.QtWidgets import (
         QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-        QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
+        QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
     )
 except ImportError:
-    from PySide6.QtCore import QElapsedTimer, QEvent, QRectF, QSize, QSizeF, Qt, QTimer, Signal as pyqtSignal
+    from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPoint, QRectF, QSize, QSizeF, Qt, QTimer, Signal as pyqtSignal
     from PySide6.QtGui import (
-        QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextOption,
+        QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextCursor, QTextOption,
     )
     from PySide6.QtWidgets import (
         QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-        QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
+        QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
     )
 
 from .acoustic_wave import AcousticWave, WAVE_STYLE_NAMES
@@ -129,10 +129,13 @@ def label(
     widget = QLabel(text)
     widget.setTextFormat(Qt.TextFormat.PlainText)
     widget.setProperty("tone", tone)
+    widget.setProperty("_base_font_pt", float(size))
     widget.setFont(make_ui_font(size, QFont.Weight(weight)))
     widget.setWordWrap(wrap)
     if selectable:
-        widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        widget.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
     if wrap:
         widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     return widget
@@ -145,6 +148,7 @@ class ElidedLabel(QLabel):
         super().__init__()
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setProperty("tone", tone)
+        self.setProperty("_base_font_pt", float(size))
         self.setFont(make_ui_font(size, QFont.Weight(weight)))
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._full_text = ""
@@ -152,6 +156,9 @@ class ElidedLabel(QLabel):
     def set_full_text(self, text: str) -> None:
         self._full_text = text
         self.setAccessibleName(text)
+        self._fit_text()
+
+    def refit_text(self) -> None:
         self._fit_text()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -172,18 +179,30 @@ class Glyph(QLabel):
     def __init__(self, name: str, size: int, tone: str = "muted", extent: int | None = None):
         super().__init__()
         self.name = name
+        self._base_glyph_size = size
+        self._base_extent = extent or size
         self.glyph_size = size
         self.tone = tone
-        self.setFixedSize(extent or size, extent or size)
+        self._theme = "dark"
+        self.setFixedSize(self._base_extent, self._base_extent)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.set_theme("dark")
 
     def set_theme(self, theme: str) -> None:
+        self._theme = theme
         size = QSize(self.glyph_size, self.glyph_size)
         self.setPixmap(icon(self.name, PALETTES[theme][self.tone], self.glyph_size).pixmap(
             size, self.devicePixelRatioF()
         ))
+
+    def set_scale(self, factor: float) -> None:
+        new_size = max(8, int(round(self._base_glyph_size * factor)))
+        new_extent = max(new_size, int(round(self._base_extent * factor)))
+        if new_size != self.glyph_size or self.width() != new_extent:
+            self.glyph_size = new_size
+            self.setFixedSize(new_extent, new_extent)
+            self.set_theme(self._theme)
 
 
 class IconButton(QPushButton):
@@ -202,15 +221,20 @@ class IconButton(QPushButton):
     ) -> None:
         super().__init__(text)
         self.glyph = glyph
+        self._base_glyph_size = glyph_size
         self.glyph_size = glyph_size
         self.tone = tone
         self.active_tone = active_tone
         self._theme = "dark"
+        self._base_fixed_w: int | None = None
+        self._base_fixed_h: int | None = None
+        self._base_min_h: int | None = None
         self.setObjectName(role)
         self.setAccessibleName(name)
         self.setToolTip(name)
         self.setIconSize(QSize(glyph_size, glyph_size))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty("_base_font_pt", 11.0)
         self.setFont(make_ui_font(11))
         self.toggled.connect(self._refresh_icon)
         self._refresh_icon()
@@ -224,6 +248,26 @@ class IconButton(QPushButton):
             self.glyph = name
             self._refresh_icon()
 
+    def set_scale(self, factor: float) -> None:
+        if self._base_fixed_w is None and self.minimumWidth() == self.maximumWidth() and self.minimumWidth() > 0:
+            self._base_fixed_w = self.minimumWidth()
+        if self._base_fixed_h is None and self.minimumHeight() == self.maximumHeight() and self.minimumHeight() > 0:
+            self._base_fixed_h = self.minimumHeight()
+        if self._base_min_h is None and self.minimumHeight() > 0 and self.minimumHeight() != self.maximumHeight():
+            self._base_min_h = self.minimumHeight()
+
+        new_glyph = max(8, int(round(self._base_glyph_size * factor)))
+        if new_glyph != self.glyph_size:
+            self.glyph_size = new_glyph
+            self.setIconSize(QSize(new_glyph, new_glyph))
+            self._refresh_icon()
+        if self._base_fixed_w is not None:
+            self.setFixedWidth(max(16, int(round(self._base_fixed_w * factor))))
+        if self._base_fixed_h is not None:
+            self.setFixedHeight(max(16, int(round(self._base_fixed_h * factor))))
+        elif self._base_min_h is not None:
+            self.setMinimumHeight(max(16, int(round(self._base_min_h * factor))))
+
     def _refresh_icon(self) -> None:
         tone = self.active_tone if self.active_tone and self.isChecked() else self.tone
         shade = PALETTES[self._theme].get(tone, tone)
@@ -233,6 +277,8 @@ class IconButton(QPushButton):
 def action_button(text: str, role: str, minimum_height: int = 31) -> QPushButton:
     button = QPushButton(text)
     button.setObjectName(role)
+    button.setProperty("_base_font_pt", 11.0)
+    button.setProperty("_base_min_h", int(minimum_height))
     button.setFont(make_ui_font(11))
     button.setMinimumHeight(minimum_height)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -315,9 +361,16 @@ class VoiceOrb(QPushButton):
         self.setObjectName("voiceOrb")
         self.setAccessibleName(self.tr("Start voice input"))
         self.setToolTip(self.tr("Speak to Friday"))
-        self.setFixedSize(69, 69)
+        self._base_size = 69
+        self.setFixedSize(self._base_size, self._base_size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
+
+    def set_scale(self, factor: float) -> None:
+        size = max(44, int(round(self._base_size * factor)))
+        if self.width() != size:
+            self.setFixedSize(size, size)
+            self.update()
 
     def set_presentation(self, *, light_surface: bool, reduced_motion: bool) -> None:
         self._light_surface = light_surface
@@ -377,25 +430,42 @@ class DraftEdit(QTextEdit):
         super().__init__()
         self.setObjectName("messageInput")
         self.setAcceptRichText(False)
-        self.setFont(make_ui_font(13))
+        self.setProperty("_base_font_pt", 13.0)
+        font = make_ui_font(13)
+        self.setFont(font)
+        self.document().setDefaultFont(font)
         self.setAccessibleName(self.tr("Message Friday"))
         self.setPlaceholderText(self.tr("Ask Friday anything…"))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.document().setDocumentMargin(0)
         self.setTabChangesFocus(True)
+        self._min_height = self.MIN_HEIGHT
         self._height_limit = self.MAX_HEIGHT
-        self.setFixedHeight(self.MIN_HEIGHT)
+        self.setFixedHeight(self._min_height)
         self.document().documentLayout().documentSizeChanged.connect(self._fit_height)
 
+    def set_scale(self, factor: float) -> None:
+        font = self.font()
+        scaled = max(9, int(round(13.0 * factor)))
+        font.setPixelSize(scaled)
+        self.setFont(font)
+        self.viewport().setFont(font)
+        self.document().setDefaultFont(font)
+        # Qt6 stylesheet-styled QTextEdit caches placeholder font from QSS unless font-size is set.
+        self.setStyleSheet(f"font-size: {scaled}px;")
+        self._min_height = max(32, int(round(self.MIN_HEIGHT * factor)))
+        self._height_limit = max(self._min_height, int(round(self.MAX_HEIGHT * factor)))
+        self._fit_height()
+
     def set_height_limit(self, height: int) -> None:
-        limit = max(self.MIN_HEIGHT, min(self.MAX_HEIGHT, height))
+        limit = max(self._min_height, min(max(self._min_height, self.MAX_HEIGHT * 2), height))
         if limit != self._height_limit:
             self._height_limit = limit
             self._fit_height()
 
     def _fit_height(self) -> None:
         height = int(self.document().size().height() + 2)
-        height = min(self._height_limit, max(self.MIN_HEIGHT, height))
+        height = min(self._height_limit, max(self._min_height, height))
         if height != self.height():
             self.setFixedHeight(height)
 
@@ -445,8 +515,46 @@ class Toggle(QPushButton):
         painter.drawEllipse(QRectF(x, 5, 14, 14))
 
 
+class SelectableText(QTextEdit):
+    """Frameless, read-only, auto-sizing text block with exact character selection."""
+
+    def __init__(self, *, object_name: str = "assistantMessage", size: int = 13) -> None:
+        super().__init__()
+        self.setObjectName(object_name)
+        self.setProperty("_base_font_pt", float(size))
+        self.setFont(make_ui_font(size))
+        self.setReadOnly(True)
+        self.setAcceptRichText(False)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        document = self.document()
+        document.setDocumentMargin(0)
+        document.documentLayout().documentSizeChanged.connect(self._fit_height)
+        self._fit_height(document.size())
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, text: str) -> None:
+        if text != self.toPlainText():
+            self.setPlainText(text)
+
+    def refit_height(self) -> None:
+        self.document().setDefaultFont(self.font())
+        self.document().adjustSize()
+        self._fit_height(self.document().size())
+
+    def _fit_height(self, size: QSizeF) -> None:
+        height = max(1, int(math.ceil(size.height())))
+        if self.height() != height:
+            self.setFixedHeight(height)
+
+
 class AssistantTurn(QWidget):
-    """Assistant reply with copy and a slot for an associated task card."""
+    """Assistant reply with copy confirmation and a slot for an associated task card."""
 
     def __init__(self, message: MessageView) -> None:
         super().__init__()
@@ -454,12 +562,15 @@ class AssistantTurn(QWidget):
         layout.addWidget(Glyph("star", 17, "text", 24), 0, Qt.AlignmentFlag.AlignTop)
         self.body = QWidget()
         body_layout = column(self.body, (0, 0, 0, 0))
-        self.message = label(wrap=True, selectable=True)
+        self.message = SelectableText(object_name="assistantMessage", size=13)
         body_layout.addWidget(self.message)
         body_layout.addSpacing(6)
         self.copy = IconButton("copy", self.tr("Copy reply"), text=self.tr("Copy"), glyph_size=13)
         self.copy.setFixedHeight(25)
         self.copy.clicked.connect(self._copy_text)
+        self._copy_reset = QTimer(self)
+        self._copy_reset.setSingleShot(True)
+        self._copy_reset.timeout.connect(self._restore_copy_label)
         body_layout.addWidget(self.copy, 0, Qt.AlignmentFlag.AlignLeft)
         self.task_slot = QWidget()
         self.task_layout = column(self.task_slot, (0, 10, 0, 0))
@@ -475,6 +586,13 @@ class AssistantTurn(QWidget):
 
     def _copy_text(self) -> None:
         QApplication.clipboard().setText(self.message.text())
+        self.copy.setText(self.tr("Copied"))
+        self.copy.set_glyph("check")
+        self._copy_reset.start(1500)
+
+    def _restore_copy_label(self) -> None:
+        self.copy.setText(self.tr("Copy"))
+        self.copy.set_glyph("copy")
 
 
 class UserTurn(QWidget):
@@ -486,20 +604,7 @@ class UserTurn(QWidget):
         self.bubble = QFrame()
         self.bubble.setObjectName("userBubble")
         bubble_layout = column(self.bubble, (14, 11, 14, 11))
-        self.message = QTextEdit()
-        self.message.setObjectName("userMessage")
-        self.message.setFont(make_ui_font(13))
-        self.message.setReadOnly(True)
-        self.message.setAcceptRichText(False)
-        self.message.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.message.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.message.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.message.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        document = self.message.document()
-        document.setDocumentMargin(0)
-        document.documentLayout().documentSizeChanged.connect(self._fit_message_height)
-        self._fit_message_height(document.size())
+        self.message = SelectableText(object_name="userMessage", size=13)
         bubble_layout.addWidget(self.message)
         layout.addStretch()
         layout.addWidget(self.bubble, 1)
@@ -511,15 +616,282 @@ class UserTurn(QWidget):
             return
         self._text = message.text
         self.message.setPlainText(message.text)
-        metrics = self.message.fontMetrics()
-        width = max(metrics.horizontalAdvance(line) for line in message.text.splitlines() or [""])
-        margins = self.bubble.layout().contentsMargins()
-        self.bubble.setMaximumWidth(width + margins.left() + margins.right() + 1)
+        self.refit_geometry()
 
-    def _fit_message_height(self, size: QSizeF) -> None:
-        height = size.toSize().height()
-        if self.message.height() != height:
-            self.message.setFixedHeight(height)
+    def refit_geometry(self) -> None:
+        text = self._text or ""
+        metrics = self.message.fontMetrics()
+        width = max(metrics.horizontalAdvance(line) for line in text.splitlines() or [""])
+        margins = self.bubble.layout().contentsMargins()
+        self.bubble.setMaximumWidth(width + margins.left() + margins.right() + 2)
+        self.message.refit_height()
+
+
+class TimelineSelectionManager(QObject):
+    """Enables continuous cross-block text selection, Ctrl+A, and Ctrl+C across a chat timeline."""
+
+    def __init__(self, scroll_area: QScrollArea) -> None:
+        super().__init__(scroll_area)
+        self._scroll = scroll_area
+        self._viewport = scroll_area.viewport()
+        self._viewport.installEventFilter(self)
+        page = scroll_area.widget()
+        if page is not None:
+            page.installEventFilter(self)
+        self._watched: set[QWidget] = set()
+        self._dragging = False
+        self._cross_block = False
+        self._anchor_widget: QWidget | None = None
+        self._anchor_pos = 0
+        self._anchor_vp_y = 0
+        self._last_vp_pos = QPoint()
+        self._autoscroll_timer = QTimer(self)
+        self._autoscroll_timer.setInterval(30)
+        self._autoscroll_timer.timeout.connect(self._tick_autoscroll)
+
+    def watch_subtree(self, root: QWidget) -> None:
+        """Install selection listeners on all selectable text blocks within root."""
+        for widget in self._iter_selectable_in(root):
+            if widget not in self._watched:
+                self._watched.add(widget)
+                widget.installEventFilter(self)
+                if isinstance(widget, QTextEdit):
+                    widget.viewport().installEventFilter(self)
+                widget.destroyed.connect(lambda _obj=None, w=widget: self._watched.discard(w))
+
+    @staticmethod
+    def _iter_selectable_in(root: QWidget) -> list[QWidget]:
+        result: list[QWidget] = []
+        for child in root.findChildren(QWidget):
+            if isinstance(child, QTextEdit) and child.isReadOnly():
+                result.append(child)
+            elif isinstance(child, QLabel) and (
+                child.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse
+            ):
+                result.append(child)
+        return result
+
+    def _ordered_widgets(self) -> list[QWidget]:
+        page = self._scroll.widget()
+        if page is None:
+            return []
+        visible = [
+            w for w in self._iter_selectable_in(page)
+            if w.isVisible() and self._widget_text(w)
+        ]
+        visible.sort(key=lambda w: (w.mapTo(page, QPoint(0, 0)).y(), w.mapTo(page, QPoint(0, 0)).x()))
+        return visible
+
+    @staticmethod
+    def _widget_text(widget: QWidget) -> str:
+        if isinstance(widget, QTextEdit):
+            return widget.toPlainText()
+        if isinstance(widget, QLabel):
+            return widget.text()
+        return ""
+
+    @staticmethod
+    def _selected_text(widget: QWidget) -> str:
+        if isinstance(widget, QTextEdit):
+            return widget.textCursor().selectedText().replace("\u2029", "\n")
+        if isinstance(widget, QLabel):
+            return widget.selectedText()
+        return ""
+
+    @staticmethod
+    def _clear_widget(widget: QWidget) -> None:
+        if isinstance(widget, QTextEdit):
+            cursor = widget.textCursor()
+            if cursor.hasSelection():
+                cursor.clearSelection()
+                widget.setTextCursor(cursor)
+        elif isinstance(widget, QLabel):
+            if widget.hasSelectedText():
+                widget.setSelection(0, 0)
+
+    @staticmethod
+    def _select_range(widget: QWidget, start: int, end: int) -> None:
+        text = TimelineSelectionManager._widget_text(widget)
+        length = len(text)
+        lo = max(0, min(length, start))
+        hi = max(0, min(length, end))
+        if isinstance(widget, QTextEdit):
+            cursor = widget.textCursor()
+            cursor.setPosition(lo)
+            cursor.setPosition(hi, QTextCursor.MoveMode.KeepAnchor)
+            widget.setTextCursor(cursor)
+        elif isinstance(widget, QLabel):
+            a, b = (lo, hi) if lo <= hi else (hi, lo)
+            widget.setSelection(a, b - a)
+
+    def _char_index_at(self, widget: QWidget, vp_pos: QPoint) -> int:
+        if isinstance(widget, QTextEdit):
+            local = widget.viewport().mapFrom(self._viewport, vp_pos)
+            local.setX(max(0, min(widget.viewport().width() - 1, local.x())))
+            local.setY(max(0, min(widget.viewport().height() - 1, local.y())))
+            return widget.cursorForPosition(local).position()
+        text = self._widget_text(widget)
+        local = widget.mapFrom(self._viewport, vp_pos)
+        if local.y() < widget.height() // 2:
+            return 0
+        return len(text)
+
+    def _widget_at_vp(self, vp_pos: QPoint, ordered: list[QWidget]) -> QWidget | None:
+        if not ordered:
+            return None
+        for w in ordered:
+            top_left = w.mapTo(self._viewport, QPoint(0, 0))
+            if top_left.y() <= vp_pos.y() <= top_left.y() + w.height():
+                return w
+        # Clamp to nearest block vertically
+        first_y = ordered[0].mapTo(self._viewport, QPoint(0, 0)).y()
+        if vp_pos.y() < first_y:
+            return ordered[0]
+        for w in reversed(ordered):
+            if vp_pos.y() >= w.mapTo(self._viewport, QPoint(0, 0)).y():
+                return w
+        return ordered[-1]
+
+    def _resolve_owner(self, obj: QObject) -> QWidget | None:
+        if isinstance(obj, QWidget):
+            parent = obj.parentWidget()
+            if isinstance(parent, QTextEdit) and parent.viewport() is obj:
+                return parent
+            if obj in self._watched:
+                return obj
+        return None
+
+    def clear_selection(self) -> None:
+        for w in self._ordered_widgets():
+            self._clear_widget(w)
+        self._cross_block = False
+
+    def has_selection(self) -> bool:
+        return any(bool(self._selected_text(w)) for w in self._ordered_widgets())
+
+    def selected_text(self) -> str:
+        parts = [txt for w in self._ordered_widgets() if (txt := self._selected_text(w))]
+        return "\n\n".join(parts)
+
+    def copy_selection(self) -> bool:
+        text = self.selected_text()
+        if not text:
+            return False
+        QApplication.clipboard().setText(text)
+        return True
+
+    def select_all(self) -> bool:
+        ordered = self._ordered_widgets()
+        if not ordered:
+            return False
+        for w in ordered:
+            self._select_range(w, 0, len(self._widget_text(w)))
+        self._cross_block = len(ordered) > 1
+        return True
+
+    def _update_drag(self, vp_pos: QPoint) -> None:
+        ordered = self._ordered_widgets()
+        if not ordered or self._anchor_widget not in ordered:
+            return
+        target = self._widget_at_vp(vp_pos, ordered)
+        if target is None:
+            return
+        if target is not self._anchor_widget:
+            self._cross_block = True
+        if not self._cross_block:
+            return
+
+        anchor_idx = ordered.index(self._anchor_widget)
+        target_idx = ordered.index(target)
+        target_char = self._char_index_at(target, vp_pos)
+
+        if anchor_idx == target_idx:
+            for i, w in enumerate(ordered):
+                if i == anchor_idx:
+                    self._select_range(w, self._anchor_pos, target_char)
+                else:
+                    self._clear_widget(w)
+        elif anchor_idx < target_idx:
+            for i, w in enumerate(ordered):
+                length = len(self._widget_text(w))
+                if i < anchor_idx or i > target_idx:
+                    self._clear_widget(w)
+                elif i == anchor_idx:
+                    self._select_range(w, self._anchor_pos, length)
+                elif i == target_idx:
+                    self._select_range(w, 0, target_char)
+                else:
+                    self._select_range(w, 0, length)
+        else:
+            for i, w in enumerate(ordered):
+                length = len(self._widget_text(w))
+                if i < target_idx or i > anchor_idx:
+                    self._clear_widget(w)
+                elif i == target_idx:
+                    self._select_range(w, target_char, length)
+                elif i == anchor_idx:
+                    self._select_range(w, 0, self._anchor_pos)
+                else:
+                    self._select_range(w, 0, length)
+
+    def _tick_autoscroll(self) -> None:
+        if not self._dragging:
+            self._autoscroll_timer.stop()
+            return
+        y = self._last_vp_pos.y()
+        h = self._viewport.height()
+        sb = self._scroll.verticalScrollBar()
+        margin = 28
+        if y < margin:
+            sb.setValue(sb.value() - max(4, (margin - y) // 2))
+            self._update_drag(self._last_vp_pos)
+        elif y > h - margin:
+            sb.setValue(sb.value() + max(4, (y - (h - margin)) // 2))
+            self._update_drag(self._last_vp_pos)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        etype = event.type()
+        if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            vp_pos = obj.mapTo(self._viewport, event.position().toPoint()) if isinstance(obj, QWidget) else QPoint()
+            owner = self._resolve_owner(obj)
+            ordered = self._ordered_widgets()
+            # Clear prior selections in other blocks whenever starting a fresh press
+            for w in ordered:
+                if w is not owner:
+                    self._clear_widget(w)
+            self._cross_block = False
+            if owner is not None:
+                self._dragging = True
+                self._anchor_widget = owner
+                self._anchor_pos = self._char_index_at(owner, vp_pos)
+                self._anchor_vp_y = vp_pos.y()
+                self._last_vp_pos = vp_pos
+            else:
+                self._dragging = False
+                self._anchor_widget = None
+            return False
+
+        if etype == QEvent.Type.MouseMove and self._dragging:
+            if not (event.buttons() & Qt.MouseButton.LeftButton):
+                self._dragging = False
+                self._autoscroll_timer.stop()
+                return False
+            vp_pos = obj.mapTo(self._viewport, event.position().toPoint()) if isinstance(obj, QWidget) else self._last_vp_pos
+            self._last_vp_pos = vp_pos
+            self._update_drag(vp_pos)
+            if self._cross_block:
+                if not self._autoscroll_timer.isActive():
+                    self._autoscroll_timer.start()
+                return True
+            return False
+
+        if etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            was_cross = self._cross_block
+            self._dragging = False
+            self._autoscroll_timer.stop()
+            return was_cross
+
+        return False
 
 
 class TaskCard(QFrame):
@@ -561,7 +933,8 @@ class TaskCard(QFrame):
 
         current = QWidget()
         current_layout = row(current, (13, 6, 9, 6), 7)
-        current_layout.addWidget(Glyph("circle", 13))
+        self._current_glyph = Glyph("circle", 13, "sub")
+        current_layout.addWidget(self._current_glyph)
         self._current = ElidedLabel(size=11, tone="sub")
         current_layout.addWidget(self._current, 1)
         self._details_button = IconButton(
@@ -638,6 +1011,17 @@ class TaskCard(QFrame):
         self._subtitle.setVisible(bool(model.subtitle))
         self._status.setText(model.status)
         set_tone(self._status, "accent" if model.approval else model.status_tone)
+        if model.approval is not None:
+            glyph_name, glyph_tone = "warning", "accent"
+        elif model.status_tone == "success":
+            glyph_name, glyph_tone = "check", "success"
+        elif model.status_tone == "danger":
+            glyph_name, glyph_tone = "warning", "danger"
+        else:
+            glyph_name, glyph_tone = "circle", "sub"
+        self._current_glyph.name = glyph_name
+        self._current_glyph.tone = glyph_tone
+        self._current_glyph.set_theme(self._theme)
         self._current.set_full_text(model.current_step)
         self._progress.setValue(model.progress)
         self._details_button.setVisible(bool(model.steps))

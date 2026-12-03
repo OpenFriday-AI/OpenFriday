@@ -79,6 +79,7 @@ class FridayConfig:
     reduced_motion: bool = False
     voice_replies: bool = False
     screen_context_always_on: bool = False
+    ui_zoom: float = 1.0
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -106,6 +107,10 @@ class FridayConfig:
         self.reduced_motion = bool(self.reduced_motion)
         self.voice_replies = bool(self.voice_replies)
         self.screen_context_always_on = bool(self.screen_context_always_on)
+        try:
+            self.ui_zoom = round(max(0.75, min(1.75, float(self.ui_zoom))), 2)
+        except (TypeError, ValueError):
+            self.ui_zoom = 1.0
 
 
 class ConfigManager(QObject):

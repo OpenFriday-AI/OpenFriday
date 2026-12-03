@@ -216,7 +216,7 @@ _STYLE = Template("""
     }
     QFrame#composer[focused="true"] { border-color: $muted; }
     QWidget#attachmentViewport, QWidget#attachmentContents { background: $input; }
-    QTextEdit#messageInput, QTextEdit#userMessage {
+    QTextEdit#messageInput, QTextEdit#userMessage, QTextEdit#assistantMessage {
         background: transparent;
         color: $text;
         border: 0;

@@ -14,13 +14,15 @@ try:
     from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QKeySequence, QPalette, QResizeEvent, QShortcut
     from PyQt6.QtWidgets import (
-        QApplication, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QWidget,
+        QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+        QSizePolicy, QStackedWidget, QTextEdit, QWidget,
     )
 except ImportError:
     from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal as pyqtSignal
     from PySide6.QtGui import QKeySequence, QPalette, QResizeEvent, QShortcut
     from PySide6.QtWidgets import (
-        QApplication, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QWidget,
+        QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+        QSizePolicy, QStackedWidget, QTextEdit, QWidget,
     )
 
 from .acoustic_wave import AcousticWave
@@ -33,9 +35,11 @@ from .desktop_components import (
     HistoryEntry as HistoryEntry,
     IconButton,
     MessageView as MessageView,
+    SelectableText,
     StepView as StepView,
     TaskCard,
     TaskView as TaskView,
+    TimelineSelectionManager,
     Toggle,
     UserTurn,
     VoiceOrb,
@@ -110,6 +114,9 @@ class DesktopView(QWidget):
     SIDEBAR_WIDTH = 428
     MIN_ATTACHMENT_HEIGHT = 32
     TIMELINE_HEADROOM = 16
+    MIN_ZOOM = 0.75
+    MAX_ZOOM = 1.75
+    ZOOM_STEP = 0.10
 
     new_requested = pyqtSignal()
     history_requested = pyqtSignal()
@@ -134,6 +141,7 @@ class DesktopView(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._theme = "dark"
+        self._zoom_factor = 1.0
         self._reduced_motion = False
         self._attachments: tuple[str, ...] = ()
         self._submission_available = True
@@ -175,9 +183,29 @@ class DesktopView(QWidget):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._toast.hide)
 
-        focus_shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
-        focus_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        focus_shortcut.activated.connect(self.focus_input)
+        self._selection_manager = TimelineSelectionManager(self._timeline)
+        for target_vp in (
+            self._welcome.viewport(),
+            self._timeline.viewport(),
+            self._history_page.viewport(),
+            self.input.viewport(),
+        ):
+            target_vp.installEventFilter(self)
+
+        for seq, handler in (
+            ("Ctrl+K", self.focus_input),
+            ("Ctrl+L", self.focus_input),
+            ("Ctrl+N", self.new_requested.emit),
+            ("Ctrl++", self.zoom_in),
+            ("Ctrl+=", self.zoom_in),
+            ("Ctrl+Shift+=", self.zoom_in),
+            ("Ctrl+-", self.zoom_out),
+            ("Ctrl+0", self.reset_zoom),
+        ):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(handler)
+
         self._dismiss_shortcut = QShortcut(QKeySequence("Escape"), self)
         self._dismiss_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._dismiss_shortcut.activated.connect(self.dismiss_overlay)
@@ -193,6 +221,7 @@ class DesktopView(QWidget):
 
     def _build_header(self) -> QWidget:
         header = QWidget()
+        self._header_bar = header
         header.setObjectName("desktopHeader")
         header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         header.setFixedHeight(62)
@@ -266,10 +295,12 @@ class DesktopView(QWidget):
         detail = label(self.tr("Ask a question, give me a task, or talk it through."), tone="muted", wrap=True)
         detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         detail.setMaximumWidth(285)
+        self._welcome_detail = detail
         self._add_centered(layout, detail)
         layout.addSpacing(26)
         suggestions = QWidget()
         suggestions.setMaximumWidth(355)
+        self._suggestions_box = suggestions
         suggestions.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         suggestions_layout = column(suggestions, (0, 0, 0, 0), 7)
         for action, glyph, text in (
@@ -827,6 +858,119 @@ class DesktopView(QWidget):
             self._attachment_area.setFixedHeight(attachment_height)
         self.input.set_height_limit(DraftEdit.MIN_HEIGHT + extra_height - attachment_height)
 
+    @property
+    def zoom_factor(self) -> float:
+        return self._zoom_factor
+
+    def set_zoom(self, factor: float, *, notify: bool = True) -> None:
+        clamped = round(max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(factor))), 2)
+        if abs(clamped - self._zoom_factor) < 0.005:
+            if notify:
+                self.show_notice(self.tr("Zoom {0}%").format(int(round(self._zoom_factor * 100))))
+            return
+        self._zoom_factor = clamped
+        self._apply_zoom_to(self)
+        self._update_composer_limits()
+        self._position_popovers()
+        if notify:
+            self.show_notice(self.tr("Zoom {0}%").format(int(round(self._zoom_factor * 100))))
+            self.setting_changed.emit("ui_zoom", self._zoom_factor)
+
+    def zoom_in(self) -> None:
+        self.set_zoom(self._zoom_factor + self.ZOOM_STEP)
+
+    def zoom_out(self) -> None:
+        self.set_zoom(self._zoom_factor - self.ZOOM_STEP)
+
+    def reset_zoom(self) -> None:
+        self.set_zoom(1.0)
+
+    def _apply_zoom_to(self, root: QWidget) -> None:
+        factor = self._zoom_factor
+        targets = [root] if isinstance(root, (QLabel, QTextEdit, QPushButton)) else []
+        targets.extend(root.findChildren((QLabel, QTextEdit, QPushButton)))
+        for widget in targets:
+            if isinstance(widget, Glyph):
+                widget.set_scale(factor)
+                continue
+            if isinstance(widget, IconButton):
+                widget.set_scale(factor)
+            base = widget.property("_base_font_pt")
+            if base is None:
+                px = widget.font().pixelSize()
+                if px > 0:
+                    base = float(px)
+                    widget.setProperty("_base_font_pt", base)
+                else:
+                    pt = widget.font().pointSizeF()
+                    if pt > 0:
+                        base = float(pt)
+                        widget.setProperty("_base_font_pt", base)
+            if base is not None:
+                font = widget.font()
+                scaled_px = max(8, int(round(float(base) * factor)))
+                if font.pixelSize() != scaled_px:
+                    font.setPixelSize(scaled_px)
+                    widget.setFont(font)
+                if isinstance(widget, QTextEdit):
+                    widget.document().setDefaultFont(widget.font())
+            base_min_h = widget.property("_base_min_h")
+            if base_min_h is not None:
+                widget.setMinimumHeight(max(24, int(round(int(base_min_h) * factor))))
+            if isinstance(widget, ElidedLabel):
+                widget.refit_text()
+            elif isinstance(widget, SelectableText):
+                widget.refit_height()
+        for turn in root.findChildren(UserTurn):
+            turn.refit_geometry()
+        if root is self:
+            self._orb.set_scale(factor)
+            self.input.set_scale(factor)
+            self._header_bar.setFixedHeight(max(44, int(round(62 * factor))))
+            dot = max(5, int(round(6 * factor)))
+            self._status_dot.setFixedSize(dot, dot)
+            self._sync_status_dot()
+            self._welcome_detail.setMaximumWidth(int(round(285 * factor)))
+            self._suggestions_box.setMaximumWidth(int(round(355 * factor)))
+        elif root.isAncestorOf(self.input):
+            self.input.set_scale(factor)
+
+    def eventFilter(self, obj, event: QEvent) -> bool:
+        etype = event.type()
+        if etype == QEvent.Type.Wheel and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            delta = event.angleDelta().y()
+            if delta > 0:
+                self.zoom_in()
+                return True
+            if delta < 0:
+                self.zoom_out()
+                return True
+        if etype == QEvent.Type.KeyPress and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            focused = QApplication.focusWidget()
+            in_composer = focused is self.input
+            if not in_composer and self._pages.currentWidget() is self._timeline:
+                if event.key() == Qt.Key.Key_C and self._selection_manager.has_selection():
+                    if self._selection_manager.copy_selection():
+                        self.show_notice(self.tr("Copied selection"))
+                        return True
+                if event.key() == Qt.Key.Key_A:
+                    if self._selection_manager.select_all():
+                        return True
+        return super().eventFilter(obj, event)
+
+    def keyPressEvent(self, event) -> None:
+        if (event.modifiers() & Qt.KeyboardModifier.ControlModifier) and self._pages.currentWidget() is self._timeline:
+            focused = QApplication.focusWidget()
+            if focused is not self.input:
+                if event.key() == Qt.Key.Key_C and self._selection_manager.copy_selection():
+                    self.show_notice(self.tr("Copied selection"))
+                    event.accept()
+                    return
+                if event.key() == Qt.Key.Key_A and self._selection_manager.select_all():
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
     def event(self, event: QEvent) -> bool:
         result = super().event(event)
         if event.type() == QEvent.Type.LayoutRequest and hasattr(self, "_screen_popover"):
@@ -854,6 +998,11 @@ class DesktopView(QWidget):
             turn.show()
             self._turns.append((message.role, turn))
             self._sync_icons(turn)
+            self._selection_manager.watch_subtree(turn)
+            turn.message.installEventFilter(self)
+            turn.message.viewport().installEventFilter(self)
+            if abs(self._zoom_factor - 1.0) >= 0.005:
+                self._apply_zoom_to(turn)
 
     def _sync_tasks(self, tasks: Mapping[int, TaskView]) -> None:
         previous = self._task_cards
@@ -870,6 +1019,9 @@ class DesktopView(QWidget):
                 card.set_theme(self._theme)
             else:
                 card.update_model(model)
+            self._selection_manager.watch_subtree(card)
+            if abs(self._zoom_factor - 1.0) >= 0.005:
+                self._apply_zoom_to(card)
             old_host = card.parentWidget()
             if old_host is not host:
                 if old_host is not None:
@@ -958,13 +1110,16 @@ class DesktopView(QWidget):
                 height = self._screen_popover.sizeHint().height()
             self._screen_popover.setGeometry(16, max(0, footer_top - height - 7), width, height)
         if self._toast.isVisible():
-            width = min(self.width() - 32, self._toast.fontMetrics().horizontalAdvance(self._toast.text()) + 25)
+            width = min(self.width() - 32, self._toast.fontMetrics().horizontalAdvance(self._toast.text()) + 40)
             height = self._toast.heightForWidth(width)
+            if height < 0:
+                height = self._toast.sizeHint().height()
             self._toast.setGeometry((self.width() - width) // 2, max(0, footer_top - height - 12), width, height)
 
     def _sync_status_dot(self) -> None:
         shade = PALETTES[self._theme]["accent" if self._status_busy else "muted"]
-        self._status_dot.setStyleSheet(f"background: {shade}; border-radius: 3px;")
+        radius = max(2, self._status_dot.width() // 2)
+        self._status_dot.setStyleSheet(f"background: {shade}; border-radius: {radius}px;")
 
     def _composer_focus_changed(self, focused: bool) -> None:
         self._composer.setProperty("focused", focused)
