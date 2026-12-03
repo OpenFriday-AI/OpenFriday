@@ -53,6 +53,65 @@ class _InvisibleSizeGrip(QSizeGrip):
         """Keep native corner resizing without drawing a handle over the footer."""
 
 
+class _ResizeEdge(QWidget):
+    """Invisible perimeter strip/corner for native multi-edge window resizing."""
+
+    def __init__(self, parent: QWidget, edges: Qt.Edge, cursor: Qt.CursorShape) -> None:
+        super().__init__(parent)
+        self._edges = edges
+        self._manual_drag = False
+        self._drag_origin = None
+        self._start_geo = None
+        self.setCursor(cursor)
+        self.setMouseTracking(True)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        win = self.window()
+        handle = win.windowHandle()
+        if handle is not None and hasattr(handle, "startSystemResize"):
+            if handle.startSystemResize(self._edges):
+                event.accept()
+                return
+        # Fallback manual resize for platforms without startSystemResize
+        self._manual_drag = True
+        self._drag_origin = event.globalPosition().toPoint()
+        self._start_geo = win.geometry()
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self._manual_drag or self._drag_origin is None or self._start_geo is None:
+            super().mouseMoveEvent(event)
+            return
+        delta = event.globalPosition().toPoint() - self._drag_origin
+        geo = self._start_geo
+        win = self.window()
+        min_w = max(320, win.minimumWidth())
+        min_h = max(360, win.minimumHeight())
+        left, top, right, bottom = geo.left(), geo.top(), geo.right(), geo.bottom()
+        if self._edges & Qt.Edge.LeftEdge:
+            left = min(right - min_w + 1, left + delta.x())
+        if self._edges & Qt.Edge.RightEdge:
+            right = max(left + min_w - 1, right + delta.x())
+        if self._edges & Qt.Edge.TopEdge:
+            top = min(bottom - min_h + 1, top + delta.y())
+        if self._edges & Qt.Edge.BottomEdge:
+            bottom = max(top + min_h - 1, bottom + delta.y())
+        win.setGeometry(left, top, right - left + 1, bottom - top + 1)
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._manual_drag and event.button() == Qt.MouseButton.LeftButton:
+            self._manual_drag = False
+            self._drag_origin = None
+            self._start_geo = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class DesktopAssistantWindow(AssistantWindow):
     """Own the conversation surface while sharing the agent, IPC, and pill lifecycle."""
 
@@ -68,6 +127,7 @@ class DesktopAssistantWindow(AssistantWindow):
     ) -> None:
         self.desktop: DesktopView | None = None
         self._resize_grip: QSizeGrip | None = None
+        self._resize_edges: dict[str, _ResizeEdge] = {}
         super().__init__(parent, config_manager)
         self.setWindowTitle("FRIDAY.AI")
         self.setMinimumSize(1, 1)
@@ -121,6 +181,16 @@ class DesktopAssistantWindow(AssistantWindow):
         self.desktop.setVisible(not self.is_collapsed)
         self._resize_grip = _InvisibleSizeGrip(self)
         self._resize_grip.setAccessibleName(self.tr("Resize floating sidebar"))
+        self._resize_edges = {
+            "left": _ResizeEdge(self, Qt.Edge.LeftEdge, Qt.CursorShape.SizeHorCursor),
+            "right": _ResizeEdge(self, Qt.Edge.RightEdge, Qt.CursorShape.SizeHorCursor),
+            "top": _ResizeEdge(self, Qt.Edge.TopEdge, Qt.CursorShape.SizeVerCursor),
+            "bottom": _ResizeEdge(self, Qt.Edge.BottomEdge, Qt.CursorShape.SizeVerCursor),
+            "top_left": _ResizeEdge(self, Qt.Edge.TopEdge | Qt.Edge.LeftEdge, Qt.CursorShape.SizeFDiagCursor),
+            "top_right": _ResizeEdge(self, Qt.Edge.TopEdge | Qt.Edge.RightEdge, Qt.CursorShape.SizeBDiagCursor),
+            "bottom_left": _ResizeEdge(self, Qt.Edge.BottomEdge | Qt.Edge.LeftEdge, Qt.CursorShape.SizeBDiagCursor),
+            "bottom_right": _ResizeEdge(self, Qt.Edge.BottomEdge | Qt.Edge.RightEdge, Qt.CursorShape.SizeFDiagCursor),
+        }
         self._position_resize_grip()
         self._sync_resize_grip()
         self._connect_desktop()
@@ -204,12 +274,40 @@ class DesktopAssistantWindow(AssistantWindow):
         grip = self._resize_grip
         if grip is not None:
             grip.move(self.width() - grip.width(), self.height() - grip.height())
+        if not self._resize_edges:
+            return
+        w, h = self.width(), self.height()
+        edge = 6
+        corner = 10
+        geoms = {
+            "left": (0, corner, edge, max(0, h - 2 * corner)),
+            "right": (max(0, w - edge), corner, edge, max(0, h - 2 * corner)),
+            "top": (corner, 0, max(0, w - 2 * corner), edge),
+            "bottom": (corner, max(0, h - edge), max(0, w - 2 * corner), edge),
+            "top_left": (0, 0, corner, corner),
+            "top_right": (max(0, w - corner), 0, corner, corner),
+            "bottom_left": (0, max(0, h - corner), corner, corner),
+            "bottom_right": (max(0, w - corner), max(0, h - corner), corner, corner),
+        }
+        for name, (x, y, ew, eh) in geoms.items():
+            handle = self._resize_edges.get(name)
+            if handle is not None:
+                handle.setGeometry(x, y, ew, eh)
+                handle.raise_()
 
     def _sync_resize_grip(self) -> None:
+        expanded = not self.is_collapsed
+        if expanded:
+            self.setMinimumWidth(min(320, self._available_screen_rect().width()))
+            self.setMaximumSize(4096, 4096)
+        else:
+            self.setMinimumWidth(1)
         if self._resize_grip is not None:
-            enabled = self.config.dock_mode == "floating" and not self.is_collapsed
-            self.setMinimumWidth(min(320, self._available_screen_rect().width()) if enabled else 1)
-            self._resize_grip.setVisible(enabled)
+            self._resize_grip.setVisible(self.config.dock_mode == "floating" and expanded)
+        for handle in self._resize_edges.values():
+            handle.setVisible(expanded)
+            if expanded:
+                handle.raise_()
 
     def _save_window_position(self) -> None:
         if self.config.dock_mode == "floating" and not self.is_collapsed:
@@ -327,6 +425,8 @@ class DesktopAssistantWindow(AssistantWindow):
         if self._desktop_theme != self.config.theme:
             self.desktop.set_theme(self.config.theme)
             self._desktop_theme = self.config.theme
+        if abs(self.desktop.zoom_factor - self.config.ui_zoom) >= 0.005:
+            self.desktop.set_zoom(self.config.ui_zoom, notify=False)
         reason = screen_capture_unavailable_reason()
         self._screen_context_available = not reason
         if not self._screen_context_available and self._share_screen:
@@ -354,7 +454,7 @@ class DesktopAssistantWindow(AssistantWindow):
             self._set_screen_sharing(enabled)
             if enabled:
                 self._verify_screen_permission_async(silent_on_ok=False)
-        elif key in {"theme", "reduced_motion"}:
+        elif key in {"theme", "reduced_motion", "ui_zoom"}:
             self.config_manager.update(**{key: value})
 
     def _verify_screen_permission_async(self, *, silent_on_ok: bool = False) -> None:
@@ -812,6 +912,68 @@ class DesktopAssistantWindow(AssistantWindow):
         parts = (action, request.risk_tier.replace("_", " "), request.reason, arguments)
         return ApprovalView(request.request_id, "\n".join(part for part in parts if part))
 
+    @staticmethod
+    def _humanize_step_detail(raw: str) -> str:
+        """Convert raw tool/JSON output into concise human-readable step detail."""
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        # Strip leading raw function-call line when followed by "Output: ..."
+        if "\nOutput:" in text:
+            text = text.split("\nOutput:", 1)[1].strip()
+        elif text.startswith("Output:"):
+            text = text[len("Output:"):].strip()
+        low = text.lower()
+        if low in {"done", "ok", "true", "agent.done()"}:
+            return ""
+        if text.startswith("{") and text.endswith("}"):
+            try:
+                data = json.loads(text)
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                for key in ("message", "summary", "output", "detail"):
+                    val = str(data.get(key) or "").strip()
+                    if val and not (val.startswith("{") and val.endswith("}")):
+                        return val
+                err = str(data.get("error") or "").strip()
+                if err:
+                    return err
+                action = str(data.get("action") or "").strip().lower()
+                if action == "click":
+                    btn = str(data.get("button") or "left").lower()
+                    return "Right-clicked on screen." if btn == "right" else "Clicked on screen."
+                if action in {"double_click", "doubleclick"}:
+                    return "Double-clicked on screen."
+                if action in {"type", "write"}:
+                    return "Typed text."
+                if action == "hotkey":
+                    return "Pressed keyboard shortcut."
+                if action == "scroll":
+                    return "Scrolled screen."
+                if data.get("success") is True:
+                    return ""
+        return text
+
+    @staticmethod
+    def _humanize_tool_title(verb: str, detail: str) -> str:
+        """Turn raw tool call names into clean user-facing step titles."""
+        raw = str(detail or verb or "").strip()
+        low = raw.lower()
+        if low.startswith("click(") or low == "click":
+            return "Click on screen"
+        if low.startswith("double_click(") or low == "double_click":
+            return "Double-click on screen"
+        if low.startswith("hotkey(") or low == "hotkey":
+            return "Press keyboard shortcut"
+        if low.startswith("scroll(") or low == "scroll":
+            return "Scroll screen"
+        if low.startswith("write(") or low.startswith("type("):
+            return "Type text"
+        if "_" in raw and "(" not in raw:
+            return raw.replace("_", " ").strip().capitalize()
+        return raw
+
     def _task_view(self, turn: Exchange) -> TaskView | None:
         task = self.task_manager.get_task(turn.task_id)
         if task is None:
@@ -824,18 +986,75 @@ class DesktopAssistantWindow(AssistantWindow):
             return None
 
         status = "cancelled" if stopped else task.status
-        steps = tuple(
-            StepView(self._safe_text(step.title), _STEP_STATES.get(step.status.value, step.status.value),
-                     self._safe_text(step.detail or step.audit_reason))
-            for step in task.subtasks
-        ) + tuple(
-            StepView(self._safe_text(step.detail or step.verb), _STEP_STATES.get(step.status, step.status),
-                     self._safe_text(step.full_text or step.audit_reason))
-            for step in task.tool_steps if step.verb.lower() != "thought"
-        )
+        if task.subtasks:
+            steps = tuple(
+                StepView(
+                    self._safe_text(step.title),
+                    _STEP_STATES.get(step.status.value, step.status.value),
+                    self._safe_text(self._humanize_step_detail(step.detail or step.audit_reason)),
+                )
+                for step in task.subtasks
+            )
+        else:
+            steps = tuple(
+                StepView(
+                    self._safe_text(self._humanize_tool_title(step.verb, step.detail)),
+                    _STEP_STATES.get(step.status, step.status),
+                    self._safe_text(self._humanize_step_detail(step.full_text or step.audit_reason)),
+                )
+                for step in task.tool_steps
+                if step.verb.lower() not in {"thought", "done"}
+                and str(step.detail or "").strip().lower() not in {"done", "agent.done()"}
+            )
+
+        total_steps = len(steps)
+        done_steps = sum(1 for step in steps if step.state == "done")
         current = next((step.text for step in steps if step.state == "current"), "")
+        failed_step = next((step for step in steps if step.state == "failed"), None)
         label = self.tr("Needs approval") if approval else self.tr("Paused") if paused else self.tr(
             _DISPLAY_STATUSES.get(status, "Working")
+        )
+
+        if approval:
+            subtitle = self.tr("Action requires confirmation")
+        elif paused:
+            subtitle = self.tr("Paused")
+        elif status == "done":
+            if total_steps:
+                noun = self.tr("step") if total_steps == 1 else self.tr("steps")
+                subtitle = f"{total_steps} {noun} {self.tr('completed')}"
+            else:
+                subtitle = self.tr("Completed")
+        elif status in _RUNNING_STATUSES:
+            if total_steps:
+                step_num = min(total_steps, done_steps + 1)
+                subtitle = f"{self.tr('Step')} {step_num} {self.tr('of')} {total_steps}"
+            else:
+                subtitle = self.tr("Working on your request")
+        elif status in {"failed", "error"}:
+            if total_steps:
+                subtitle = f"{done_steps} {self.tr('of')} {total_steps} {self.tr('steps completed')}"
+            else:
+                subtitle = self.tr("Could not complete task")
+        else:
+            if total_steps:
+                subtitle = f"{self.tr('Stopped after')} {done_steps} {self.tr('of')} {total_steps} {self.tr('steps')}"
+            else:
+                subtitle = self.tr("Stopped")
+
+        if current:
+            current_line = current
+        elif status == "done":
+            current_line = self.tr("All steps completed") if total_steps > 1 else self.tr("Completed")
+        elif failed_step is not None:
+            current_line = failed_step.detail or failed_step.text or label
+        else:
+            current_line = label
+
+        status_tone = (
+            "success" if status == "done"
+            else "danger" if status in {"failed", "error"}
+            else "muted"
         )
         actions = []
         if is_local and status in _RUNNING_STATUSES and approval is None:
@@ -846,10 +1065,10 @@ class DesktopAssistantWindow(AssistantWindow):
             actions.append("rerun")
         return TaskView(
             task.task_id, self._safe_text(task.title),
-            subtitle=self._safe_text(task.context.active_window), status=label,
-            current_step=current or label, progress=int(task.progress_pct), steps=steps,
+            subtitle=subtitle, status=label,
+            current_step=current_line, progress=int(task.progress_pct), steps=steps,
             approval=approval, actions=tuple(actions),
-            status_tone="success" if status == "done" else "muted",
+            status_tone=status_tone,
         )
 
     def _render_conversation(self) -> None:
