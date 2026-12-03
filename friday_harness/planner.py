@@ -1518,7 +1518,7 @@ class TaskPlanner:
         - GUI-widget pre-check for explicit UI manipulation instructions (`role="gui"`, `execution_mode="visual"`).
         - Optional Single-Pass ReAct Fast Path (`planning_source="single_pass"`) bypassing LLM planning
           when `should_plan(user_goal)` is False (enabled automatically when `single_pass_fast_path=True`
-          or when `self.registry.consolidated_roles=True` and `single_pass_fast_path is None`).
+          or by default for consolidated roles and literal single-path LLM requests).
         - Low-token JSON-schema-constrained LLM planning with hybrid/deterministic multi-clause fallback.
         """
         clean_goal = ActionParser.strip_emojis(" ".join(str(user_goal or "").split())).strip()
