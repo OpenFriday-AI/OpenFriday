@@ -287,7 +287,7 @@ class TestHandoffToGuiAndBoundedLoop(unittest.TestCase):
         self.assertEqual(res["plan"]["steps"][1]["subagent_role"], "gui")
         self.assertEqual(res["plan"]["steps"][1]["execution_mode"], "visual")
         self.assertIn("Spotify", res["plan"]["steps"][1]["description"])
-        self.assertIn("Start playback of 'Speak Now' on Spotify", res["plan"]["steps"][1]["description"])
+        self.assertIn("Click Play next to Speak Now", res["plan"]["steps"][1]["description"])
 
         # Event trace integrity preserved for handoff_to_gui
         started_traces = [e.trace_id for e in events if e.event_type == AgentEventType.TOOL_STARTED]

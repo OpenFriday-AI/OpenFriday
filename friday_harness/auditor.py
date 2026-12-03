@@ -1042,12 +1042,7 @@ class DeterministicAuditor:
             facts["opened_url"] = str(tool_output.get("url"))
         if "needs_visual_handoff" in tool_output:
             facts["needs_visual_handoff"] = bool(tool_output.get("needs_visual_handoff"))
-        if tool_output.get("playback_dispatches"):
-            facts["playback_dispatches"] = tool_output["playback_dispatches"]
-        if tool_output.get("playback_pending"):
-            facts["playback_pending"] = True
         if playback_verified:
-            facts["playback_evidence"] = tool_output.get("playback_evidence") or "media_tool"
             facts["audio_playing"] = True
             facts["audio_verified"] = True
             facts["playback_started"] = True

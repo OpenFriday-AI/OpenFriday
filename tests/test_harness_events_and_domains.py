@@ -77,7 +77,7 @@ class TestAgentEventBus(unittest.TestCase):
             {
                 "TASK_STARTED", "PHASE_CHANGED", "PLAN_CREATED", "PLAN_UPDATED",
                 "SUBAGENT_STARTED", "SUBAGENT_FINISHED", "TOOL_STARTED", "TOOL_LOG",
-                "PLAYBACK_STATE", "TOOL_FINISHED", "AUDIT_RESULT", "APPROVAL_REQUESTED", "APPROVAL_RESOLVED",
+                "TOOL_FINISHED", "AUDIT_RESULT", "APPROVAL_REQUESTED", "APPROVAL_RESOLVED",
                 "TOKEN_DELTA", "CONTEXT_UPDATED", "TASK_FINISHED",
             },
         )

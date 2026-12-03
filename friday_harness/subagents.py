@@ -1733,17 +1733,6 @@ class SubAgentRunner:
         """Executes a single PlanStep in an isolated specialist subagent context."""
         from .planner import PlanStepStatus
 
-        timer_duration = None
-        if re.fullmatch(
-            r"(?:(?:please|then)\s+)?(?:set|start)\s+(?:(?:a|the|my)\s+)?"
-            r"(?:timer\s+for\s+\d+(?:\.\d+)?[ -]\w+|\d+(?:\.\d+)?[ -]\w+\s+timer)[.!]?",
-            step.description, re.I,
-        ):
-            duration = re.search(r"(\d+(?:\.\d+)?)[ -](seconds?|minutes?|hours?)\b", step.description, re.I)
-            if duration:
-                unit = duration[2].lower().rstrip("s")
-                timer_duration = float(duration[1]) * {"second": 1.0 / 60.0, "minute": 1.0, "hour": 60.0}[unit]
-
         t_start = time.monotonic()
         spec = self.registry.resolve_role(step.subagent_role, text=step.description)
         env = env_snapshot or EnvironmentSnapshot()
@@ -2139,33 +2128,8 @@ class SubAgentRunner:
                 for c in parsed_calls
                 if canonicalize_tool_name(c["name"]) not in allowed_set
             ]
-            target = step.playback_target
-            if target is not None:
-                for call in parsed_calls:
-                    name = canonicalize_tool_name(call["name"])
-                    args = call.get("args") or {}
-                    scoped = (
-                        (name == target.open_tool and set(args) == {"query"} and target.matches_query(args["query"]))
-                        or (name == "handoff_to_gui" and target.matches_window(str(args.get("target_window") or "")))
-                    )
-                    if not scoped and name not in disallowed_tools:
-                        disallowed_tools.append(name)
-            if timer_duration is not None:
-                for call in parsed_calls:
-                    name = canonicalize_tool_name(call["name"])
-                    minutes = (call.get("args") or {}).get("minutes")
-                    try:
-                        valid_duration = abs(float(minutes) - timer_duration) < 0.000001
-                    except (TypeError, ValueError):
-                        valid_duration = False
-                    if (name != "set_timer" or not valid_duration) and name not in disallowed_tools:
-                        disallowed_tools.append(name)
             t_tool_start = time.monotonic()
             if disallowed_tools:
-                if target is not None:
-                    step_verified_facts["playback_scope_rejections"] = (
-                        step_verified_facts.get("playback_scope_rejections", 0) + 1
-                    )
                 bad_tool = disallowed_tools[0]
                 scope_err = (
                     f"Tool '{bad_tool}' is outside allowed scope for specialist '{spec.name}' ({spec.role}). "
@@ -2198,14 +2162,9 @@ class SubAgentRunner:
                 vis_goal = ActionParser.strip_emojis(
                     str(redact_secrets(str(raw_h_args.get("goal") or raw_h_args.get("visual_goal") or step.description).strip()))
                 )
-                if target is not None:
-                    target_window = target.platform.title()
-                    vis_goal = f"Start playback of '{target.query}' on {target_window}."
                 handoff_reason = ActionParser.strip_emojis(
                     str(redact_secrets(str(raw_h_args.get("reason") or "").strip()))
                 )
-                if target is not None:
-                    handoff_reason = ""
                 gui_handoff_payload: Dict[str, Any] = {
                     "target_window": target_window,
                     "goal": vis_goal,
@@ -2645,27 +2604,13 @@ class SubAgentRunner:
                     isinstance(o, dict) and bool(o.get("audio_playing") or o.get("playing"))
                     for o in raw_outputs_for_meta
                 )
-                if media_audio_playing or needs_vis_handoff or target is not None:
+                if media_audio_playing or needs_vis_handoff:
                     return _finalize(
                         "done",
                         summary=last_verified_output or last_visible_text or (last_audit.reason if last_audit else f"Completed {step.title}."),
                         audit_passed=True,
                         audit_reason=last_audit.reason if last_audit else "Verified media action succeeded.",
                     )
-
-            if (
-                primary_tool == "set_timer"
-                and not step_failed
-                and step_verified_facts.get("timer_started")
-                and timer_duration is not None
-                and abs(float(step_verified_facts.get("timer_minutes", 0)) - timer_duration) < 0.000001
-            ):
-                return _finalize(
-                    "done",
-                    summary=last_verified_output or audit_reason_combined,
-                    audit_passed=True,
-                    audit_reason=audit_reason_combined,
-                )
 
             # Stuck-loop / repeated-failure escalation inside this step
             if repeat_sig_count >= 3 or consecutive_failures >= 3:

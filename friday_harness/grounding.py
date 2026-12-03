@@ -1117,21 +1117,31 @@ def detect_spotify_play_button(
 
     cx = int(round((f_min_x + f_max_x) / 2.0))
     cy = int(round((f_min_y + f_max_y) / 2.0))
-    # Play and Pause share the same green disc. Require the central line
-    # and taper of the right-facing Play glyph before treating it as Play.
-    bw, bh = f_max_x - f_min_x + 1, f_max_y - f_min_y + 1
-    columns = [min(f_max_x, max(f_min_x, round(cx + offset * bw))) for offset in (-0.12, 0.03, 0.17)]
-    radius = max(2, round(bh * 0.28))
 
-    def dark(x: int, y: int) -> bool:
-        r, g, b = full_px[x, y]
-        return max(r, g, b) < 120
+    # Reject Spotify's Pause button (||): two dark vertical bars with a bright
+    # green vertical gap down the center. Play (▶) has a solid dark center.
+    bw_f = f_max_x - f_min_x + 1
+    bh_f = f_max_y - f_min_y + 1
+    if bw_f >= 12 and bh_f >= 12:
+        def _is_dark_glyph(x: int, y: int) -> bool:
+            r, g, b = full_px[x, y]
+            return not _is_spotify_green(r, g, b) and max(r, g, b) < 140
 
-    if not all(dark(x, cy) for x in columns):
-        return None
-    heights = [sum(dark(x, y) for y in range(cy - radius, cy + radius + 1)) for x in columns]
-    if heights[0] - heights[2] < max(2, round(bh * 0.10)):
-        return None
+        half_y = max(2, int(bh_f * 0.18))
+        y_span = range(max(f_min_y, cy - half_y), min(f_max_y, cy + half_y) + 1)
+        span_len = max(1, len(y_span))
+        center_green = sum(1 for yy in y_span if _is_spotify_green(*full_px[cx, yy]))
+        left_x = max(f_min_x, int(round(cx - bw_f * 0.14)))
+        right_x = min(f_max_x, int(round(cx + bw_f * 0.14)))
+        left_dark = sum(1 for yy in y_span if _is_dark_glyph(left_x, yy))
+        right_dark = sum(1 for yy in y_span if _is_dark_glyph(right_x, yy))
+        if (
+            center_green >= span_len * 0.6
+            and left_dark >= span_len * 0.5
+            and right_dark >= span_len * 0.5
+        ):
+            return None
+
     return {
         "x": cx,
         "y": cy,

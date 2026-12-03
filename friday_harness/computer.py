@@ -32,7 +32,6 @@ from .documents import DocumentController
 from .communications import CommunicationController
 from .calendar_todo import CalendarTodoController
 from .media import MediaController
-from .playback import PlaybackObservation, PlaybackState, PlaybackTarget, observe_players
 from .daily_tools import DailyToolsController
 from .safety import SafetyPolicy, _parse_bool
 
@@ -675,12 +674,6 @@ class FridayComputer:
                 return True
         return False
 
-    def observe_playback(self, target: PlaybackTarget, *, timeout: float = 0.5) -> PlaybackObservation:
-        """Observe the requested player and content without changing playback."""
-        if self.headless:
-            return PlaybackObservation()
-        return observe_players(target, self.os.get_mpris_players(timeout=timeout))
-
     _clean_media_query = staticmethod(_clean_media_query)
 
     def open_spotify(self, query: str = "", direct_search_url: bool = False) -> Dict[str, Any]:
@@ -694,71 +687,63 @@ class FridayComputer:
            started via MPRIS or visual GUI handoff is needed.
         """
         import shutil
-        import time
         import urllib.parse
+        import time
 
         from .media import resolve_spotify_target
 
         clean_q = _clean_media_query(query, "spotify")
-        target = PlaybackTarget("spotify", clean_q)
-        players = [] if self.headless else self.os.get_mpris_players(timeout=0.5)
-        playing = observe_players(target, players)
-        target_url = "https://open.spotify.com"
-        spotify_uri = "spotify:"
-        resolved = None
-        direct_dispatches = 0
-        focused = False
+        is_headless = bool(self.headless)
+        resolved: Optional[Dict[str, str]] = None
+        mpris_dispatched = False
 
-        if clean_q and playing.state == PlaybackState.PAUSED:
-            service = playing.identity[0].removeprefix("org.mpris.MediaPlayer2.")
-            self.os.play_media(player=service)
-            direct_dispatches += 1
-        if clean_q and not direct_dispatches and playing.state != PlaybackState.PLAYING:
+        if clean_q:
             encoded = urllib.parse.quote(clean_q)
             target_url = f"https://open.spotify.com/search/{encoded}"
             spotify_uri = f"spotify:search:{encoded}"
-            if not self.headless and not direct_search_url:
+            if not is_headless and not direct_search_url:
                 resolved = resolve_spotify_target(clean_q)
                 if resolved and resolved.get("url"):
                     target_url = resolved["url"]
                     spotify_uri = resolved.get("uri") or spotify_uri
 
-            native = next(
-                (p for p in players if target.matches_player({**p, "url": ""})),
-                None,
-            )
-            if native is not None:
-                service = str(native.get("service") or "").removeprefix("org.mpris.MediaPlayer2.")
-                if self.os.mpris_open_uri(spotify_uri, player=service):
-                    direct_dispatches += 1
-                    playing = self.observe_playback(target)
-                    if playing.state == PlaybackState.PAUSED and playing.identity[0] == native.get("service"):
-                        self.os.play_media(player=service)
-                        direct_dispatches += 1
-            if not direct_dispatches:
-                opened = self.browser.open(target_url)
-                if isinstance(opened, dict) and opened.get("success") is False:
-                    return {**opened, "action": "open_spotify", "query": clean_q}
-        elif not clean_q:
-            if not self.headless and not direct_search_url and shutil.which("spotify"):
+            # If Spotify desktop MPRIS is already running, drive it directly via OpenUri + Play
+            if not is_headless:
+                try:
+                    players = self.os.get_mpris_players()
+                except Exception:
+                    players = []
+                spotify_mpris = next(
+                    (p for p in players if "spotify" in str(p.get("service", "")).lower()),
+                    None,
+                )
+                if spotify_mpris is not None and hasattr(self.os, "mpris_open_uri"):
+                    if self.os.mpris_open_uri(spotify_uri, player="spotify"):
+                        mpris_dispatched = True
+                        if str(spotify_mpris.get("status", "")).strip().lower() != "playing":
+                            try:
+                                self.os.play_media()
+                            except Exception:
+                                pass
+
+            if not mpris_dispatched:
+                self.browser.open(target_url)
+        else:
+            target_url = "https://open.spotify.com"
+            spotify_uri = "spotify:"
+            if not is_headless and not direct_search_url and shutil.which("spotify"):
                 self.os.open_app("spotify", auto_focus=False)
             else:
                 self.browser.open(target_url)
 
-        if playing.state != PlaybackState.PLAYING:
-            if direct_dispatches:
-                deadline = time.monotonic() + 3.0
-                while (remaining := deadline - time.monotonic()) > 0:
-                    playing = self.observe_playback(target, timeout=min(0.5, remaining))
-                    if playing.state == PlaybackState.PLAYING:
-                        break
-                    time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
-            elif not self.headless:
-                playing = self.observe_playback(target)
-            if not direct_dispatches:
-                focused = self.os.focus_window("spotify")
+        if not is_headless:
+            time.sleep(3.0)
+        focused = self.os.focus_window("spotify")
+        audio_playing = self._check_mpris_playing(clean_q)
+        if not audio_playing and mpris_dispatched and resolved is not None:
+            # Direct URI playback on Spotify desktop may report track title rather than artist query
+            audio_playing = self._check_mpris_playing("")
 
-        audio_playing = playing.state == PlaybackState.PLAYING
         visual_goal = (
             f"Click the Play button for '{clean_q}'"
             if clean_q
@@ -774,17 +759,12 @@ class FridayComputer:
             "playing": audio_playing,
             "url_opened_only": not audio_playing,
             "audio_playing": audio_playing,
-            "needs_visual_handoff": bool(clean_q and not audio_playing and not direct_dispatches),
-            "playback_pending": bool(direct_dispatches and not audio_playing),
-            "playback_dispatches": direct_dispatches,
-            "playback_evidence": playing.source if audio_playing else "",
+            "needs_visual_handoff": bool(clean_q and not audio_playing),
             "target_window": "Spotify",
             "visual_goal": visual_goal,
             "message": (
                 f"Playing '{clean_q}' on Spotify."
                 if audio_playing and clean_q
-                else f"Sent the playback request for '{clean_q}' to Spotify. Playback could not be confirmed."
-                if direct_dispatches
                 else (
                     f"Opened Spotify for '{clean_q}' ({target_url}) and focused window."
                     if clean_q and resolved
@@ -810,23 +790,20 @@ class FridayComputer:
         Reports whether playback started via MPRIS or visual GUI handoff is needed.
         """
         import urllib.parse
+        import time
 
         clean_q = _clean_media_query(query, "youtube")
-        target = PlaybackTarget("youtube", clean_q)
-        evidence = self.observe_playback(target) if clean_q else PlaybackObservation()
+        is_headless = bool(self.headless)
         if clean_q:
             encoded = urllib.parse.quote_plus(clean_q)
             target_url = f"https://www.youtube.com/results?search_query={encoded}"
         else:
             target_url = "https://www.youtube.com"
-        focused = False
-        if evidence.state != PlaybackState.PLAYING:
-            opened = self.browser.open(target_url)
-            if isinstance(opened, dict) and opened.get("success") is False:
-                return {**opened, "action": "open_youtube", "query": clean_q}
-            focused = self.os.focus_window("youtube")
-            evidence = self.observe_playback(target)
-        audio_playing = evidence.state == PlaybackState.PLAYING
+        self.browser.open(target_url)
+        if not is_headless:
+            time.sleep(3.0)
+        focused = self.os.focus_window("youtube")
+        audio_playing = self._check_mpris_playing(clean_q)
         return {
             "success": True,
             "action": "open_youtube",
@@ -835,7 +812,6 @@ class FridayComputer:
             "window_focused": focused,
             "url_opened_only": not audio_playing,
             "audio_playing": audio_playing,
-            "playback_evidence": evidence.source if audio_playing else "",
             "needs_visual_handoff": bool(clean_q and not audio_playing),
             "message": (
                 f"Opened YouTube search for '{clean_q}' and focused window."

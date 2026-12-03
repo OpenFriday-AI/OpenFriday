@@ -20,7 +20,6 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .action_parser import ActionParser
-from .playback import PlaybackTarget
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
 from .role_prompts import load_role_prompt
 from .safety import redact_secrets
@@ -329,7 +328,6 @@ class PlanStep:
     audit_reason: str = ""
     error: str = ""
     execution_mode: str = "tool"  # "tool" | "visual"
-    playback_target: Optional[PlaybackTarget] = None
 
     def __post_init__(self) -> None:
         self.title = _clean_title(self.title, max_len=96)
@@ -341,13 +339,6 @@ class PlanStep:
             self.status = PlanStepStatus(str(self.status).strip().lower())
         norm_mode = str(self.execution_mode or "tool").strip().lower()
         self.execution_mode = "visual" if norm_mode == "visual" else "tool"
-
-    def scope_playback_tools(self, target: PlaybackTarget) -> None:
-        self.playback_target = target
-        if self.execution_mode == "tool":
-            self.allowed_tools = [
-                name for name in self.allowed_tools if name == target.open_tool
-            ] + ["handoff_to_gui"]
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes PlanStep to a JSON-safe, secret-redacted dictionary."""
@@ -1532,18 +1523,8 @@ class TaskPlanner:
         """
         clean_goal = ActionParser.strip_emojis(" ".join(str(user_goal or "").split())).strip()
         contract = TaskContract(objective=clean_goal)
-        clauses = self._split_compound_clauses(clean_goal)
-        if len(clauses) == 2 and re.fullmatch(r"open\s+(?:spotify|youtube)", clauses[0], re.I):
-            joined = PlaybackTarget.from_request(clean_goal)
-            if joined is not None:
-                clauses = [clean_goal]
-        playback = PlaybackTarget.from_request(clean_goal) if len(clauses) == 1 else None
 
-        targets = [PlaybackTarget.from_request(clause) for clause in clauses]
-
-        if (len(clauses) <= 1 or not any(targets)) and self._is_cohesive_visual_gui_goal(
-            clean_goal, prefer_visual_gui=prefer_visual_gui,
-        ):
+        if self._is_cohesive_visual_gui_goal(clean_goal, prefer_visual_gui=prefer_visual_gui):
             gui_spec = self.registry.get("gui")
             visual_step = PlanStep(
                 id="step_1",
@@ -1559,8 +1540,6 @@ class TaskPlanner:
                 depends_on=[],
                 execution_mode="visual",
             )
-            if playback is not None:
-                visual_step.scope_playback_tools(playback)
             merged_vis_domains: List[str] = []
             for dom in [gui_spec.primary_domain] + list(contract.domains):
                 if dom and dom != "general" and dom not in merged_vis_domains:
@@ -1582,7 +1561,7 @@ class TaskPlanner:
             if single_pass_fast_path is not None
             else self.registry.consolidated_roles or (use_llm and direct_action is not None)
         )
-        if use_single_pass and not self.should_plan(clean_goal) and (len(clauses) <= 1 or not any(targets)):
+        if use_single_pass and not self.should_plan(clean_goal):
             role_hint = direct_action.lastgroup if direct_action else ""
             spec = self.registry.resolve_role(role_hint, text=clean_goal)
             step_domain = self._step_domain_for_spec(clean_goal, spec)
@@ -1600,8 +1579,6 @@ class TaskPlanner:
                 depends_on=[],
                 execution_mode="visual" if spec.role == "gui" else "tool",
             )
-            if playback is not None:
-                single_step.scope_playback_tools(playback)
             merged_sp_domains: List[str] = []
             for dom in list(contract.domains) + [step_domain]:
                 if dom and dom != "general" and dom not in merged_sp_domains:
@@ -1613,25 +1590,6 @@ class TaskPlanner:
                 domains=merged_sp_domains or ["general"],
                 version=1,
                 planning_source="single_pass",
-                acceptance_criteria=contract.acceptance_criteria,
-                missing_inputs=list(contract.missing_inputs),
-            )
-
-        if any(targets):
-            # Use the original clauses and their ordering. A planner cannot add
-            # capabilities or drop the requested media from these steps.
-            items = [
-                {"title": clause, "description": clause, "role": "media" if target else ""}
-                for clause, target in zip(clauses, targets)
-            ]
-            steps = self._build_plan_steps(items)
-            for step, target in zip(steps, targets):
-                if target is not None:
-                    step.scope_playback_tools(target)
-            return TaskPlan(
-                task_id=task_id, objective=clean_goal, steps=steps,
-                domains=list(dict.fromkeys(step.domain for step in steps)),
-                planning_source="deterministic",
                 acceptance_criteria=contract.acceptance_criteria,
                 missing_inputs=list(contract.missing_inputs),
             )
@@ -1702,7 +1660,7 @@ class TaskPlanner:
         or returns None when no safe recovery applies.
         """
         # Prevent infinite replanning loops: max once per original step, never replan recovery steps
-        if failed_step.playback_target is not None or failed_step.id in plan.replanned_step_ids or "_r" in failed_step.id:
+        if failed_step.id in plan.replanned_step_ids or "_r" in failed_step.id:
             return None
 
         recovery_items: Optional[List[Dict[str, Any]]] = None
@@ -1732,13 +1690,12 @@ class TaskPlanner:
                 logger.warning("LLM replan_on_failure error, trying deterministic fallback: %s", exc)
 
         # Deterministic heuristic fallback for missing file/path errors
-        err_low = str(error_reason or "").lower()
-        missing_file = (
-            failed_step.subagent_role in ("files", "code", "documents", "workspace")
-            and any(hint in err_low for hint in _MISSING_FILE_HINTS)
-        )
         if not recovery_items:
-            if missing_file:
+            err_low = str(error_reason or "").lower()
+            if (
+                failed_step.subagent_role in ("files", "code", "documents", "workspace")
+                and any(hint in err_low for hint in _MISSING_FILE_HINTS)
+            ):
                 files_role = self.registry.get("files").role
                 recovery_items = [
                     {
@@ -1781,14 +1738,6 @@ class TaskPlanner:
             title = _clean_title(item.get("title") or f"Recovery {len(recovery_steps) + 1}")
             desc = ActionParser.strip_emojis(str(item.get("description") or title)).strip()
             spec = self.registry.resolve_role(role_hint, text=f"{title} {desc}")
-            if spec.role == failed_step.subagent_role:
-                recovery_tools = [tool for tool in spec.allowed_tools if tool in failed_step.allowed_tools]
-            elif missing_file and spec.role == self.registry.get("files").role:
-                recovery_tools = [tool for tool in spec.allowed_tools if tool in ("find_files", "list_files")]
-            else:
-                continue
-            if not recovery_tools:
-                continue
 
             # Skip any recovery step that duplicates an existing remaining PENDING step
             # or is an exact duplicate of an already-accepted recovery step in this batch.
@@ -1823,7 +1772,7 @@ class TaskPlanner:
                     subagent_role=spec.role,
                     subagent_name=spec.name,
                     domain=step_domain,
-                    allowed_tools=recovery_tools,
+                    allowed_tools=list(spec.allowed_tools),
                     expected_artifacts=self._extract_expected_artifacts(desc),
                     verification_hint=ActionParser.strip_emojis(str(item.get("verification") or "")),
                     depends_on=deps,

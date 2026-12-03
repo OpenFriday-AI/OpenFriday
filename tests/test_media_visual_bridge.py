@@ -142,8 +142,7 @@ class TestOsControlDetachedAndInspection(unittest.TestCase):
                 if "spotify" in cmd[1]:
                     return MagicMock(
                         returncode=0,
-                        stdout=("xesam:title: Speak Now\nxesam:artist: Taylor Swift\nxesam:album: Speak Now\n"
-                                "xesam:url: https://open.spotify.com/track/example\n"),
+                        stdout="xesam:title: Speak Now\nxesam:artist: Taylor Swift\nxesam:album: Speak Now\n",
                     )
                 return MagicMock(returncode=0, stdout="xesam:title: Clip\n")
             return MagicMock(returncode=0, stdout="")
@@ -158,14 +157,13 @@ class TestOsControlDetachedAndInspection(unittest.TestCase):
             self.assertEqual(players[0]["title"], "Speak Now")
             self.assertEqual(players[0]["artist"], "Taylor Swift")
             self.assertEqual(players[0]["album"], "Speak Now")
-            self.assertEqual(players[0]["url"], "https://open.spotify.com/track/example")
 
         # playerctl fallback when qdbus is unavailable
         def _fake_playerctl(cmd, **_kw):
             if cmd == ["playerctl", "-l"]:
                 return MagicMock(returncode=0, stdout="vlc\nfirefox.instance_1\n")
             if cmd[:4] == ["playerctl", "-p", "firefox.instance_1", "metadata"]:
-                return MagicMock(returncode=0, stdout="Playing\tSpeak Now\tTaylor Swift\tSpeak Now\thttps://open.spotify.com/track/example\n")
+                return MagicMock(returncode=0, stdout="Playing\tSpeak Now\tTaylor Swift\tSpeak Now\n")
             return MagicMock(returncode=0, stdout="Stopped\t\t\t\n")
 
         with patch("shutil.which", side_effect=lambda c: "/usr/bin/playerctl" if c == "playerctl" else None), \
@@ -174,7 +172,6 @@ class TestOsControlDetachedAndInspection(unittest.TestCase):
             self.assertEqual(len(players_fb), 2)
             self.assertEqual(players_fb[0]["service"], "org.mpris.MediaPlayer2.firefox.instance_1")
             self.assertEqual(players_fb[0]["status"], "Playing")
-            self.assertEqual(players_fb[0]["url"], "https://open.spotify.com/track/example")
             self.assertEqual(players_fb[0]["title"], "Speak Now")
 
     def test_play_pause_media_prioritizes_spotify_and_falls_back_to_playerctl(self):
@@ -534,7 +531,7 @@ class TestOpenSpotifyAndYoutube(unittest.TestCase):
         self.assertFalse(res_empty["needs_visual_handoff"])
         self.assertEqual(mock_focus.call_count, 2)
 
-    def test_open_spotify_and_youtube_sanitize_platform_noise_without_fixed_delay(self):
+    def test_open_spotify_and_youtube_sanitize_platform_noise_and_sleep_non_headless(self):
         with patch.object(self.computer.browser, "open", return_value={"success": True}) as mock_open, \
              patch.object(self.computer.os, "focus_window", return_value=True):
             res_sp = self.computer.open_spotify("speak now on spotify")
@@ -548,7 +545,7 @@ class TestOpenSpotifyAndYoutube(unittest.TestCase):
         self.assertEqual(res_yt["url"], "https://www.youtube.com/results?search_query=python+asyncio")
         self.assertEqual(mock_open.call_count, 3)
 
-        # The visual loop now observes window readiness.
+        # Non-headless waits 3.0s for web SPA rendering before visual handoff
         comp_live = FridayComputer(storage_root=self.tmp_dir.name, headless=False)
         with patch.object(comp_live.browser, "open", return_value={"success": True}), \
              patch.object(comp_live.os, "focus_window", return_value=True), \
@@ -556,7 +553,7 @@ class TestOpenSpotifyAndYoutube(unittest.TestCase):
              patch("time.sleep") as mock_sleep:
             comp_live.open_spotify("speak now on spotify")
             comp_live.open_youtube("python asyncio on youtube")
-        mock_sleep.assert_not_called()
+        self.assertEqual([c.args[0] for c in mock_sleep.call_args_list], [3.0, 3.0])
 
 
 class TestMediaVisualBridgeAndSubAgentLoop(unittest.TestCase):
@@ -602,7 +599,7 @@ class TestMediaVisualBridgeAndSubAgentLoop(unittest.TestCase):
     def test_run_planned_end_to_end_spotify_media_to_visual_handoff(self):
         # 1. Planner returns the exact broken 2B JSON -> guard preserves "speak now"
         # 2. MediaOps emits open_spotify(query="speak now"), then plain summary
-        # 3. The visual handoff finishes as soon as it verifies playback.
+        # 3. Auto-resolved inference.chat_vision runs visual handoff step: click Play -> agent.done()
         broken_plan = json.dumps({
             "steps": [
                 {
@@ -680,7 +677,7 @@ class TestMediaVisualBridgeAndSubAgentLoop(unittest.TestCase):
         self.assertIn("speak now", res["plan"]["steps"][1]["description"].lower())
 
         # Auto-resolved active_vlm via inference.chat_vision was invoked
-        self.assertEqual(len(inf.vision_calls), 1)
+        self.assertEqual(len(inf.vision_calls), 2)
 
         # Saved screenshot paths exist on disk and RunLedger JSON omits bulky base64
         screenshot_paths = res.get("screenshot_paths") or []
@@ -794,7 +791,7 @@ class TestMediaVisualBridgeAndSubAgentLoop(unittest.TestCase):
         import base64
         import io
         from PIL import Image, ImageDraw
-        from friday_harness.playback import PlaybackObservation, PlaybackState
+        from friday_harness.auditor import AuditReport
         from friday_harness.grounding import detect_spotify_play_button
 
         # Synthesize a Spotify-like 1024x576 frame with a bright-green Play button at (260, 338),
@@ -836,13 +833,19 @@ class TestMediaVisualBridgeAndSubAgentLoop(unittest.TestCase):
 
         with patch.object(self.computer, "click", side_effect=_fake_click), \
              patch.object(
-                 self.computer, "observe_playback",
-                 side_effect=[PlaybackObservation(), PlaybackObservation(PlaybackState.PLAYING, "mpris")],
-             ):
+                 self.auditor,
+                 "verify_audio_playback",
+                 return_value=AuditReport(
+                     passed=True,
+                     reason="Active audio verified",
+                     verified_facts={"audio_playing": True, "audio_verified": True, "playback_verified": True},
+                 ),
+             ), \
+             patch("time.sleep"):
             vis_res = loop.run_visual_gui_task(
                 instruction="Target window: 'Spotify'. Click the Play button for 'BTS'.",
                 vlm_callable=_vlm_should_not_be_needed,
-                capture_fn=lambda: (b64, "BTS on Spotify - Mozilla Firefox", 1024, 576),
+                capture_fn=lambda: (b64, "Listen to BTS - Mozilla Firefox", 1024, 576),
                 max_steps=4,
             )
 
@@ -850,6 +853,75 @@ class TestMediaVisualBridgeAndSubAgentLoop(unittest.TestCase):
         self.assertEqual(len(clicked), 1)
         self.assertLessEqual(abs(clicked[0][0] - 260), 2)
         self.assertLessEqual(abs(clicked[0][1] - 338), 2)
+
+    def test_spotify_pause_button_rejected_and_delayed_audio_completes_in_one_click(self):
+        import base64
+        import io
+        from PIL import Image, ImageDraw
+        from friday_harness.auditor import AuditReport
+        from friday_harness.grounding import detect_spotify_play_button
+
+        # 1. Green Pause button (||) with bright green vertical gap down center must be rejected
+        pause_img = Image.new("RGB", (1024, 576), (18, 18, 18))
+        p_draw = ImageDraw.Draw(pause_img)
+        p_draw.ellipse((245, 323, 275, 353), fill=(30, 215, 96))
+        p_draw.rectangle((254, 331, 258, 345), fill=(18, 18, 18))
+        p_draw.rectangle((262, 331, 266, 345), fill=(18, 18, 18))
+        p_buf = io.BytesIO()
+        pause_img.save(p_buf, format="PNG")
+        pause_b64 = base64.b64encode(p_buf.getvalue()).decode("ascii")
+        self.assertIsNone(detect_spotify_play_button(pause_b64, target_width=1024, target_height=576))
+
+        # 2. Play button (▶) with delayed audio startup (starts on 3rd poll) must click ONLY ONCE
+        play_img = Image.new("RGB", (1024, 576), (18, 18, 18))
+        pl_draw = ImageDraw.Draw(play_img)
+        pl_draw.ellipse((245, 323, 275, 353), fill=(30, 215, 96))
+        pl_draw.polygon([(256, 331), (256, 345), (268, 338)], fill=(18, 18, 18))
+        pl_buf = io.BytesIO()
+        play_img.save(pl_buf, format="PNG")
+        play_b64 = base64.b64encode(pl_buf.getvalue()).decode("ascii")
+
+        clicked = []
+        audio_checks = {"n": 0}
+        loop = FridayAgentLoop(
+            computer=self.computer,
+            inference=MagicMock(),
+            auditor=self.auditor,
+            safety_policy=self.policy,
+            workspace_root=self.root,
+        )
+
+        def _fake_click(x, y, button="left", clicks=1):
+            clicked.append((x, y))
+            return {"success": True, "action": "click", "model_coords": [x, y]}
+
+        def _delayed_audio(_expected_query=""):
+            audio_checks["n"] += 1
+            if audio_checks["n"] >= 3:
+                return AuditReport(
+                    passed=True,
+                    reason="Active audio verified",
+                    verified_facts={"audio_playing": True, "audio_verified": True, "playback_verified": True},
+                )
+            return AuditReport(passed=False, reason="Buffering", verified_facts={"audio_playing": False})
+
+        def _vlm_should_not_be_needed(_msgs):
+            raise AssertionError("VLM should not be called when delayed audio verifies on first click")
+
+        with patch.object(self.computer, "click", side_effect=_fake_click), \
+             patch.object(self.auditor, "verify_audio_playback", side_effect=_delayed_audio), \
+             patch.object(self.computer, "_check_mpris_playing", return_value=False), \
+             patch("time.sleep"):
+            vis_res = loop.run_visual_gui_task(
+                instruction="Target window: 'Spotify'. Click the Play button for 'BTS'.",
+                vlm_callable=_vlm_should_not_be_needed,
+                capture_fn=lambda: (play_b64, "Spotify - BTS", 1024, 576),
+                max_steps=4,
+            )
+
+        self.assertEqual(vis_res["status"], "complete")
+        self.assertEqual(len(clicked), 1)
+        self.assertEqual(audio_checks["n"], 3)
 
     def test_mouse_controller_wayland_uinput_move_settle_and_click(self):
         from types import SimpleNamespace
