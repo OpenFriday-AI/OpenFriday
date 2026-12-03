@@ -60,6 +60,7 @@ if DBUS_AVAILABLE:
                 '  <interface name="org.friday.Assistant">\n'
                 '    <method name="Toggle"/>\n'
                 '    <method name="Show"/>\n'
+                '    <method name="QueryInput"/>\n'
                 '    <method name="Hide"/>\n'
                 '    <method name="TriggerListening"/>\n'
                 '    <method name="SubmitPrompt">\n'
@@ -101,18 +102,19 @@ if DBUS_AVAILABLE:
 
         @pyqtSlot()
         def Toggle(self):
-            if self.window.isVisible():
+            if self.window.isVisible() and not self.window.isMinimized():
                 self.window.hide()
             else:
-                self.window.show()
-                self.window.raise_()
-                self.window.activateWindow()
+                self.Show()
 
         @pyqtSlot()
         def Show(self):
-            self.window.show()
-            self.window.raise_()
-            self.window.activateWindow()
+            self.window.present()
+
+        @pyqtSlot()
+        def QueryInput(self):
+            self.Show()
+            self.window.focus_input()
 
         @pyqtSlot()
         def Hide(self):
@@ -193,20 +195,14 @@ def setup_local_socket_server(window, socket_name: str = "friday_assistant_ipc")
             handled_flag[0] = True
 
             if data == "SHOW":
-                window.show()
-                window.raise_()
-                window.activateWindow()
+                window.present()
                 client.write(b"OK\n")
             elif data == "QUERY_INPUT":
-                window.show()
-                window.raise_()
-                window.activateWindow()
+                window.present()
                 window.focus_input()
                 client.write(b"OK\n")
             elif data == "LISTEN":
-                window.show()
-                window.raise_()
-                window.activateWindow()
+                window.present()
                 from .state import AssistantState
                 window.set_state(AssistantState.LISTENING)
                 client.write(b"OK\n")
@@ -214,12 +210,10 @@ def setup_local_socket_server(window, socket_name: str = "friday_assistant_ipc")
                 window.hide()
                 client.write(b"OK\n")
             elif data == "TOGGLE":
-                if window.isVisible():
+                if window.isVisible() and not window.isMinimized():
                     window.hide()
                 else:
-                    window.show()
-                    window.raise_()
-                    window.activateWindow()
+                    window.present()
                 client.write(b"OK\n")
             elif data.startswith("PROMPT "):
                 prompt = data[7:].strip()
@@ -359,25 +353,27 @@ def setup_local_socket_server(window, socket_name: str = "friday_assistant_ipc")
         client.readyRead.connect(handle_read)
         if hasattr(client, "readChannelFinished"):
             client.readChannelFinished.connect(handle_eof)
+        if client.bytesAvailable():
+            handle_read()
 
     server.newConnection.connect(on_new_connection)
     server.listen(socket_name)
     return server
 
 
-def setup_dbus_service(window) -> bool:
+def setup_dbus_service(window, *, existing_method: str = "Show") -> bool:
     """
     Registers the D-Bus service 'org.friday.Assistant' and local socket server.
     Returns True if this is the primary instance.
-    If another instance is already running, sends a Toggle() message to it and returns False.
+    If another instance owns the service, forward the launch action and return False.
     """
-    setup_local_socket_server(window)
-
     if not DBUS_AVAILABLE:
+        setup_local_socket_server(window)
         return True
 
     bus = QDBusConnection.sessionBus()
     if not bus.isConnected():
+        setup_local_socket_server(window)
         return True
 
     if not bus.registerService("org.friday.Assistant"):
@@ -385,11 +381,12 @@ def setup_dbus_service(window) -> bool:
             "org.friday.Assistant",
             "/org/friday/Assistant",
             "org.friday.Assistant",
-            "Toggle"
+            existing_method,
         )
         bus.call(msg)
         return False
 
     window._dbus_adaptor = AssistantDBusAdaptor(window)
     bus.registerObject("/org/friday/Assistant", window)
+    setup_local_socket_server(window)
     return True

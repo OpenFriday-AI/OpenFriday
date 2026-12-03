@@ -14,15 +14,16 @@ try:
     from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import QKeySequence, QPalette, QResizeEvent, QShortcut
     from PyQt6.QtWidgets import (
-        QApplication, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QWidget
+        QApplication, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QWidget,
     )
 except ImportError:
     from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal as pyqtSignal
     from PySide6.QtGui import QKeySequence, QPalette, QResizeEvent, QShortcut
     from PySide6.QtWidgets import (
-        QApplication, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QWidget
+        QApplication, QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QStackedWidget, QWidget,
     )
 
+from .acoustic_wave import AcousticWave
 from .desktop_components import (
     ApprovalView as ApprovalView,
     AssistantTurn,
@@ -38,6 +39,7 @@ from .desktop_components import (
     Toggle,
     UserTurn,
     VoiceOrb,
+    WaveSelector,
     action_button,
     clear_layout,
     column,
@@ -125,13 +127,14 @@ class DesktopView(QWidget):
     task_action = pyqtSignal(str, str)
     approval_decided = pyqtSignal(str, bool)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, wave: AcousticWave | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("fridayDesktop")
         self.setAccessibleName("FRIDAY.AI")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._theme = "dark"
+        self._reduced_motion = False
         self._attachments: tuple[str, ...] = ()
         self._submission_available = True
         self._turns: list[tuple[str, AssistantTurn | UserTurn]] = []
@@ -151,7 +154,8 @@ class DesktopView(QWidget):
 
         self._pages = QStackedWidget()
         surface.addWidget(self._pages, 1)
-        self._welcome = self._build_welcome()
+        wave = wave if wave is not None else AcousticWave()
+        self._welcome = self._build_welcome(wave)
         self._timeline = self._build_timeline()
         self._history_page = self._build_history()
         for page in (self._welcome, self._timeline, self._history_page):
@@ -159,7 +163,7 @@ class DesktopView(QWidget):
         self._footer = self._build_footer()
         surface.addWidget(self._footer)
         self._screen_popover = self._build_screen_popover()
-        self._settings_layer = self._build_settings()
+        self._settings_layer = self._build_settings(wave)
         self._toast = label(size=11, wrap=True)
         self._toast.setParent(self)
         self._toast.setObjectName("toast")
@@ -245,12 +249,12 @@ class DesktopView(QWidget):
         layout.addLayout(status_layout)
         return title
 
-    def _build_welcome(self) -> _DesktopScroll:
+    def _build_welcome(self, wave: AcousticWave) -> _DesktopScroll:
         page = QWidget()
         page.setObjectName("desktopPage")
         layout = column(page, (24, 6, 24, 23))
         layout.addStretch(1)
-        self._orb = VoiceOrb()
+        self._orb = VoiceOrb(wave)
         self._orb.clicked.connect(self.voice_requested)
         layout.addWidget(self._orb, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(20)
@@ -440,7 +444,7 @@ class DesktopView(QWidget):
         popover.hide()
         return popover
 
-    def _build_settings(self) -> QWidget:
+    def _build_settings(self, wave: AcousticWave) -> QWidget:
         overlay = _DismissLayer(self)
         overlay.setObjectName("settingsOverlay")
         overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -479,6 +483,12 @@ class DesktopView(QWidget):
             self._theme_buttons[key] = button
             choice_layout.addWidget(button, 1)
         settings_layout.addWidget(choices)
+        settings_layout.addSpacing(16)
+        settings_layout.addWidget(label(self.tr("Synth wave"), size=12, weight=500))
+        settings_layout.addSpacing(6)
+        self._wave_selector = WaveSelector(wave)
+        self._wave_selector.changed.connect(lambda style: self.setting_changed.emit("wave_style", style))
+        settings_layout.addWidget(self._wave_selector)
         settings_layout.addSpacing(23)
         settings_layout.addWidget(label(
             self.tr("INTERACTION"), size=10, tone="muted", weight=600
@@ -576,6 +586,8 @@ class DesktopView(QWidget):
             raise ValueError(f"Unsupported desktop theme: {theme}")
         self._theme = theme
         self.setStyleSheet(stylesheet(theme))
+        self._wave_selector.set_theme(theme)
+        self._orb.set_presentation(light_surface=theme == "light", reduced_motion=self._reduced_motion)
         palette = self.input.palette()
         palette.setColor(QPalette.ColorRole.PlaceholderText, color(theme, "muted"))
         self.input.setPalette(palette)
@@ -589,15 +601,21 @@ class DesktopView(QWidget):
     def set_preferences(
         self,
         *,
+        wave_style: int | None = None,
         highlights: bool | None = None,
         reduced_motion: bool | None = None,
         screen_enabled: bool | None = None,
         screen_always_on: bool | None = None,
     ) -> None:
+        if wave_style is not None:
+            self._wave_selector.set_style(wave_style)
+            self._orb.update()
         if highlights is not None:
             self._highlights_control.setChecked(highlights)
         if reduced_motion is not None:
+            self._reduced_motion = reduced_motion
             self._motion_control.setChecked(reduced_motion)
+            self._orb.set_presentation(light_surface=self._theme == "light", reduced_motion=reduced_motion)
         if screen_enabled is not None:
             self._screen_control.setChecked(screen_enabled)
             self._sync_screen_button()
@@ -625,10 +643,13 @@ class DesktopView(QWidget):
         self._microphone.setAccessibleName(name)
         self._microphone.setToolTip(name)
         self._orb.setAccessibleName(name)
+        self._orb.update()
 
     def set_submission_available(self, available: bool) -> None:
         """Temporarily gate new submissions while the controller owns a running task."""
         self._submission_available = available
+        self._microphone.setEnabled(available)
+        self._orb.setEnabled(available)
         self._sync_send_button()
 
     def set_attachments(self, paths: Sequence[str]) -> None:
@@ -830,6 +851,7 @@ class DesktopView(QWidget):
         for message in messages[len(self._turns):]:
             turn = UserTurn(message) if message.role == "user" else AssistantTurn(message)
             self._timeline_layout.insertWidget(len(self._turns), turn)
+            turn.show()
             self._turns.append((message.role, turn))
             self._sync_icons(turn)
 

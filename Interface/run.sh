@@ -5,6 +5,39 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$SCRIPT_DIR"
 
+if [ "${1:-}" == "--install-launcher" ]; then
+    exec python3 - "$SCRIPT_DIR" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+interface = Path(sys.argv[1])
+template = interface / "data" / "io.friday.assistant.desktop"
+data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+destination = data_home / "applications" / template.name
+executable = str(interface / "run.sh").replace("%", "%%")
+executable = re.sub(r'[\\"`$]', lambda match: "\\" + match[0], executable).replace("\\", "\\\\")
+entry = template.read_text(encoding="utf-8").replace("Exec=friday-ui", f'Exec="{executable}"')
+
+temporary = None
+try:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=destination.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(entry)
+    temporary.chmod(0o644)
+    temporary.replace(destination)
+except OSError as error:
+    raise SystemExit(f"Could not update the Friday application menu entry: {error}") from None
+finally:
+    if temporary is not None:
+        temporary.unlink(missing_ok=True)
+print(f"Installed Friday application menu entry at {destination}")
+PY
+fi
+
 echo "=============================================="
 echo "    Friday AI Assistant Desktop Interface     "
 echo "=============================================="

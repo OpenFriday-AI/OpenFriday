@@ -46,18 +46,14 @@ class FridayTrayIcon(QSystemTrayIcon):
             self.toggle_window()
 
     def trigger_listening(self):
-        self.window.show()
-        self.window.raise_()
-        self.window.activateWindow()
+        self.window.present()
         self.window.set_state(AssistantState.LISTENING)
         self.toggle_action.setText("Ocultar Friday")
 
     def toggle_window(self):
-        if self.window.isVisible():
+        if self.window.isVisible() and not self.window.isMinimized():
             self.window.hide()
             self.toggle_action.setText("Mostrar Friday (Meta+Espacio)")
         else:
-            self.window.show()
-            self.window.raise_()
-            self.window.activateWindow()
+            self.window.present()
             self.toggle_action.setText("Ocultar Friday")

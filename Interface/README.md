@@ -10,6 +10,9 @@ Start in the repository root using the project's Python environment.
 bash Interface/run.sh
 ```
 
+On Linux, refresh an older application-menu entry with `bash Interface/run.sh --install-launcher`.
+Choose one of the four synth waves under Settings → Appearance or from the sidebar's right-click menu. When starting a new instance, you can also use `--wave 1` through `--wave 4`.
+
 The launcher also accepts `--query-input`, `--listen`, `--toggle`, and `--wave 1..4`. On Wayland with XWayland available, Qt uses XWayland for explicit right-edge placement. Other Wayland desktops can place the window according to their compositor rules.
 
 | Control | Action |

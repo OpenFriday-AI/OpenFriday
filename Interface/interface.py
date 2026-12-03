@@ -51,7 +51,7 @@ def parse_args():
         default=None,
         choices=[1, 2, 3, 4],
         dest="wave",
-        help="Wave style override: 1 (Whisper), 2 (Chromatic), 3 (Harmonic Resonant), 4 (Multi-Harmonic Braided)",
+        help="Synth wave: 1 (Pearl & Lilac), 2 (Chromatic Ribbons), 3 (Acoustic Ripples), 4 (Omni Braid)",
     )
     return parser.parse_args()
 
@@ -132,7 +132,14 @@ def main():
     window = DesktopAssistantWindow()
 
     # 1. Setup D-Bus Single Instance & Global IPC
-    is_primary = setup_dbus_service(window)
+    existing_method = "Show"
+    if args.toggle:
+        existing_method = "Toggle"
+    elif args.listen:
+        existing_method = "TriggerListening"
+    elif args.query_input:
+        existing_method = "QueryInput"
+    is_primary = setup_dbus_service(window, existing_method=existing_method)
     if not is_primary:
         sys.exit(0)
 
@@ -169,7 +176,7 @@ def main():
     if args.wave is not None:
         window.set_wave_style(args.wave)
 
-    window.show()
+    window.present()
     if args.listen:
         window.set_state(AssistantState.LISTENING)
     elif args.query_input:

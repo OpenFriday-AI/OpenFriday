@@ -183,6 +183,13 @@ def test_native_query_routing(query, has_reference, expects_chat):
     assert is_conversational_query(query, has_reference=has_reference) is expects_chat
 
 
+def test_chat_history_questions_are_routed_with_conversation_context():
+    query = "What code word did I tell you in the last message?"
+    assert is_conversational_query(query, has_history=True)
+    assert not is_conversational_query(query)
+    assert not is_conversational_query(f"{query} Then open Firefox.", has_history=True)
+
+
 def test_native_reply_streams_selected_file_without_accessing_screen(tmp_path, monkeypatch):
     from Interface.friday_ui.core import request_context
 

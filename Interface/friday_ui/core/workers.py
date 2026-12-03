@@ -620,6 +620,7 @@ class HarnessExecutionWorker(QObject):
         task_id = self._task_id or f"task_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
         if self._native_chat and not self._read_only and is_conversational_query(
             clean_query, has_reference=bool(self._attachments or self._include_screen),
+            has_history=bool(self._conversation_history),
         ):
             self._run_chat(clean_query, self._prepare_context())
             return

@@ -27,6 +27,10 @@ _ACTION_CLAUSE = re.compile(
     r"save|create|run|execute|install|click|change|turn|search|find|check|"
     r"abre|envia|mueve|elimina|descarga|guarda|crea|ejecuta|instala|busca)\b"
 )
+_HISTORY_LOOKUP = re.compile(
+    r"\b(?:last|previous|earlier) (?:message|reply|answer|response|turn)\b"
+    r"|\b(?:mensaje|respuesta|turno) (?:anterior|previo|previa)\b"
+)
 _LIVE_LOOKUP = re.compile(
     r"\b(?:my|our|this|current|active|mi|mis|este|esta|actual)\s+"
     r"(?:screen|computer|desktop|downloads|files?|folders?|directory|workspace|calendar|"
@@ -38,7 +42,7 @@ _LIVE_LOOKUP = re.compile(
 )
 
 
-def is_conversational_query(query: str, *, has_reference: bool = False) -> bool:
+def is_conversational_query(query: str, *, has_reference: bool = False, has_history: bool = False) -> bool:
     """Leave commands and requests for live data with the agent harness."""
     normalized = "".join(
         char for char in unicodedata.normalize("NFKD", query.casefold())
@@ -51,6 +55,7 @@ def is_conversational_query(query: str, *, has_reference: bool = False) -> bool:
         return True
     return not _LIVE_LOOKUP.search(normalized) and bool(
         _GREETING.fullmatch(normalized) or _CONVERSATIONAL_START.match(normalized)
+        or (has_history and _HISTORY_LOOKUP.search(normalized) and _ANALYSIS_START.match(normalized))
     )
 
 

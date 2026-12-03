@@ -434,6 +434,8 @@ class AssistantWindow(QWidget):
 
     def snap_to_right(self, persist: bool = True) -> None:
         """Dock the sidebar flush along the right edge of the active screen."""
+        if persist and self.config.dock_mode != "right":
+            self.config_manager.update(dock_mode="right")
         avail = self._available_screen_rect()
         if self._collapsed:
             w, h = self.COLLAPSED_WIDTH, self.COLLAPSED_HEIGHT
@@ -454,8 +456,6 @@ class AssistantWindow(QWidget):
         if not self._collapsed:
             self._expanded_rect = QRect(x, y, w, h)
 
-        if persist and self.config.dock_mode != "right":
-            self.config_manager.update(dock_mode="right")
         self._sync_root_margins()
         self._layout_header_rects()
         self.update()
@@ -511,13 +511,17 @@ class AssistantWindow(QWidget):
             exp_h = self._compute_expanded_height()
 
             if self.config.dock_mode == "floating" and self._expanded_rect is not None:
+                exp_w = min(avail.width(), self._expanded_rect.width())
+                exp_h = min(avail.height(), self._expanded_rect.height())
+                x_margin = min(8, (avail.width() - exp_w) // 2)
+                y_margin = min(8, (avail.height() - exp_h) // 2)
                 exp_x = max(
-                    avail.x() + 8,
-                    min(avail.x() + avail.width() - exp_w - 8, self._expanded_rect.x()),
+                    avail.x() + x_margin,
+                    min(avail.x() + avail.width() - exp_w - x_margin, self._expanded_rect.x()),
                 )
                 exp_y = max(
-                    avail.y() + 8,
-                    min(avail.y() + avail.height() - exp_h - 8, self._expanded_rect.y()),
+                    avail.y() + y_margin,
+                    min(avail.y() + avail.height() - exp_h - y_margin, self._expanded_rect.y()),
                 )
             else:
                 exp_x = max(avail.x(), avail.x() + avail.width() - exp_w)
@@ -548,7 +552,10 @@ class AssistantWindow(QWidget):
             self.config_manager.update(collapsed=self._collapsed)
 
     def _on_collapse_anim_finished(self) -> None:
+        animation = self._geom_anim
         self._geom_anim = None
+        if animation is not None:
+            animation.deleteLater()
         if not self._collapsed:
             self._top_spacer.show()
             self._body_widget.show()
@@ -565,6 +572,7 @@ class AssistantWindow(QWidget):
 
     def _on_config_changed(self, cfg) -> None:
         self.config = cfg
+        self.wave.set_wave_style(cfg.wave_style)
         self.wave.set_show_badge(cfg.show_orb_badge)
         self.settings_popover.sync_from_config(cfg)
         self._sync_root_margins()
@@ -626,6 +634,15 @@ class AssistantWindow(QWidget):
 
     def get_wave_style(self) -> int:
         return int(self.wave.style)
+
+    def present(self) -> None:
+        """Make the sidebar visible, restoring it if the window manager minimized it."""
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
 
     def focus_input(self) -> None:
         """Expand if collapsed and focus the bottom command input field."""
@@ -2078,9 +2095,11 @@ class AssistantWindow(QWidget):
         pill_rect = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
         self._draw_glass_shell(p, pill_rect, self.PILL_RADIUS)
 
-        # Left 44x44 monochrome [AI] mini-core
+        # The compact orb shares the selected synth wave with the sidebar.
         orb_rect = QRectF(10.0, (self.height() - 44.0) * 0.5, 44.0, 44.0)
-        self.wave.render_in_rect(p, orb_rect, hero_mode=False)
+        self.wave.render_in_rect(
+            p, orb_rect, light_surface=not self.theme_bridge.is_dark, reduced_motion=self.config.reduced_motion,
+        )
 
         text_x = 60.0
         text_w = max(20.0, self.width() - text_x - 14.0)

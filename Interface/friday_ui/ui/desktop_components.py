@@ -4,26 +4,28 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import math
 
 try:
-    from PyQt6.QtCore import QEvent, QRect, QRectF, QSize, QSizeF, Qt, pyqtSignal
+    from PyQt6.QtCore import QElapsedTimer, QEvent, QRectF, QSize, QSizeF, Qt, QTimer, pyqtSignal
     from PyQt6.QtGui import (
-        QColor, QFont, QKeyEvent, QPainter, QPen, QRadialGradient, QResizeEvent, QTextOption,
+        QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextOption,
     )
     from PyQt6.QtWidgets import (
         QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
         QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
     )
 except ImportError:
-    from PySide6.QtCore import QEvent, QRect, QRectF, QSize, QSizeF, Qt, Signal as pyqtSignal
+    from PySide6.QtCore import QElapsedTimer, QEvent, QRectF, QSize, QSizeF, Qt, QTimer, Signal as pyqtSignal
     from PySide6.QtGui import (
-        QColor, QFont, QKeyEvent, QPainter, QPen, QRadialGradient, QResizeEvent, QTextOption,
+        QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextOption,
     )
     from PySide6.QtWidgets import (
         QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
         QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
     )
 
+from .acoustic_wave import AcousticWave, WAVE_STYLE_NAMES
 from .desktop_theme import PALETTES, icon
 from .ui_chips import make_ui_font
 
@@ -237,37 +239,129 @@ def action_button(text: str, role: str, minimum_height: int = 31) -> QPushButton
     return button
 
 
-class VoiceOrb(QPushButton):
-    def __init__(self) -> None:
+class WaveSelector(QFrame):
+    """Cycle through wave styles with a stationary preview of the current choice."""
+
+    changed = pyqtSignal(int)
+    _styles = tuple(WAVE_STYLE_NAMES)
+
+    def __init__(self, wave: AcousticWave) -> None:
         super().__init__()
+        self.setObjectName("waveSelect")
+        self.setAccessibleName(self.tr("Synth wave"))
+        self._wave = wave
+        self._light_surface = False
+        layout = row(self, (4, 4, 4, 4), 4)
+
+        self._previous = IconButton("back", self.tr("Previous synth wave"), glyph_size=16)
+        self._next = IconButton("arrow", self.tr("Next synth wave"), glyph_size=16)
+        for button, key, offset in (
+            (self._previous, Qt.Key.Key_Left, -1), (self._next, Qt.Key.Key_Right, 1),
+        ):
+            button.setFixedSize(36, 36)
+            button.clicked.connect(lambda _checked, offset=offset: self._cycle(offset))
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(button.click)
+
+        self._thumbnail = QWidget()
+        self._thumbnail.setFixedSize(54, 54)
+        details = QWidget()
+        detail_layout = column(details, (0, 0, 0, 0), 2)
+        self._name = ElidedLabel(size=12, weight=600)
+        self._position = label(size=10, tone="muted")
+        detail_layout.addStretch(1)
+        detail_layout.addWidget(self._name)
+        detail_layout.addWidget(self._position)
+        detail_layout.addStretch(1)
+        layout.addWidget(self._previous)
+        layout.addWidget(self._thumbnail)
+        layout.addWidget(details, 1)
+        layout.addWidget(self._next)
+        self.set_style(int(wave.style))
+
+    def set_style(self, style: int) -> None:
+        self._index = self._styles.index(style)
+        self._name.set_full_text(self.tr(WAVE_STYLE_NAMES[style]))
+        self._position.setText(self.tr("{0} of {1}").format(self._index + 1, len(self._styles)))
+        self.update()
+
+    def set_theme(self, theme: str) -> None:
+        self._light_surface = theme == "light"
+        self.update()
+
+    def _cycle(self, offset: int) -> None:
+        index = (self._index + offset) % len(self._styles)
+        self.changed.emit(int(self._styles[index]))
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        self._wave.render_in_rect(
+            painter, QRectF(self._thumbnail.geometry()), light_surface=self._light_surface, reduced_motion=True,
+        )
+
+
+class VoiceOrb(QPushButton):
+    def __init__(self, wave: AcousticWave) -> None:
+        super().__init__()
+        self._wave = wave
+        self._light_surface = False
+        self._reduced_motion = False
+        self._frame_clock = QElapsedTimer()
+        self._animation = QTimer(self)
+        self._animation.setInterval(16)
+        self._animation.timeout.connect(self._tick)
         self.setObjectName("voiceOrb")
         self.setAccessibleName(self.tr("Start voice input"))
         self.setToolTip(self.tr("Speak to Friday"))
         self.setFixedSize(69, 69)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+
+    def set_presentation(self, *, light_surface: bool, reduced_motion: bool) -> None:
+        self._light_surface = light_surface
+        self._reduced_motion = reduced_motion
+        self._sync_animation()
+        self.update()
+
+    def _sync_animation(self) -> None:
+        if not self.isVisible() or self._reduced_motion:
+            self._animation.stop()
+        elif not self._animation.isActive():
+            self._frame_clock.start()
+            self._animation.start()
+
+    def _tick(self) -> None:
+        self._wave.update(self._frame_clock.restart() / 1000)
+        self.update()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_animation()
+
+    def hideEvent(self, event) -> None:
+        self._animation.stop()
+        self._wave.set_pointer(0.0, 0.0, False)
+        super().hideEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        position = event.position() - QRectF(self.rect()).center()
+        self._wave.set_pointer(math.atan2(position.y(), position.x()), 0.0, True)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._wave.set_pointer(0.0, 0.0, False)
+        super().leaveEvent(event)
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        center = QRectF(self.rect()).center()
-        glow = QColor("#829edf")
-        glow.setAlpha(26 if self.underMouse() else 9)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glow)
-        painter.drawEllipse(center, 34, 34)
-        gradient = QRadialGradient(center.x(), center.y(), 47, center.x() - 7, center.y() - 10)
-        gradient.setColorAt(0, QColor("#353941"))
-        gradient.setColorAt(1, QColor("#24262a"))
-        painter.setPen(QPen(QColor("#606678"), 1))
-        painter.setBrush(gradient)
-        painter.drawEllipse(center, 30, 30)
-        ring = QColor("#9298a8")
-        ring.setAlpha(175)
-        painter.setPen(QPen(ring, 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(center, 23, 23)
-        icon("star", "#f2f3f5", 20).paint(painter, QRect(24, 24, 20, 20))
+        if not self.isEnabled():
+            painter.setOpacity(0.45)
+        self._wave.render_in_rect(
+            painter, QRectF(self.rect()), light_surface=self._light_surface, reduced_motion=self._reduced_motion,
+        )
 
 
 class DraftEdit(QTextEdit):

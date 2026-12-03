@@ -12,10 +12,10 @@ from typing import Any
 
 try:
     from PyQt6.QtCore import QEvent, QLocale, Qt, QTimer, pyqtSignal, pyqtSlot
-    from PyQt6.QtWidgets import QFileDialog, QMenu, QWidget
+    from PyQt6.QtWidgets import QFileDialog, QMenu, QSizeGrip, QWidget
 except ImportError:
     from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, Signal as pyqtSignal, Slot as pyqtSlot
-    from PySide6.QtWidgets import QFileDialog, QMenu, QWidget
+    from PySide6.QtWidgets import QFileDialog, QMenu, QSizeGrip, QWidget
 
 from ..core.config import ConfigManager
 from ..core.conversation_history import (
@@ -32,6 +32,7 @@ from ..core.state import AssistantState
 from ..core.task_model import ApprovalRequest, TaskSession, _sanitize_stream_text
 from ..core.workers import HarnessExecutionWorker
 from ..core.xdg import XDGPaths
+from .acoustic_wave import WAVE_STYLE_NAMES
 from .assistant_window import AssistantWindow
 from .desktop_view import ApprovalView, DesktopView, HistoryEntry, MessageView, StepView, TaskView
 
@@ -45,6 +46,11 @@ _DOWNLOADS_PROMPT = (
     "List the invoice files in my Downloads folder and suggest which files belong together. "
     "Only read file names. Do not move, rename, create, or delete any files."
 )
+
+
+class _InvisibleSizeGrip(QSizeGrip):
+    def paintEvent(self, _event) -> None:
+        """Keep native corner resizing without drawing a handle over the footer."""
 
 
 class DesktopAssistantWindow(AssistantWindow):
@@ -61,6 +67,7 @@ class DesktopAssistantWindow(AssistantWindow):
         history_path: Path | None = None,
     ) -> None:
         self.desktop: DesktopView | None = None
+        self._resize_grip: QSizeGrip | None = None
         super().__init__(parent, config_manager)
         self.setWindowTitle("FRIDAY.AI")
         self.setMinimumSize(1, 1)
@@ -109,15 +116,18 @@ class DesktopAssistantWindow(AssistantWindow):
         for legacy in (self._top_spacer, self._body_widget):
             self._root_layout.removeWidget(legacy)
             legacy.hide()
-        self.desktop = DesktopView(self)
+        self.desktop = DesktopView(self, wave=self.wave)
         self._root_layout.addWidget(self.desktop, 1)
         self.desktop.setVisible(not self.is_collapsed)
+        self._resize_grip = _InvisibleSizeGrip(self)
+        self._resize_grip.setAccessibleName(self.tr("Resize floating sidebar"))
+        self._position_resize_grip()
+        self._sync_resize_grip()
         self._connect_desktop()
         self._screen_probe_done.connect(self._on_screen_probe_done)
         self._sync_desktop_preferences()
         if self.config.screen_context_always_on and self._screen_context_available:
-            self._share_screen = True
-            self.desktop.set_preferences(screen_enabled=True, screen_always_on=True)
+            self._set_screen_sharing(True)
             QTimer.singleShot(250, lambda: self._verify_screen_permission_async(silent_on_ok=True))
         self._render_conversation()
         self._update_pill_animation()
@@ -186,11 +196,28 @@ class DesktopAssistantWindow(AssistantWindow):
         if self.desktop is not None and self.config.dock_mode == "floating" and not self.is_collapsed:
             self._position_save_timer.start()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._position_resize_grip()
+
+    def _position_resize_grip(self) -> None:
+        grip = self._resize_grip
+        if grip is not None:
+            grip.move(self.width() - grip.width(), self.height() - grip.height())
+
+    def _sync_resize_grip(self) -> None:
+        if self._resize_grip is not None:
+            enabled = self.config.dock_mode == "floating" and not self.is_collapsed
+            self.setMinimumWidth(min(320, self._available_screen_rect().width()) if enabled else 1)
+            self._resize_grip.setVisible(enabled)
+
     def _save_window_position(self) -> None:
         if self.config.dock_mode == "floating" and not self.is_collapsed:
             self.config_manager.update(floating_x=self.x(), floating_y=self.y())
 
     def set_collapsed(self, collapsed: bool, animate: bool = True, persist: bool = True) -> None:
+        if collapsed:
+            self.setMinimumWidth(1)
         super().set_collapsed(collapsed, animate and not self.config.reduced_motion, persist)
         self._sync_native_visibility()
 
@@ -204,6 +231,7 @@ class DesktopAssistantWindow(AssistantWindow):
         self._top_spacer.hide()
         self._body_widget.hide()
         self.desktop.setVisible(not self.is_collapsed)
+        self._sync_resize_grip()
         self._update_pill_animation()
 
     def _update_pill_animation(self) -> None:
@@ -256,8 +284,8 @@ class DesktopAssistantWindow(AssistantWindow):
             item = language.addAction(name, lambda _checked=False, key=key: self._on_language_selected(key))
             item.setCheckable(True)
             item.setChecked(self.config.language == key)
-        wave = menu.addMenu(self.tr("Compact wave style"))
-        for style, name in enumerate(("Whisper", "Chromatic", "Harmonic", "Braided"), start=1):
+        wave = menu.addMenu(self.tr("Synth wave"))
+        for style, name in WAVE_STYLE_NAMES.items():
             item = wave.addAction(self.tr(name), lambda _checked=False, style=style: self.set_wave_style(style))
             item.setCheckable(True)
             item.setChecked(style == self.get_wave_style())
@@ -292,6 +320,7 @@ class DesktopAssistantWindow(AssistantWindow):
         super()._on_config_changed(cfg)
         if self.desktop is not None:
             self._sync_desktop_preferences()
+            self._sync_resize_grip()
             self._update_pill_animation()
 
     def _sync_desktop_preferences(self) -> None:
@@ -302,9 +331,8 @@ class DesktopAssistantWindow(AssistantWindow):
         self._screen_context_available = not reason
         if not self._screen_context_available and self._share_screen:
             self._share_screen = False
-        elif self.config.screen_context_always_on and self._screen_context_available:
-            self._share_screen = True
         self.desktop.set_preferences(
+            wave_style=self.config.wave_style,
             highlights=self.config.hud_enabled,
             reduced_motion=self.config.reduced_motion,
             screen_enabled=self._share_screen,
@@ -316,7 +344,9 @@ class DesktopAssistantWindow(AssistantWindow):
         self.desktop.set_screen_available(not reason, reason)
 
     def _update_preference(self, key: str, value: Any) -> None:
-        if key == "highlights":
+        if key == "wave_style":
+            self.set_wave_style(value)
+        elif key == "highlights":
             self._on_hud_toggled(bool(value))
         elif key == "screen_context_always_on":
             enabled = bool(value) and self._screen_context_available
@@ -457,6 +487,7 @@ class DesktopAssistantWindow(AssistantWindow):
 
     def _request_voice(self) -> None:
         if self.audio_worker is None:
+            self.desktop.set_listening(False)
             self.desktop.show_notice(self.tr("Microphone input is unavailable."))
         elif not self._is_running():
             self._stop_speech()
@@ -566,7 +597,7 @@ class DesktopAssistantWindow(AssistantWindow):
                         return
                     payload = event_dict.get("payload")
                     payload = dict(payload) if isinstance(payload, dict) else {}
-                    payload["status"] = "cancelled"
+                    payload.update(status="cancelled", final_text=self.tr("Task cancelled."))
                     event_dict = {**event_dict, "payload": payload}
                 if event_type == "task_finished" and self._approval_id and self._approval_owner == event_task.task_id:
                     self._resolve_active_approval(self._approval_id, False)
@@ -642,8 +673,11 @@ class DesktopAssistantWindow(AssistantWindow):
             self.desktop.set_submission_available(not self._is_running())
 
     def _on_harness_complete(self, summary: str) -> None:
+        task_id = getattr(self, "_active_worker_task_id", "")
+        if task_id == self._stopped_task:
+            summary = self.tr("Task cancelled.")
         super()._on_harness_complete(summary)
-        tracked = self._task_owners.get(getattr(self, "_active_worker_task_id", ""))
+        tracked = self._task_owners.get(task_id)
         if tracked is not None and tracked[1].speak_reply:
             self._refresh_tasks()
             turn = tracked[1]

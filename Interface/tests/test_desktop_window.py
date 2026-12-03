@@ -13,19 +13,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pytest
 
 try:
-    from PyQt6.QtCore import QObject, Qt, pyqtSignal
+    from PyQt6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, Qt, pyqtSignal
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QPushButton
 except ImportError:
-    from PySide6.QtCore import QObject, Qt, Signal as pyqtSignal
+    from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, Qt, Signal as pyqtSignal
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QPushButton
 
-from friday_ui.core.config import ConfigManager
-from friday_ui.core.conversation_history import load_history
-from friday_ui.core.state import AssistantState
-from friday_ui.ui import desktop_window
-from friday_ui.ui.desktop_components import TaskCard
+from Interface.friday_ui.core.config import ConfigManager
+from Interface.friday_ui.core.conversation_history import load_history
+from Interface.friday_ui.core.state import AssistantState
+from Interface.friday_ui.ui import desktop_window
+from Interface.friday_ui.ui.desktop_components import TaskCard
+from Interface.friday_ui.ui.desktop_view import ApprovalView, MessageView, TaskView
 
 
 class ScriptedWorker(QObject):
@@ -180,6 +181,116 @@ def test_production_window_streams_and_keeps_per_conversation_context(window, tm
     assert len(load_history(tmp_path / "history.json")[first_id].turns) == 2
 
 
+def test_floating_window_resizes_and_restores_its_size_after_collapsing(window):
+    grip = window._resize_grip
+    assert grip.isHidden()
+    window._on_dock_mode_selected("floating")
+    window.set_collapsed(True, animate=False)
+    window.set_collapsed(False, animate=False)
+    assert window._available_screen_rect().contains(window.geometry())
+
+    window.move(40, 40)
+    window.resize(350, 400)
+    assert grip.isVisible()
+    corner = window.grab(grip.geometry()).toImage()
+    grip.hide()
+    assert window.grab(grip.geometry()).toImage() == corner
+    grip.show()
+
+    start = grip.rect().center()
+    QTest.mousePress(grip, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(grip, start + QPoint(30, 40))
+    QTest.mouseRelease(grip, Qt.MouseButton.LeftButton, pos=start)
+    resized = window.size()
+    assert (resized.width(), resized.height()) == (380, 440)
+
+    window.set_collapsed(True, animate=False)
+    assert grip.isHidden()
+    window.set_collapsed(False, animate=False)
+    assert window.size() == resized
+    assert grip.isVisible()
+
+    window.snap_to_right()
+    assert grip.isHidden()
+    assert window.geometry().right() == window._available_screen_rect().right()
+    assert window.height() == window._available_screen_rect().height()
+    assert window.width() == 428
+
+
+def test_finished_geometry_animation_releases_its_qt_object(window):
+    window.set_collapsed(True, persist=False)
+    wait_until(lambda: window._geom_anim is None)
+    wait_until(lambda: not any(
+        animation.propertyName() == b"geometry" for animation in window.findChildren(QPropertyAnimation)
+    ), ms=250)
+
+
+def test_present_reopens_hidden_and_minimized_windows(window):
+    window.hide()
+    window.present()
+    assert window.isVisible() and window.desktop.isVisible()
+    window.showMinimized()
+    assert window.isMinimized()
+    window.present()
+    assert window.isVisible() and not window.isMinimized()
+
+
+def test_synth_wave_renders_in_welcome_and_collapsed_modes(window):
+    orb = window.desktop._orb
+    assert orb._animation.isActive()
+    window.config_manager.update(reduced_motion=True)
+    assert not orb._animation.isActive()
+
+    expanded_frames, compact_frames = [], []
+    for style in range(1, 5):
+        window.set_wave_style(style)
+        expanded_frames.append(orb.grab().toImage())
+        window.set_collapsed(True, animate=False, persist=False)
+        compact_frames.append(window.grab(QRect(10, (window.height() - 44) // 2, 44, 44)).toImage())
+        window.set_collapsed(False, animate=False, persist=False)
+
+    for frames in (expanded_frames, compact_frames):
+        assert all(frame != other for index, frame in enumerate(frames) for other in frames[index + 1:])
+    assert window.config.wave_style == 4
+    idle = orb.grab().toImage()
+    window.set_state(AssistantState.LISTENING)
+    assert idle != orb.grab().toImage()
+    assert not orb._animation.isActive()
+
+
+def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
+    window.resize(320, 420)
+    settings = window.desktop
+    QTest.mouseClick(settings._settings_button, Qt.MouseButton.LeftButton)
+    selector = settings._wave_selector
+    assert selector._name.text() == "Acoustic Ripples"
+    assert selector._position.text() == "3 of 4"
+    assert selector._previous.isVisible() and selector._next.isVisible()
+    initial_preview = selector.grab(selector._thumbnail.geometry()).toImage()
+    parts = (selector, selector._previous, selector._thumbnail, selector._name, selector._position, selector._next)
+    initial_geometry = tuple(part.geometry() for part in parts)
+
+    for style, name in ((4, "Omni Braid"), (1, "Pearl & Lilac"), (2, "Chromatic Ribbons"), (3, "Acoustic Ripples")):
+        QTest.mouseClick(selector._next, Qt.MouseButton.LeftButton)
+        desktop_qapp.processEvents()
+        assert tuple(part.geometry() for part in parts) == initial_geometry
+        assert selector._name.text() == name
+        assert selector._position.text() == f"{style} of 4"
+        assert window.get_wave_style() == style
+        assert ConfigManager(window.config_manager.config_path).config.wave_style == style
+        if style == 4:
+            assert selector.grab(selector._thumbnail.geometry()).toImage() != initial_preview
+
+    window.set_wave_style(1)
+    assert selector._name.text() == "Pearl & Lilac"
+    QTest.mouseClick(selector._previous, Qt.MouseButton.LeftButton)
+    assert window.get_wave_style() == 4
+    QTest.keyClick(selector._previous, Qt.Key.Key_Right)
+    assert window.get_wave_style() == 1
+    QTest.keyClick(selector._previous, Qt.Key.Key_Left)
+    assert window.get_wave_style() == 4
+
+
 def test_native_approval_uses_matching_callback_and_denies_hidden_review(window):
     win = window
     submit(win, "Review this change")
@@ -199,6 +310,18 @@ def test_native_approval_uses_matching_callback_and_denies_hidden_review(window)
     assert win._approval_id is None and not win.isVisible()
 
 
+def test_appended_approval_card_is_visible_when_the_conversation_render_returns(window):
+    view = window.desktop
+    messages = [MessageView("user", "First request"), MessageView("assistant", "First reply")]
+    view.show_conversation(messages)
+    view.show_conversation(
+        [*messages, MessageView("user", "Second request"), MessageView("assistant", "Review this action")],
+        tasks={3: TaskView("second", "Second request", approval=ApprovalView("review", "Move a file"))},
+    )
+    card = view.findChild(TaskCard)
+    assert card is not None and card.isVisible()
+
+
 def test_external_review_expires_without_user_interaction(window):
     decisions = []
     window.request_human_approval({
@@ -213,6 +336,7 @@ def test_inline_pause_resume_and_stop_apply_only_to_the_current_worker(window):
     win = window
     submit(win, "Wait for stop")
     wait_until(lambda: win._current_conversation().turns[-1].assistant == "Answer so far")
+    assert not win.desktop._microphone.isEnabled()
     task_id = win._current_conversation().turns[-1].task_id
     win.desktop.task_action.emit("unrelated-task", "pause")
     assert not win._harness_worker.is_paused
@@ -222,6 +346,15 @@ def test_inline_pause_resume_and_stop_apply_only_to_the_current_worker(window):
     assert not win._harness_worker.is_paused
     win.desktop.task_action.emit(task_id, "stop")
     wait_until(lambda: win._harness_thread is None and win._current_conversation().turns[-1].status == "cancelled")
+    assert win._current_conversation().turns[-1].assistant == "Task cancelled."
+    assert win.desktop._microphone.isEnabled()
+
+
+def test_missing_audio_worker_does_not_leave_the_microphone_checked(window):
+    microphone = window.desktop._microphone
+    QTest.mouseClick(microphone, Qt.MouseButton.LeftButton)
+    assert not microphone.isChecked()
+    assert window.wave.state == AssistantState.IDLE
 
 
 def test_context_is_opted_in_per_message_and_downloads_does_not_use_draft(window, tmp_path):
@@ -292,13 +425,13 @@ def test_history_navigation_does_not_reuse_pending_context_in_another_chat(windo
     assert not win.desktop.draft()
 
 
-def test_screen_context_always_on_persists_from_startup_and_across_submissions(desktop_qapp, tmp_path, monkeypatch):
-    from friday_ui.core import request_context
-    from friday_ui.ui import desktop_window
+def test_screen_context_always_on_respects_the_next_message_override(desktop_qapp, tmp_path, monkeypatch):
+    from Interface.friday_ui.core import request_context
 
     monkeypatch.setattr(request_context, "screen_capture_unavailable_reason", lambda: None)
     monkeypatch.setattr(desktop_window, "screen_capture_unavailable_reason", lambda: None)
     monkeypatch.setattr(desktop_window, "probe_screen_capture_permission", lambda: (True, "Screen capture permission verified."))
+    monkeypatch.setattr(desktop_window, "HarnessExecutionWorker", ScriptedWorker)
 
     cfg_path = tmp_path / "config.json"
     cfg_mgr = ConfigManager(config_path=cfg_path)
@@ -311,6 +444,15 @@ def test_screen_context_always_on_persists_from_startup_and_across_submissions(d
         assert win.desktop._screen_control.isChecked() is True
         assert win.desktop._screen_always_control.isChecked() is True
         assert win.desktop._settings_screen_always_control.isChecked() is True
+
+        win.desktop.screen_changed.emit(False)
+        win.desktop.setting_changed.emit("theme", "light")
+        assert not win._share_screen
+        assert not win.desktop._screen_control.isChecked()
+        win._submit("Share nothing from the screen")
+        wait_until(lambda: win._harness_thread is None)
+        assert ScriptedWorker.calls[-1][3] is False
+        assert win._share_screen
 
         # Turning it off persists False and turns off sharing
         win.desktop.setting_changed.emit("screen_context_always_on", False)
@@ -349,7 +491,7 @@ def test_stealth_hide_hides_and_restores_window_and_safety_net_on_cancel(window)
 
 
 def test_capture_settle_ms_on_non_offscreen_platform(monkeypatch):
-    from friday_ui.ui import assistant_window
+    from Interface.friday_ui.ui import assistant_window
 
     monkeypatch.setattr(assistant_window.QGuiApplication, "platformName", lambda: "wayland")
     monkeypatch.delenv("FRIDAY_CAPTURE_SETTLE_MS", raising=False)

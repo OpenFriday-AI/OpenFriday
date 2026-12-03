@@ -139,6 +139,7 @@ _STYLE = Template("""
     QPushButton#microphone { background: $text; border-radius: 16px; color: $panel; }
     QPushButton#microphone:hover { background: $sub; }
     QPushButton#microphone:checked { background: $accent; }
+    QPushButton#microphone:disabled { background: $line; color: $muted; }
     QPushButton#sendButton { border-radius: 16px; }
     QPushButton#sendButton:disabled { background: transparent; }
     QPushButton#screenButton, QPushButton#actionButton { padding: 0 6px; }
@@ -233,7 +234,7 @@ _STYLE = Template("""
         background: $panel;
         border-left: 1px solid $line;
     }
-    QFrame#themeSelect {
+    QFrame#themeSelect, QFrame#waveSelect {
         border: 1px solid $line;
         border-radius: 8px;
     }

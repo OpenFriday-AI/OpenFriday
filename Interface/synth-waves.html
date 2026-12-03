@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LFM3 Synth Waves</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body {
+      background-color: #040308;
+      margin: 0;
+      overflow-x: hidden;
+    }
+
+    canvas.siri-orb-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4 sm:p-8 select-none">
+
+  <!-- Main Grid: 4 Circular Siri Synth Waves -->
+  <main id="orb-grid" class="w-full max-w-5xl grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8">
+    <div class="relative aspect-square w-full max-w-[420px] mx-auto cursor-pointer" onclick="toggleOrbState(0)">
+      <canvas id="canvas-0" class="siri-orb-canvas"></canvas>
+    </div>
+
+    <div class="relative aspect-square w-full max-w-[420px] mx-auto cursor-pointer" onclick="toggleOrbState(1)">
+      <canvas id="canvas-1" class="siri-orb-canvas"></canvas>
+    </div>
+
+    <div class="relative aspect-square w-full max-w-[420px] mx-auto cursor-pointer" onclick="toggleOrbState(2)">
+      <canvas id="canvas-2" class="siri-orb-canvas"></canvas>
+    </div>
+
+    <div class="relative aspect-square w-full max-w-[420px] mx-auto cursor-pointer" onclick="toggleOrbState(3)">
+      <canvas id="canvas-3" class="siri-orb-canvas"></canvas>
+    </div>
+  </main>
+
+  <script>
+    const state = {
+      radiusMult: 1.0,
+      isActive: [false, false, false, false],
+      activity: [0, 0, 0, 0], // Smoothly interpolates 0 (idle) <-> 1 (active/listening)
+      orbTime: [0, 0, 0, 0],  // Accumulated phase time for seamless speed transitions
+      pointerAngle: [0, 0, 0, 0],
+      isHovering: [false, false, false, false]
+    };
+
+    const canvases = [
+      document.getElementById('canvas-0'),
+      document.getElementById('canvas-1'),
+      document.getElementById('canvas-2'),
+      document.getElementById('canvas-3')
+    ];
+    const ctxs = canvases.map(c => c.getContext('2d'));
+
+    function resizeCanvases() {
+      const dpr = window.devicePixelRatio || 1;
+      canvases.forEach(canvas => {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          canvas.width = Math.floor(rect.width * dpr);
+          canvas.height = Math.floor(rect.height * dpr);
+        }
+      });
+    }
+    window.addEventListener('resize', resizeCanvases);
+
+    function getCursorInfluence(idx, theta, falloff) {
+      if (!state.isHovering[idx]) return 0;
+      const diff = Math.atan2(
+        Math.sin(theta - state.pointerAngle[idx]),
+        Math.cos(theta - state.pointerAngle[idx])
+      );
+      return Math.max(0, 1 - Math.abs(diff) / falloff);
+    }
+
+    canvases.forEach((canvas, idx) => {
+      const updatePointer = (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        state.pointerAngle[idx] = Math.atan2(clientY - cy, clientX - cx);
+        state.isHovering[idx] = true;
+      };
+
+      canvas.addEventListener('mousemove', updatePointer);
+      canvas.addEventListener('touchmove', updatePointer, { passive: true });
+      canvas.addEventListener('mouseleave', () => { state.isHovering[idx] = false; });
+      canvas.addEventListener('touchend', () => { state.isHovering[idx] = false; });
+    });
+
+    window.toggleOrbState = function(idx) {
+      state.isActive[idx] = !state.isActive[idx];
+    };
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    // 1. Text Modality Wave (Pearl / Lilac Filaments)
+    function renderOrb0(ctx, w, h, time, act, idx) {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const dpr = window.devicePixelRatio || 1;
+      const baseR = Math.min(cx, cy) * (0.60 + act * 0.03) * state.radiusMult;
+      const glow = lerp(0.95, 1.35, act);
+
+      const radial = ctx.createRadialGradient(cx, cy, baseR * 0.3, cx, cy, baseR * 1.35);
+      radial.addColorStop(0, `rgba(238, 230, 247, ${0.10 * glow})`);
+      radial.addColorStop(0.6, `rgba(179, 178, 238, ${0.05 * glow})`);
+      radial.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = radial;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+
+      const ringCount = 8;
+      const points = 160;
+      const baseAmp = lerp(3.2, 8.5, act);
+      const spacing = lerp(9.5, 12.0, act) * dpr;
+
+      for (let i = 0; i < ringCount; i++) {
+        const ringRad = baseR + (i - (ringCount - 1) / 2) * spacing;
+        const opacity = (1 - Math.abs(i - (ringCount - 1) / 2) / 5) * 0.78 * glow;
+        const harmonic = 3 + (i % 3);
+        const ringSpeed = (i % 2 === 0 ? 1 : -1) * (1.0 + i * 0.12);
+
+        ctx.beginPath();
+        ctx.strokeStyle = i % 2 === 0
+          ? `rgba(244, 240, 255, ${opacity})`
+          : `rgba(206, 199, 241, ${opacity * 0.85})`;
+        ctx.lineWidth = (i === 3 || i === 4 ? 2.2 : 1.15) * dpr;
+
+        for (let j = 0; j <= points; j++) {
+          const theta = (j / points) * Math.PI * 2;
+          const wave = Math.sin(theta * harmonic + time * ringSpeed) * Math.cos(theta * 2 - time * 0.65);
+          const cursorDist = getCursorInfluence(idx, theta, 1.2);
+          const amp = (baseAmp + cursorDist * lerp(2, 4, act)) * dpr;
+          const r = ringRad + wave * amp;
+
+          const px = cx + Math.cos(theta) * r;
+          const py = cy + Math.sin(theta) * r;
+          if (j === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    // 2. Vision Modality Wave (Iridescent Chromatic Ribbons)
+    function renderOrb1(ctx, w, h, time, act, idx) {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const dpr = window.devicePixelRatio || 1;
+      const baseR = Math.min(cx, cy) * (0.60 + act * 0.03) * state.radiusMult;
+      const alphaScale = lerp(0.75, 1.05, act);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+
+      const lobes = [
+        { c1: [0, 225, 255, 0.72], c2: [0, 140, 255, 0.10], n: 3, m: 2, speed: 1.5, lw: 2.3, phase: 0 },
+        { c1: [255, 30, 140, 0.68], c2: [220, 10, 80, 0.10], n: 4, m: 3, speed: -1.3, lw: 2.0, phase: 1.6 },
+        { c1: [30, 240, 170, 0.60], c2: [10, 180, 120, 0.09], n: 5, m: 2, speed: 1.7, lw: 1.7, phase: 3.2 },
+        { c1: [255, 255, 255, 0.90], c2: [255, 240, 180, 0.14], n: 2, m: 1, speed: -1.1, lw: 2.6, phase: 4.8 }
+      ];
+
+      const points = 180;
+      const maxAmp = lerp(8.5, 22.0, act) * dpr;
+      const ribbonHalf = lerp(6.5, 10.0, act) * dpr;
+
+      lobes.forEach(lobe => {
+        const outerPts = [];
+        const innerPts = [];
+        const strokeCol = `rgba(${lobe.c1[0]}, ${lobe.c1[1]}, ${lobe.c1[2]}, ${lobe.c1[3] * alphaScale})`;
+        const fillCol = `rgba(${lobe.c2[0]}, ${lobe.c2[1]}, ${lobe.c2[2]}, ${lobe.c2[3] * alphaScale})`;
+
+        for (let j = 0; j <= points; j++) {
+          const theta = (j / points) * Math.PI * 2;
+          const p = theta * lobe.n + time * lobe.speed + lobe.phase;
+          const mod = theta * lobe.m + time * 0.7 + lobe.phase * 0.5;
+          const wave = Math.sin(p) * Math.cos(mod);
+
+          const cursorDist = getCursorInfluence(idx, theta, 1.4);
+          const amp = maxAmp + cursorDist * lerp(2.5, 5, act) * dpr;
+
+          const rOuter = baseR + wave * amp + ribbonHalf;
+          const rInner = baseR + wave * amp * 0.45 - ribbonHalf;
+
+          outerPts.push({ x: cx + Math.cos(theta) * rOuter, y: cy + Math.sin(theta) * rOuter });
+          innerPts.push({ x: cx + Math.cos(theta) * rInner, y: cy + Math.sin(theta) * rInner });
+        }
+
+        ctx.beginPath();
+        outerPts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
+        for (let i = innerPts.length - 1; i >= 0; i--) { ctx.lineTo(innerPts[i].x, innerPts[i].y); }
+        ctx.closePath();
+
+        const grad = ctx.createRadialGradient(cx, cy, baseR * 0.7, cx, cy, baseR * 1.35);
+        grad.addColorStop(0, fillCol);
+        grad.addColorStop(0.6, strokeCol);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.beginPath();
+        outerPts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
+        ctx.closePath();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = lobe.lw * dpr;
+        ctx.stroke();
+      });
+
+      ctx.restore();
+    }
+
+    // 3. Audio Modality Wave (Acoustic Ripples - serene in both idle and active states)
+    function renderOrb2(ctx, w, h, time, act, idx) {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const dpr = window.devicePixelRatio || 1;
+      const baseR = Math.min(cx, cy) * (0.60 + act * 0.015) * state.radiusMult;
+      const glow = lerp(0.72, 1.05, act);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+
+      const ripples = 6;
+      const points = 160;
+      const totalAmp = lerp(1.4, 5.2, act) * dpr;
+      const spread = lerp(0.24, 0.38, act);
+      const startScale = lerp(0.84, 0.79, act);
+
+      for (let r = 0; r < ripples; r++) {
+        const expansion = (time * 0.85 + r / ripples) % 1;
+        const currentR = baseR * (startScale + expansion * spread);
+        const fade = Math.sin(expansion * Math.PI) * 0.72 * glow;
+
+        ctx.beginPath();
+        ctx.strokeStyle = r % 2 === 0
+          ? `rgba(235, 64, 180, ${fade})`
+          : `rgba(168, 85, 247, ${fade * 0.9})`;
+        ctx.lineWidth = (lerp(1.85, 2.15, act) - expansion * 1.0) * dpr;
+
+        for (let j = 0; j <= points; j++) {
+          const theta = (j / points) * Math.PI * 2;
+          const gentleWave = Math.sin(theta * 5 + time * 1.4) * Math.cos(theta * 3 - time * 0.9);
+          const activeWave = Math.sin(theta * 6 + time * 1.8) * Math.cos(theta * 3 - time * 1.1);
+          const acoustic = lerp(gentleWave, activeWave, act);
+
+          const cursorDist = getCursorInfluence(idx, theta, 1.1);
+          const delta = acoustic * (totalAmp * (1 - expansion * 0.4) + cursorDist * lerp(1.2, 2.4, act) * dpr);
+
+          const px = cx + Math.cos(theta) * (currentR + delta);
+          const py = cy + Math.sin(theta) * (currentR + delta);
+          if (j === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    // 4. Omni Modality Wave (Calm, serene idle braid -> radiant listening state)
+    function renderOrb3(ctx, w, h, time, act, idx) {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const dpr = window.devicePixelRatio || 1;
+      const baseR = Math.min(cx, cy) * (0.60 + act * 0.035) * state.radiusMult;
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+
+      const strands = [
+        { s: [0, 220, 255, 0.72], f: [0, 180, 255, 0.11], harm: 2, modHarm: 1, speed: 0.75, phase: 0 },
+        { s: [245, 60, 150, 0.70], f: [245, 30, 130, 0.11], harm: 3, modHarm: 1, speed: -0.65, phase: Math.PI * 0.5 },
+        { s: [168, 85, 247, 0.85], f: [140, 60, 255, 0.14], harm: 3, modHarm: 2, speed: 0.85, phase: Math.PI },
+        { s: [235, 215, 140, 0.62], f: [235, 195, 90, 0.09], harm: 2, modHarm: 1, speed: -0.80, phase: Math.PI * 1.5 },
+        { s: [255, 255, 255, 0.88], f: [255, 255, 255, 0.16], harm: 4, modHarm: 2, speed: 0.95, phase: Math.PI * 0.25 }
+      ];
+
+      const points = 200;
+      const maxAmp = lerp(4.8, 21.0, act) * dpr;
+      const ribbonHalf = lerp(5.0, 8.5, act) * dpr;
+      const alphaScale = lerp(0.68, 1.05, act);
+
+      strands.forEach((st, sIdx) => {
+        const topPts = [];
+        const botPts = [];
+        const strokeCol = `rgba(${st.s[0]}, ${st.s[1]}, ${st.s[2]}, ${st.s[3] * alphaScale})`;
+        const fillCol = `rgba(${st.f[0]}, ${st.f[1]}, ${st.f[2]}, ${st.f[3] * alphaScale})`;
+
+        for (let j = 0; j <= points; j++) {
+          const theta = (j / points) * Math.PI * 2;
+          const p = theta * st.harm + time * st.speed + st.phase;
+          const mod = theta * st.modHarm + time * 0.35 + st.phase * 0.5;
+          const twist = Math.sin(p) * Math.cos(mod);
+          const cursorDist = getCursorInfluence(idx, theta, 1.3);
+          const amp = maxAmp + cursorDist * lerp(1.8, 4.5, act) * dpr;
+
+          const rOuter = baseR + twist * amp + ribbonHalf;
+          const rInner = baseR + twist * amp * 0.45 - ribbonHalf;
+
+          topPts.push({ x: cx + Math.cos(theta) * rOuter, y: cy + Math.sin(theta) * rOuter });
+          botPts.push({ x: cx + Math.cos(theta) * rInner, y: cy + Math.sin(theta) * rInner });
+        }
+
+        ctx.beginPath();
+        topPts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
+        for (let i = botPts.length - 1; i >= 0; i--) { ctx.lineTo(botPts[i].x, botPts[i].y); }
+        ctx.closePath();
+        ctx.fillStyle = fillCol;
+        ctx.fill();
+
+        ctx.beginPath();
+        topPts.forEach((pt, i) => { if (i === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
+        ctx.closePath();
+        ctx.strokeStyle = strokeCol;
+        ctx.lineWidth = (sIdx === 4 ? lerp(1.8, 2.5, act) : lerp(1.3, 1.8, act)) * dpr;
+        ctx.stroke();
+      });
+
+      const core = ctx.createRadialGradient(cx, cy, baseR * 0.1, cx, cy, baseR * 0.9);
+      core.addColorStop(0, `rgba(245, 240, 255, ${lerp(0.18, 0.48, act)})`);
+      core.addColorStop(0.45, `rgba(168, 85, 247, ${lerp(0.12, 0.28, act)})`);
+      core.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = core;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.restore();
+    }
+
+    // Render Loop
+    let lastTime = performance.now();
+
+    function renderLoop(now) {
+      requestAnimationFrame(renderLoop);
+      const dt = Math.min((now - lastTime) * 0.001, 0.05);
+      lastTime = now;
+
+      // Per-orb idle vs active speed multipliers (Orb 2 stays calm even when active)
+      const idleSpeeds = [0.55, 0.50, 0.24, 0.35];
+      const activeSpeeds = [1.25, 1.30, 0.55, 1.15];
+
+      for (let i = 0; i < 4; i++) {
+        const target = state.isActive[i] ? 1.0 : 0.0;
+        state.activity[i] += (target - state.activity[i]) * (1 - Math.exp(-dt * 4.5));
+
+        const currentSpeed = lerp(idleSpeeds[i], activeSpeeds[i], state.activity[i]);
+        state.orbTime[i] += dt * currentSpeed;
+      }
+
+      canvases.forEach((canvas, idx) => {
+        if (canvas.offsetParent !== null) {
+          const ctx = ctxs[idx];
+          const w = canvas.width;
+          const h = canvas.height;
+          const t = state.orbTime[idx];
+          const act = state.activity[idx];
+
+          if (idx === 0) renderOrb0(ctx, w, h, t, act, idx);
+          else if (idx === 1) renderOrb1(ctx, w, h, t, act, idx);
+          else if (idx === 2) renderOrb2(ctx, w, h, t, act, idx);
+          else if (idx === 3) renderOrb3(ctx, w, h, t, act, idx);
+        }
+      });
+    }
+
+    window.addEventListener('load', () => {
+      resizeCanvases();
+      requestAnimationFrame(renderLoop);
+    });
+  </script>
+</body>
+</html>
