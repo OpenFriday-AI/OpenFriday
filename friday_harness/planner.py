@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .action_parser import ActionParser
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
+from .role_prompts import load_role_prompt
 from .safety import redact_secrets
 from .subagents import SharedBlackboard, SubAgentRegistry, SubAgentSpec, canonicalize_tool_name, invoke_inference
 
@@ -799,6 +800,13 @@ class TaskPlanner:
             prev_id = step_id
         return steps
 
+    # Literal one-tool requests with a single absolute path need no LFM planning turn.
+    # Follow-up clauses, ambiguous targets and quoted prose still go through the planner.
+    _DIRECT_PATH_ACTION = re.compile(
+        r"(?:(?P<files>read(?: file)?|create (?:folder|directory))|(?P<code>(?:show |check )?git status (?:for|in)))"
+        r" +(?:/|~/)[\w./-]+", re.IGNORECASE,
+    )
+
     def _build_llm_planner_prompt(
         self,
         user_goal: str,
@@ -807,7 +815,7 @@ class TaskPlanner:
         env = env_snapshot or EnvironmentSnapshot()
         catalog = self.registry.format_catalog_for_planner()
         system_msg = (
-            "You are Friday TaskPlanner. Break the user goal into concise, ordered, single-action steps.\n"
+            f"{load_role_prompt('Orchestrator')}\n"
             f"Specialist roles:\n{catalog}\n"
             "Rules:\n"
             '- Output ONLY a compact JSON object with NO markdown fences and NO extra prose: '
@@ -846,7 +854,8 @@ class TaskPlanner:
             else ""
         )
         system_msg = (
-            "You are Friday TaskPlanner performing bounded failure recovery.\n"
+            f"{load_role_prompt('Orchestrator')}\n"
+            "Recover the failed step.\n"
             f"Specialist roles:\n{catalog}\n"
             "Rules:\n"
             '- Output ONLY a compact JSON object with NO markdown fences and NO extra prose: '
@@ -1546,13 +1555,15 @@ class TaskPlanner:
                 missing_inputs=list(contract.missing_inputs),
             )
 
+        direct_action = self._DIRECT_PATH_ACTION.fullmatch(clean_goal)
         use_single_pass = (
             bool(single_pass_fast_path)
             if single_pass_fast_path is not None
-            else bool(self.registry.consolidated_roles)
+            else self.registry.consolidated_roles or (use_llm and direct_action is not None)
         )
         if use_single_pass and not self.should_plan(clean_goal):
-            spec = self.registry.resolve_role("", text=clean_goal)
+            role_hint = direct_action.lastgroup if direct_action else ""
+            spec = self.registry.resolve_role(role_hint, text=clean_goal)
             step_domain = self._step_domain_for_spec(clean_goal, spec)
             single_step = PlanStep(
                 id="step_1",

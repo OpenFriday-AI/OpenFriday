@@ -58,7 +58,7 @@ a = Analysis(
     ['interface.py'],
     pathex=['.'],
     binaries=[],
-    datas=[('data', 'data')],
+    datas=[('data', 'data'), ('../friday_harness/roles/*.md', 'friday_harness/roles')],
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},

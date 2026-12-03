@@ -50,3 +50,6 @@ friday-ui = "Interface.interface:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["friday_bridge*", "friday_harness*", "Interface*", "lfm3_inference_engines*"]
+
+[tool.setuptools.package-data]
+friday_harness = ["roles/*.md"]
