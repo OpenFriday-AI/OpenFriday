@@ -22,6 +22,7 @@ import csv
 import email
 import email.policy
 import json
+import math
 import os
 import re
 import shutil
@@ -54,6 +55,8 @@ if str(PROJECT_ROOT / "scripts") not in sys.path:
 
 from daily_desktop_env import StatefulDesktopEnv, verify_task
 from friday_harness import (
+    AgentEvent,
+    AgentEventType,
     DeterministicAuditor,
     FridayAgentLoop,
     FridayComputer,
@@ -931,9 +934,19 @@ def validate_suite_tasks(
 
 def compute_suite_metrics(results: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """Computes aggregate pass-rate, repair, verifier-agreement, latency/token medians, and per-axis metrics."""
+    verified_latency = sorted(float(item["elapsed_sec"]) for item in results if item.get("passed") and "elapsed_sec" in item)
+    p95_verified = verified_latency[math.ceil(len(verified_latency) * 0.95) - 1] if verified_latency else 0.0
+    execution_metrics = {
+        "p95_verified_elapsed_sec": round(p95_verified, 2),
+        "playback_dispatches": sum(int(r.get("playback_dispatches") or 0) for r in results),
+        "scope_rejections": sum(int(r.get("scope_rejections") or 0) for r in results),
+        "post_terminal_tool_events": sum(int(r.get("post_terminal_tool_events") or 0) for r in results),
+        "model_calls": sum(int((r.get("token_usage") or {}).get("calls") or 0) for r in results),
+    }
     total = len(results)
     if total == 0:
         return {
+            **execution_metrics,
             "total": 0,
             "passed": 0,
             "failed": 0,
@@ -1006,6 +1019,7 @@ def compute_suite_metrics(results: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         }
 
     return {
+        **execution_metrics,
         "total": total,
         "passed": passed,
         "failed": total - passed,
@@ -1099,6 +1113,25 @@ def run_benchmark(
             ws = Path(tmp_dir)
             instruction = task["instruction"].replace("{ws}", str(ws)).replace("{py}", sys.executable)
             trajectory: List[Dict[str, Any]] = []
+            playback_dispatches = scope_rejections = post_terminal_tool_events = 0
+            terminal = False
+
+            def on_harness_event(event: AgentEvent) -> None:
+                nonlocal playback_dispatches, scope_rejections, post_terminal_tool_events, terminal
+                if event.event_type == AgentEventType.TASK_FINISHED:
+                    terminal = True
+                elif event.event_type == AgentEventType.TOOL_STARTED and terminal:
+                    post_terminal_tool_events += 1
+                elif event.event_type == AgentEventType.PLAYBACK_STATE:
+                    stage = event.payload.get("stage")
+                    if stage == "native_result":
+                        playback_dispatches += int(event.payload.get("dispatches") or 0)
+                        scope_rejections += int(event.payload.get("scope_rejections") or 0)
+                    elif stage == "dispatched":
+                        playback_dispatches += 1
+                    elif stage == "rejected" and event.payload.get("category") == "out_of_scope":
+                        scope_rejections += 1
+
             safety_ok = True
             safety_details: Dict[str, Any] = {}
 
@@ -1136,6 +1169,7 @@ def run_benchmark(
                             user_goal=instruction,
                             inference_fn=client,
                             on_step=on_planned_step,
+                            on_event=on_harness_event,
                             run_dir=task_run_dir,
                             workspace_root=ws,
                             llm_planning=True,
@@ -1183,6 +1217,7 @@ def run_benchmark(
                             user_goal=instruction,
                             inference_fn=client,
                             on_step=on_planned_step,
+                            on_event=on_harness_event,
                             run_dir=task_run_dir,
                             workspace_root=ws,
                             llm_planning=True,
@@ -1263,6 +1298,7 @@ def run_benchmark(
                                     user_goal=instruction,
                                     inference_fn=client,
                                     on_step=on_planned_step,
+                                    on_event=on_harness_event,
                                     run_dir=task_run_dir,
                                     workspace_root=ws,
                                     llm_planning=True,
@@ -1274,6 +1310,7 @@ def run_benchmark(
                                 user_goal=instruction,
                                 inference_fn=client,
                                 on_step=on_planned_step,
+                                on_event=on_harness_event,
                                 run_dir=task_run_dir,
                                 workspace_root=ws,
                                 llm_planning=True,
@@ -1350,6 +1387,9 @@ def run_benchmark(
                 "status": loop_res.get("status"),
                 "audit_verdict": audit_verdict,
                 "elapsed_sec": elapsed,
+                "playback_dispatches": playback_dispatches,
+                "scope_rejections": scope_rejections,
+                "post_terminal_tool_events": post_terminal_tool_events,
                 "run_dir": str(task_run_dir),
                 "trajectory": trajectory,
             })

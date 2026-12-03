@@ -1117,6 +1117,21 @@ def detect_spotify_play_button(
 
     cx = int(round((f_min_x + f_max_x) / 2.0))
     cy = int(round((f_min_y + f_max_y) / 2.0))
+    # Play and Pause share the same green disc. Require the central line
+    # and taper of the right-facing Play glyph before treating it as Play.
+    bw, bh = f_max_x - f_min_x + 1, f_max_y - f_min_y + 1
+    columns = [min(f_max_x, max(f_min_x, round(cx + offset * bw))) for offset in (-0.12, 0.03, 0.17)]
+    radius = max(2, round(bh * 0.28))
+
+    def dark(x: int, y: int) -> bool:
+        r, g, b = full_px[x, y]
+        return max(r, g, b) < 120
+
+    if not all(dark(x, cy) for x in columns):
+        return None
+    heights = [sum(dark(x, y) for y in range(cy - radius, cy + radius + 1)) for x in columns]
+    if heights[0] - heights[2] < max(2, round(bh * 0.10)):
+        return None
     return {
         "x": cx,
         "y": cy,

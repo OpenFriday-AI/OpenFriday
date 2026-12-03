@@ -25,7 +25,8 @@ from .safety import SafetyPolicy, HumanConfirmHook, redact_secrets
 from .ledger import RunLedger, WorkspaceSnapshot
 from .events import AgentEvent, AgentEventEmitter, AgentEventType, AgentPhase
 from .planner import PlanStep, PlanStepStatus, TaskPlan, TaskPlanner, _clean_title
-from .subagents import SharedBlackboard, SubAgentRegistry, SubAgentRunner, SubAgentStepResult
+from .subagents import SharedBlackboard, SubAgentRegistry, SubAgentRunner, SubAgentStepResult, invoke_inference
+from .playback import PlaybackObservation, PlaybackState, PlaybackTarget
 from .verifier import VerificationSubAgent
 
 logger = logging.getLogger("FridayAgentLoop")
@@ -953,12 +954,16 @@ class FridayAgentLoop:
     ) -> str:
         """Produces a concise, zero-emoji summary of planned multi-step execution."""
         done_steps = [s for s in plan.steps if s.status == PlanStepStatus.DONE]
+        playback_targets = {step.playback_target for step in done_steps}
         if status == "cancelled":
             msg = f"Task cancelled after completing {len(done_steps)} step(s)."
         elif status == "blocked":
             act = (pending_action or {}).get("action") or "requested action"
             reason = (pending_action or {}).get("reason") or "Requires human confirmation."
             msg = f"Task paused awaiting approval for '{act}': {reason}"
+        elif status == "complete" and len(playback_targets) == 1 and None not in playback_targets:
+            media = playback_targets.pop()
+            msg = f"Playing '{media.query}' on {media.platform.title()}."
         elif status == "complete":
             step_notes = [
                 f"{s.title} ({s.subagent_name})"
@@ -1048,6 +1053,8 @@ class FridayAgentLoop:
         visual_max_steps: int,
         visual_verify_fn: Optional[Callable[[], Any]],
         visual_session_guard: Optional[Callable[[], Any]] = None,
+        abort_event: Optional[Any] = None,
+        plan_version: int = 1,
         on_step: Optional[Callable[[int, str, Optional[ActionResult], Optional[AuditReport]], None]] = None,
     ) -> Tuple[SubAgentStepResult, Dict[str, Any]]:
         """Executes a visual GUI PlanStep via run_visual_gui_task with full event/blackboard/ledger wiring."""
@@ -1206,6 +1213,14 @@ class FridayAgentLoop:
                 except Exception as exc:
                     logger.debug("Visual step on_step callback error: %s", exc)
 
+        def _playback_event(stage: str, **data: Any) -> None:
+            payload = {"stage": stage, "plan_version": plan_version, **data}
+            emitter.emit_event(
+                AgentEventType.PLAYBACK_STATE, task_id, step_id=step.id, payload=payload,
+            )
+            if ledger is not None:
+                ledger.append_event("playback_state", {"step_id": step.id, **payload})
+
         step_run_dir = (active_run_dir / step.id) if active_run_dir is not None else None
         vis_res = self.run_visual_gui_task(
             instruction=step.description,
@@ -1221,12 +1236,15 @@ class FridayAgentLoop:
             verify_fn=visual_verify_fn,
             workspace_root=active_ws_root,
             session_guard=visual_session_guard,
+            playback_target=step.playback_target,
+            on_playback=_playback_event,
+            abort_event=abort_event,
         )
 
         duration_s = time.monotonic() - t_start
         vis_status = str(vis_res.get("status") or "incomplete")
-        if vis_status == "blocked":
-            final_status = "blocked"
+        if vis_status in ("blocked", "cancelled"):
+            final_status = vis_status
             audit_passed = False
         elif vis_res.get("success") and vis_status == "complete":
             final_status = "done"
@@ -1441,6 +1459,15 @@ class FridayAgentLoop:
             execution_mode="visual",
         )
 
+        playback = completed_step.playback_target
+        if playback is None:
+            for platform in ("spotify", "youtube"):
+                if facts.get(f"{platform}_opened"):
+                    playback = PlaybackTarget(platform, str(facts.get(f"{platform}_query") or ""))
+                    break
+        if playback is not None:
+            handoff_step.scope_playback_tools(playback)
+
         try:
             cur_idx = next(i for i, s in enumerate(plan.steps) if s.id == completed_step.id)
         except StopIteration:
@@ -1510,14 +1537,21 @@ class FridayAgentLoop:
            RunLedger crash-safe recording, and AgentEvent telemetry.
         """
         active_inference = inference_fn if inference_fn is not None else self.inference
+        planning_inference = (
+            active_inference.without_references
+            if hasattr(type(active_inference), "without_references")
+            else active_inference
+        )
         active_vlm = vlm_callable
         if (
             active_vlm is None
-            and active_inference is not None
-            and hasattr(active_inference, "chat_vision")
-            and callable(getattr(active_inference, "chat_vision"))
+            and callable(getattr(planning_inference, "chat_vision", None))
         ):
-            active_vlm = active_inference.chat_vision
+            active_vlm = planning_inference.chat_vision
+        if active_vlm is None and visual_capture_fn is not None:
+            def active_vlm(messages):
+                return self._invoke_visual_inference(planning_inference, messages, abort_event)
+
         active_policy = safety_policy if safety_policy is not None else self.safety_policy
         active_hook = human_hook if human_hook is not None else self.human_hook
         active_memory = episodic_memory if episodic_memory is not None else self.episodic_memory
@@ -1607,7 +1641,7 @@ class FridayAgentLoop:
                     clean_goal,
                     task_id=active_task_id,
                     env_snapshot=env,
-                    inference_fn=active_inference,
+                    inference_fn=planning_inference,
                     use_llm=llm_planning,
                     abort_event=abort_event,
                     prefer_visual_gui=(visual_execute_fn is not None and not is_media_handoff_launch),
@@ -1670,6 +1704,8 @@ class FridayAgentLoop:
                             visual_max_steps=visual_max_steps,
                             visual_verify_fn=visual_verify_fn,
                             visual_session_guard=visual_session_guard,
+                            abort_event=abort_event,
+                            plan_version=plan.version,
                             on_step=on_step,
                         )
                         for sp in (vis_res.get("screenshot_paths") or []):
@@ -1680,7 +1716,7 @@ class FridayAgentLoop:
                             step,
                             task_id=active_task_id,
                             blackboard=blackboard,
-                            inference_fn=active_inference,
+                            inference_fn=planning_inference if step.playback_target else active_inference,
                             env_snapshot=env,
                             emitter=emitter,
                             human_hook=active_hook,
@@ -1694,6 +1730,23 @@ class FridayAgentLoop:
                     subagent_results.append(step_result)
                     combined_tool_history.extend(step_result.tool_history)
                     total_steps_taken += step_result.steps_taken
+
+                    if step.playback_target is not None and not is_visual_step:
+                        native_facts = step_result.verified_facts
+                        native_playback = {
+                            "stage": "native_result",
+                            "platform": step.playback_target.platform,
+                            "plan_version": plan.version,
+                            "dispatches": native_facts.get("playback_dispatches", 0),
+                            "scope_rejections": native_facts.get("playback_scope_rejections", 0),
+                            "evidence_source": native_facts.get("playback_evidence", ""),
+                            "elapsed_ms": round(step_result.duration_s * 1000),
+                        }
+                        emitter.emit_event(
+                            AgentEventType.PLAYBACK_STATE, active_task_id, step_id=step.id, payload=native_playback,
+                        )
+                        if ledger is not None:
+                            ledger.append_event("playback_state", {"step_id": step.id, **native_playback})
 
                     if step_result.verified_facts:
                         contract.verified_facts.update(step_result.verified_facts)
@@ -1774,6 +1827,28 @@ class FridayAgentLoop:
                                 })
                             continue
 
+                    if step.playback_target is not None:
+                        if step_result.status == "done" and step_result.verified_facts.get("playback_verified"):
+                            continue
+                        if step_result.status == "failed" and not is_visual_step:
+                            status = "failed"
+                            escalation_reason = step_result.escalation_reason or step_result.audit_reason
+                        else:
+                            status = "incomplete"
+                            if step_result.verified_facts.get("playback_pending") or is_visual_step:
+                                escalation_reason = step_result.escalation_reason or (
+                                    f"Could not confirm playback of '{step.playback_target.query}' on "
+                                    f"{step.playback_target.platform.title()}."
+                                )
+                            elif not enable_visual_handoff:
+                                escalation_reason = (
+                                    "Opened the media page, but playback has not started automatically "
+                                    "and Screen context is off."
+                                )
+                            else:
+                                escalation_reason = "Opened the media page, but playback could not be confirmed."
+                        break
+
                     if step_result.status == "failed":
                         err_reason = step_result.audit_reason or step.error or step_result.summary
                         replanned = None
@@ -1783,7 +1858,7 @@ class FridayAgentLoop:
                                 step,
                                 err_reason,
                                 blackboard,
-                                inference_fn=active_inference,
+                                inference_fn=planning_inference,
                                 use_llm=llm_planning,
                             )
                         if replanned is not None:
@@ -1842,7 +1917,7 @@ class FridayAgentLoop:
                 exclude_paths=ws_exclude,
             )
 
-            if status not in ("blocked", "cancelled", "failed"):
+            if status not in ("blocked", "cancelled", "failed") and not escalation_reason:
                 if plan is not None and plan.is_complete() and final_audit.get("status") == "complete":
                     status = "complete"
                 else:
@@ -1870,7 +1945,7 @@ class FridayAgentLoop:
             verif_report: Any = None
             verification_repair_attempts = 0
             eff_max_repairs = max(0, int(max_verification_repairs))
-            if verify_with_subagent and status not in ("blocked", "cancelled", "failed"):
+            if verify_with_subagent and not escalation_reason and status not in ("blocked", "cancelled", "failed"):
                 verifier = VerificationSubAgent(computer=self.computer, auditor=self.auditor)
 
                 def _run_verifier() -> Any:
@@ -1929,6 +2004,9 @@ class FridayAgentLoop:
                             actionable_failed.append(chk)
 
                     if not actionable_failed:
+                        break
+
+                    if any(step.playback_target is not None for step in plan.steps):
                         break
 
                     verification_repair_attempts += 1
@@ -2024,6 +2102,8 @@ class FridayAgentLoop:
                             visual_max_steps=visual_max_steps,
                             visual_verify_fn=visual_verify_fn,
                             visual_session_guard=visual_session_guard,
+                            abort_event=abort_event,
+                            plan_version=plan.version,
                             on_step=on_step,
                         )
                         for sp in (repair_vis_res.get("screenshot_paths") or []):
@@ -2846,6 +2926,27 @@ class FridayAgentLoop:
         return None
 
     @staticmethod
+    def _invoke_visual_inference(inference, messages, abort_event) -> str:
+        current = messages[-1]["content"]
+        image = None
+        if isinstance(current, list):
+            image_url = next((part["image_url"]["url"] for part in current if part["type"] == "image_url"), "")
+            image = image_url.split(",", 1)[1] if "," in image_url else None
+            current = "\n".join(part["text"] for part in current if part["type"] == "text")
+        if image:
+            current = "<|vision_start|><|image|><|vision_end|>\n" + current
+        system = str(messages[0]["content"])
+        prompt = (
+            f"<|im_start|>system\n{system}<|im_end|>\n"
+            f"<|im_start|>user\n{current}<|im_end|>\n<|im_start|>assistant\n"
+        )
+        response, _ = invoke_inference(
+            inference, prompt, image_base64=image, abort_event=abort_event,
+            max_new_tokens=384, temperature=0.0,
+        )
+        return response
+
+    @staticmethod
     def _call_openai_vision(
         messages: List[Dict[str, Any]],
         endpoint_url: str = "http://127.0.0.1:18089/v1/chat/completions",
@@ -2954,6 +3055,54 @@ class FridayAgentLoop:
         except Exception:
             return 1.0
 
+    _PLAYBACK_VERIFY_SECONDS = 3.0
+    _PLAYBACK_POLL_SECONDS = 0.2
+
+    def _observe_playback(self, target, verify_fn, timeout=0.5) -> PlaybackObservation:
+        try:
+            if verify_fn is not None:
+                passed, _ = self._normalize_verify_result(verify_fn())
+                return PlaybackObservation(PlaybackState.PLAYING, "external_verifier") if passed else PlaybackObservation()
+            return self.computer.observe_playback(target, timeout=timeout)
+        except Exception as exc:
+            logger.debug("Playback observation failed: %s", type(exc).__name__)
+            return PlaybackObservation()
+
+    def _wait_for_playback(self, target, verify_fn, cancelled) -> PlaybackObservation:
+        deadline = time.monotonic() + self._PLAYBACK_VERIFY_SECONDS
+        while not cancelled():
+            remaining = max(0.0, deadline - time.monotonic())
+            observation = self._observe_playback(target, verify_fn, timeout=min(remaining, 0.5))
+            if observation.state == PlaybackState.PLAYING or time.monotonic() >= deadline:
+                return observation
+            time.sleep(min(self._PLAYBACK_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+        return PlaybackObservation()
+
+    @staticmethod
+    def _scoped_visual_action(tool, args, target, window_title, *, simulated, searched) -> bool:
+        if tool in ("done", "fail"):
+            return True
+        if tool == "open_app" and simulated:
+            return str(args.get("app_name") or "").strip().lower() == target.platform
+        if not target.matches_window(window_title):
+            return False
+        if tool == "move":
+            return all(isinstance(args.get(key), int) for key in ("x", "y"))
+        if tool in ("type_text", "type_into_element") and simulated:
+            return target.matches_query(args.get("text"))
+        if tool not in ("click", "click_element"):
+            return False
+        if args.get("button", "left") != "left" or args.get("clicks", args.get("num_clicks", 1)) != 1:
+            return False
+        label = str(args.get("target") or "").strip("[] ").lower()
+        if label:
+            if simulated and "search" in label and not searched:
+                return True
+            if re.match(r"^(?:pause|stop|next|previous)\b", label):
+                return False
+            return "play" in label or target.matches_content(label)
+        return tool == "click_element" or all(isinstance(args.get(key), int) for key in ("x", "y"))
+
     def run_visual_gui_task(
         self,
         instruction: str,
@@ -2973,6 +3122,9 @@ class FridayAgentLoop:
         workspace_root: Optional[Union[str, Path]] = None,
         tool_format: str = "python",
         session_guard: Optional[Callable[[], Any]] = None,
+        playback_target: Optional[PlaybackTarget] = None,
+        on_playback: Optional[Callable[..., None]] = None,
+        abort_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Closed-loop multimodal GUI agent built from OSWorld-V2, Agent-S, and LFM3 learnings:
@@ -2989,6 +3141,41 @@ class FridayAgentLoop:
         ws_exclude = [active_run_dir] if active_run_dir is not None else None
         workspace_before = WorkspaceSnapshot.capture(active_ws_root, exclude_paths=ws_exclude) if active_ws_root is not None else None
         contract = TaskContract(objective=instruction.strip(), grounding_mode=grounding_mode)
+        target = playback_target or PlaybackTarget.from_request(instruction)
+        if target is None:
+            handoff = re.fullmatch(
+                r"""Target window: ['"](Spotify|YouTube)['"]\. Click the Play button for ['"](.+)['"]\.""",
+                instruction.strip(), re.I,
+            )
+            if handoff:
+                target = PlaybackTarget(handoff[1].lower(), handoff[2])
+        media_attempts = 0
+        playback_failure = ""
+        repair_needed = False
+        last_control = None
+        elapsed_start = time.monotonic()
+
+        def _cancelled():
+            return abort_event is not None and abort_event.is_set()
+
+        def _report_playback(stage, **payload):
+            if target is None:
+                return
+            event_data = {
+                "platform": target.platform, "attempt": media_attempts,
+                "elapsed_ms": round((time.monotonic() - elapsed_start) * 1000), **payload,
+            }
+            if on_playback:
+                on_playback(stage, **event_data)
+            elif ledger:
+                ledger.append_event("playback_state", {"stage": stage, **event_data})
+
+        def _record_playback(observation):
+            contract.verified_facts.update(observation.facts())
+            while contract.current_milestone_idx < len(contract.milestones):
+                contract.advance_milestone()
+            _report_playback("verified", evidence_source=observation.source)
+
         if ledger:
             ledger.append_event("visual_run_started", {"objective": contract.objective, "milestones": contract.milestones})
 
@@ -3027,7 +3214,6 @@ class FridayAgentLoop:
         prev_step_b64: str = ""
         prev_action_was_gui: bool = False
         no_change_streak: int = 0
-        spotify_play_clicks: int = 0
         ledger_written = False
         vis_error: Optional[str] = None
         _session_stack = None
@@ -3038,7 +3224,28 @@ class FridayAgentLoop:
 
         try:
             for step in range(1, max_steps + 1):
+                if _cancelled():
+                    status = "cancelled"
+                    break
+                before_playback = PlaybackObservation()
+                if target is not None:
+                    before_playback = self._observe_playback(target, verify_fn)
+                    if before_playback.state == PlaybackState.PLAYING:
+                        _record_playback(before_playback)
+                        done_called, status = True, "complete"
+                        break
                 b64, win_title, sw, sh = cap()
+                if target is not None and execute_fn is None and step == 1:
+                    window_deadline = time.monotonic() + self._PLAYBACK_VERIFY_SECONDS
+                    while not target.matches_window(win_title) and not _cancelled():
+                        remaining = window_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(self._PLAYBACK_POLL_SECONDS, remaining))
+                        b64, win_title, sw, sh = cap()
+                    if _cancelled():
+                        status = "cancelled"
+                        break
                 if prev_action_was_gui and prev_step_b64:
                     frame_diff = self._compute_frame_diff(prev_step_b64, b64)
                     last_out = outcomes[-1].strip() if outcomes else ""
@@ -3116,81 +3323,61 @@ class FridayAgentLoop:
                 if display_b64:
                     last_b64 = display_b64
 
-                # Fast, deterministic visual grounding for Spotify's iconic green Play button
-                low_instr_step = instruction.lower()
-                if "spotify" in low_instr_step and "play" in low_instr_step and b64:
+                grounded_action = ""
+                play_control = None
+                if (
+                    target is not None and target.platform == "spotify" and b64
+                    and execute_fn is None and target.matches_window(win_title)
+                    and target.matches_content(win_title)
+                ):
                     from .grounding import detect_spotify_play_button
-                    play_btn = detect_spotify_play_button(b64, target_width=sw, target_height=sh)
-                    if play_btn is not None:
-                        px, py = int(play_btn["x"]), int(play_btn["y"])
-                        if execute_fn is None and spotify_play_clicks < 2:
-                            det_action = f"agent.click({px}, {py})"
-                            decision = active_policy.authorize(
-                                "click",
-                                {"x": px, "y": py},
-                                human_hook=active_hook,
-                                context={"step": step, "mode": "visual", "grounded_target": "spotify_play_button"},
-                            )
-                            if decision.allowed:
-                                spotify_play_clicks += 1
-                                try:
-                                    if getattr(self.computer, "os", None) is not None:
-                                        self.computer.os.focus_window("spotify")
-                                        time.sleep(0.15)
-                                except Exception:
-                                    pass
-                                ok_det, out_det = self._default_visual_execute(det_action)
-                                executed_actions.append(det_action)
-                                outcomes.append(out_det)
-                                prev_step_b64 = b64
-                                prev_action_was_gui = True
-                                if on_step:
-                                    on_step(step, f"Clicked detected Spotify Play button at ({px}, {py}).", det_action, out_det)
-                                if ok_det:
-                                    time.sleep(1.2)
-                                    audio_rep = self.auditor.verify_audio_playback()
-                                    playing_now = bool(audio_rep.passed)
-                                    if playing_now:
-                                        contract.verified_facts.update(audio_rep.verified_facts)
-                                    elif hasattr(self.computer, "_check_mpris_playing") and self.computer._check_mpris_playing(""):
-                                        playing_now = True
-                                        contract.verified_facts.update({
-                                            "audio_playing": True,
-                                            "audio_verified": True,
-                                            "playback_verified": True,
-                                            "playback_started": True,
-                                            "url_opened_only": False,
-                                        })
-                                    if playing_now:
-                                        self._advance_contract_milestones(contract, step)
-                                        done_called = True
-                                        status = "complete"
-                                        if on_step:
-                                            on_step(step, "Verified Spotify audio playback.", "agent.done()", "done")
-                                        if ledger:
-                                            ledger.append_event(
-                                                "visual_done_verified",
-                                                {"step": step, "grounded_target": "spotify_play_button", "coords": [px, py]},
-                                            )
-                                        break
-                                continue
-                        else:
-                            reflection_hint = (
-                                f"Detected Spotify green Play button at exact coordinates ({px}, {py}). "
-                                f"Call agent.click({px}, {py}) to start playback."
-                            )
-                    if active_run_dir is not None:
-                        saved_p = self._save_screenshot_b64(display_b64, active_run_dir / f"step_{step:02d}.png")
-                        if saved_p and saved_p not in saved_screenshots:
-                            saved_screenshots.append(saved_p)
+                    play_control = detect_spotify_play_button(b64, target_width=sw, target_height=sh)
+                    if play_control:
+                        grounded_action = f"agent.click({play_control['x']}, {play_control['y']})"
+                if repair_needed:
+                    # A re-grounded Play control must be the same hit area, on
+                    # a freshly observed frame, with the same paused media.
+                    if (
+                        not grounded_action or last_control is None
+                        or before_playback.state != PlaybackState.PAUSED
+                        or before_playback.identity != last_control[2]
+                        or win_title != last_control[0]
+                        or not (
+                            last_control[1][0] <= play_control["x"] <= last_control[1][2]
+                            and last_control[1][1] <= play_control["y"] <= last_control[1][3]
+                        )
+                    ):
+                        playback_failure = "unconfirmed_effect"
+                        escalation_reason = "Could not safely verify or retry playback."
+                        _report_playback("rejected", category=playback_failure)
+                        break
+                    repair_needed = False
+                if target is not None and execute_fn is None and not (b64 and target.matches_window(win_title)):
+                    playback_failure = "target_window_unavailable"
+                    escalation_reason = f"Could not inspect the active {target.platform.title()} window."
+                    _report_playback("rejected", category=playback_failure)
+                    break
+                if target is not None and not grounded_action and not reflection_hint:
+                    reflection_hint = (
+                        f"Click the visible Play control or matching result for '{target.query}' "
+                        f"in {target.platform.title()} once. Avoid Pause controls."
+                    )
+                if active_run_dir is not None and display_b64 and target is not None:
+                    saved_p = self._save_screenshot_b64(display_b64, active_run_dir / f"step_{step:02d}.png")
+                    if saved_p and saved_p not in saved_screenshots:
+                        saved_screenshots.append(saved_p)
                 raw_reply = ""
                 action_str: Optional[str] = None
                 vis_ctx = {"active_window": win_title, "window_title": win_title}
 
                 # Retry within the same step for parse OR validation-guard errors
-                valid_step_action: Optional[str] = None
+                valid_step_action: Optional[str] = grounded_action or None
+                raw_reply = "Detected a visible Play control." if grounded_action else ""
+                unexecuted_extra = []
                 done_escalated = False
-                for attempt in range(4):
+                for attempt in range(0 if grounded_action else 4):
+                    if _cancelled():
+                        break
                     messages = self.prompt_builder.build_visual_gui_messages(
                         instruction=instruction,
                         screen_width=sw,
@@ -3271,6 +3458,14 @@ class FridayAgentLoop:
                         grounding_mode=grounding_mode,
                         verified_facts=contract.verified_facts,
                     )
+                    if target is not None:
+                        name, args = self._parse_visual_action_call(action_str)
+                        if not self._scoped_visual_action(
+                            name, args, target, win_title, simulated=execute_fn is not None,
+                            searched=bool(contract.verified_facts.get("search_query")),
+                        ):
+                            guard_msg = "Use only the requested playback target and its visible Play control."
+                            _report_playback("rejected", category="out_of_scope", source="model")
                     if guard_msg:
                         if (
                             action_str.strip().lower().startswith("agent.done")
@@ -3298,6 +3493,9 @@ class FridayAgentLoop:
 
                 if done_escalated:
                     break
+                if _cancelled():
+                    status = "cancelled"
+                    break
                 if not valid_step_action:
                     if consecutive_parse_errors >= 3:
                         escalation_reason = "Escalated after >= 3 consecutive visual parse errors."
@@ -3309,6 +3507,17 @@ class FridayAgentLoop:
                         ledger.append_event("stuck_escalated", {"step": step, "mode": "visual", "reason": escalation_reason})
                     break
                 action_str = valid_step_action
+
+                if target is not None and action_str.startswith("agent.done"):
+                    observation = self._observe_playback(target, verify_fn)
+                    if observation.state == PlaybackState.PLAYING:
+                        _record_playback(observation)
+                        done_called, status = True, "complete"
+                    else:
+                        playback_failure = "unconfirmed_effect"
+                        escalation_reason = f"Could not confirm playback on {target.platform.title()}."
+                        _report_playback("rejected", category=playback_failure)
+                    break
 
                 if action_str.startswith("agent.done"):
                     low_instr = instruction.lower()
@@ -3423,6 +3632,13 @@ class FridayAgentLoop:
                 if is_sensitive_type:
                     parsed_args["sensitive"] = True
 
+                media_click = target is not None and parsed_tool in ("click", "click_element")
+                if media_click and execute_fn is not None:
+                    clicked_label = str(parsed_args.get("target") or "").lower()
+                    media_click = "search" not in clicked_label
+                action_source = "grounding" if grounded_action else "model"
+                if media_click:
+                    _report_playback("proposed", source=action_source)
                 decision = active_policy.authorize(
                     parsed_tool,
                     parsed_args,
@@ -3430,6 +3646,8 @@ class FridayAgentLoop:
                     context=vis_ctx,
                 )
                 if not decision.allowed:
+                    _report_playback("rejected", category="policy_blocked", source=action_source)
+                    _report_playback("finished", outcome="blocked", category="policy_blocked")
                     status = "blocked"
                     needs_human_confirmation = bool(decision.requires_confirmation)
                     if decision.blocked_by_policy:
@@ -3459,6 +3677,7 @@ class FridayAgentLoop:
                     blocked_res = {
                         "success": False,
                         "status": "blocked",
+                        "failure_category": "policy_blocked",
                         "needs_human_confirmation": needs_human_confirmation,
                         "blocked_by_policy": bool(decision.blocked_by_policy),
                         "pending_action": pending_action,
@@ -3480,6 +3699,19 @@ class FridayAgentLoop:
                         ledger_written = True
                     return blocked_res
 
+                if _cancelled():
+                    status = "cancelled"
+                    break
+                if media_click:
+                    if execute_fn is None and not self.computer.headless:
+                        latest = self.computer.os.get_active_window().get("title", "")
+                        if latest != win_title:
+                            playback_failure = "target_window_changed"
+                            escalation_reason = "The playback window changed before the click."
+                            _report_playback("rejected", category=playback_failure, source=action_source)
+                            break
+                    media_attempts += 1
+                    _report_playback("dispatched", source=action_source)
                 if execute_fn is not None:
                     ok, out_text = execute_fn(action_str)
                 else:
@@ -3507,6 +3739,28 @@ class FridayAgentLoop:
                 outcomes.append(safe_out_text)
                 if on_step:
                     on_step(step, raw_reply, safe_action_log, safe_out_text)
+
+                if media_click:
+                    observation = self._wait_for_playback(target, verify_fn, _cancelled)
+                    if _cancelled():
+                        status = "cancelled"
+                        break
+                    if observation.state == PlaybackState.PLAYING:
+                        _record_playback(observation)
+                        done_called, status = True, "complete"
+                        break
+                    if (
+                        media_attempts == 1 and play_control is not None
+                        and before_playback.state == observation.state == PlaybackState.PAUSED
+                        and before_playback.identity == observation.identity
+                    ):
+                        repair_needed = True
+                        last_control = (win_title, play_control["bbox"], observation.identity)
+                        _report_playback("observed", category="no_effect", evidence_source=observation.source)
+                        continue
+                    playback_failure = "unconfirmed_effect"
+                    escalation_reason = f"Could not confirm playback of '{target.query}' on {target.platform.title()}."
+                    break
 
                 # Audit executed action & update contract
                 audit_payload = {"success": ok, "output": safe_out_text} if ok else {"success": False, "error": safe_out_text}
@@ -3742,6 +3996,10 @@ class FridayAgentLoop:
                 if fin_p and fin_p not in saved_screenshots:
                     saved_screenshots.append(fin_p)
 
+            if target is not None:
+                if status not in ("complete", "cancelled") and not playback_failure:
+                    playback_failure = "no_valid_action" if not media_attempts else "unconfirmed_effect"
+                _report_playback("finished", outcome=status, category=playback_failure)
             overall_ok = bool(done_called and not fail_called and not escalation_reason and status == "complete")
             result: Dict[str, Any] = {
                 "success": overall_ok,
@@ -3751,6 +4009,7 @@ class FridayAgentLoop:
                 "needs_human_confirmation": needs_human_confirmation,
                 "pending_action": pending_action,
                 "escalation_reason": escalation_reason,
+                "failure_category": playback_failure or None,
                 "final_audit": final_audit,
                 "steps": len(executed_actions),
                 "actions": executed_actions,
