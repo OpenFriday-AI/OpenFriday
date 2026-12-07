@@ -40,6 +40,12 @@ from .prompt import (
 from .action_parser import ActionParser, ActionResult
 from .safety import RiskTier, SafetyDecision, SafetyPolicy, redact_secrets
 from .ledger import WorkspaceSnapshot, RunLedger
+from .metrics import (
+    RunMetricsCollector,
+    TrajectoryRecorder,
+    classify_task_category,
+    classify_tool_bucket,
+)
 from .events import AgentPhase, AgentEventType, AgentEvent, AgentEventEmitter
 from .planner import PlanStepStatus, PlanStep, TaskPlan, TaskPlanner
 from .subagents import (
@@ -86,6 +92,10 @@ __all__ = [
     "redact_secrets",
     "WorkspaceSnapshot",
     "RunLedger",
+    "RunMetricsCollector",
+    "TrajectoryRecorder",
+    "classify_task_category",
+    "classify_tool_bucket",
     "AgentPhase",
     "AgentEventType",
     "AgentEvent",

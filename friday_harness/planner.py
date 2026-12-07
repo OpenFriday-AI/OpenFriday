@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -502,6 +503,7 @@ class TaskPlanner:
     ):
         self.registry = registry or SubAgentRegistry()
         self.max_plan_steps = max(1, int(max_plan_steps))
+        self._usage_records: List[Tuple[Optional[Dict[str, Any]], str]] = []
 
     @staticmethod
     def _starts_with_action_or_domain(clause: str) -> bool:
@@ -827,10 +829,15 @@ class TaskPlanner:
             "(never write vague phrases like 'at the specified path' or 'with the requested content').\n"
             f"- Environment: OS={env.os_name}, User={env.username}, WorkDir={env.work_dir}, Window={env.active_window}."
         )
+        assistant_prefix = (
+            "<|im_start|>assistant\n<think>\n"
+            if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+            else "<|im_start|>assistant\n<think></think>"
+        )
         return (
             f"<|im_start|>system\n{system_msg}<|im_end|>\n"
             f"<|im_start|>user\nPlan this task:\n{user_goal}<|im_end|>\n"
-            f"<|im_start|>assistant\n<think></think>"
+            f"{assistant_prefix}"
         )
 
     def _build_replan_prompt(
@@ -872,10 +879,15 @@ class TaskPlanner:
             + (f"Shared Blackboard:\n{bb_text}\n" if bb_text else "")
             + "Provide 1-2 concrete recovery steps in JSON:"
         )
+        assistant_prefix = (
+            "<|im_start|>assistant\n<think>\n"
+            if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+            else "<|im_start|>assistant\n<think></think>"
+        )
         return (
             f"<|im_start|>system\n{system_msg}<|im_end|>\n"
             f"<|im_start|>user\n{user_msg}<|im_end|>\n"
-            f"<|im_start|>assistant\n<think></think>"
+            f"{assistant_prefix}"
         )
 
     @staticmethod
@@ -1601,13 +1613,18 @@ class TaskPlanner:
         if use_llm and inference_fn is not None and not (abort_event is not None and abort_event.is_set()):
             try:
                 planner_prompt = self._build_llm_planner_prompt(clean_goal, env_snapshot=env_snapshot)
-                raw_out, _ = invoke_inference(
+                raw_out, raw_resp = invoke_inference(
                     inference_fn,
                     planner_prompt,
                     max_new_tokens=384,
                     temperature=0.0,
                     abort_event=abort_event,
                     json_schema=self._get_planner_json_schema(min_items=1, max_items=self.max_plan_steps),
+                )
+                if not hasattr(self, "_usage_records"):
+                    self._usage_records = []
+                self._usage_records.append(
+                    (raw_resp.get("usage") if isinstance(raw_resp, dict) else None, raw_out)
                 )
                 llm_items = self._parse_steps_json(raw_out)
                 if llm_items:
@@ -1668,12 +1685,17 @@ class TaskPlanner:
         if use_llm and inference_fn is not None:
             try:
                 prompt = self._build_replan_prompt(plan, failed_step, error_reason, blackboard)
-                raw_out, _ = invoke_inference(
+                raw_out, raw_resp = invoke_inference(
                     inference_fn,
                     prompt,
                     max_new_tokens=256,
                     temperature=0.0,
                     json_schema=self._get_planner_json_schema(min_items=0, max_items=2),
+                )
+                if not hasattr(self, "_usage_records"):
+                    self._usage_records = []
+                self._usage_records.append(
+                    (raw_resp.get("usage") if isinstance(raw_resp, dict) else None, raw_out)
                 )
                 parsed = self._parse_steps_json(raw_out)
                 if parsed:

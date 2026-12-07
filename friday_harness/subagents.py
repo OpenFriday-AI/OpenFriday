@@ -16,6 +16,7 @@ import ast
 import inspect
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ from .auditor import AuditReport, DeterministicAuditor
 from .computer import FridayComputer
 from .events import AgentEventEmitter, AgentEventType, AgentPhase
 from .ledger import RunLedger
+from .metrics import RunMetricsCollector
 from .prompt import get_action_schema
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
 from .role_prompts import load_role_prompt
@@ -357,6 +359,8 @@ class SubAgentStepResult:
     escalation_reason: Optional[str] = None
     duration_s: float = 0.0
     steps_taken: int = 0
+    usage_totals: Dict[str, Any] = field(default_factory=dict)
+    messages: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return redact_secrets({
@@ -1681,7 +1685,11 @@ class SubAgentRunner:
             r = str(turn.get("role", "user") or "user").strip().lower()
             c = str(turn.get("content", "") or "")
             if r == "assistant":
-                if "</think>" not in c:
+                if "</think>" in c and "<think>" not in c:
+                    c = f"<think>\n{c}"
+                elif "</thought>" in c and "<thought>" not in c:
+                    c = f"<thought>\n{c}"
+                elif "</think>" not in c and "</thought>" not in c:
                     c = f"<think></think>{c}"
                 chatml.append(f"<|im_start|>assistant\n{c}<|im_end|>")
             elif r == "tool":
@@ -1708,7 +1716,9 @@ class SubAgentRunner:
             else:
                 chatml.append(f"<|im_start|>tool\n<tool_response>\n{obs_text}\n</tool_response><|im_end|>")
 
-        if prefill_thought:
+        if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
+            chatml.append("<|im_start|>assistant\n<think>\n")
+        elif prefill_thought:
             chatml.append("<|im_start|>assistant\n<thought>\n")
         else:
             chatml.append("<|im_start|>assistant\n<think></think>")
@@ -1729,6 +1739,7 @@ class SubAgentRunner:
         abort_event: Optional[Any] = None,
         ledger: Optional[RunLedger] = None,
         prefill_thought: bool = False,
+        metrics_collector: Optional[RunMetricsCollector] = None,
     ) -> SubAgentStepResult:
         """Executes a single PlanStep in an isolated specialist subagent context."""
         from .planner import PlanStepStatus
@@ -1784,6 +1795,31 @@ class SubAgentRunner:
             })
 
         step_dialogue: List[Dict[str, str]] = []
+        step_traj_messages: List[Dict[str, Any]] = [
+            {"role": "user", "content": f"Step {step.id} ({spec.role}): {step.description}"}
+        ]
+        step_metrics = RunMetricsCollector(enabled=True)
+
+        def _rec_usage(usage_dict: Optional[Dict[str, Any]], text: str) -> None:
+            step_metrics.record_usage(usage_dict, assistant_text=text)
+            if metrics_collector is not None:
+                metrics_collector.record_usage(usage_dict, assistant_text=text)
+
+        def _rec_round() -> None:
+            step_metrics.record_round(1)
+            if metrics_collector is not None:
+                metrics_collector.record_round(1)
+
+        def _rec_tool(tool_name: str, *, success: bool = True, retried: bool = False) -> None:
+            step_metrics.record_tool_call(tool_name, success=success, retried=retried)
+            if metrics_collector is not None:
+                metrics_collector.record_tool_call(tool_name, success=success, retried=retried)
+
+        def _rec_parse_error() -> None:
+            step_metrics.record_schema_parse_error(1)
+            if metrics_collector is not None:
+                metrics_collector.record_schema_parse_error(1)
+
         tool_history: List[Dict[str, Any]] = []
         step_verified_facts: Dict[str, Any] = {}
         step_artifacts: List[str] = []
@@ -1929,6 +1965,8 @@ class SubAgentRunner:
                 escalation_reason=escalation_reason,
                 duration_s=duration_s,
                 steps_taken=steps_taken,
+                usage_totals=dict(step_metrics.tokens),
+                messages=list(step_traj_messages),
             )
 
             if final_status == "done":
@@ -2003,16 +2041,27 @@ class SubAgentRunner:
             pending_screen_b64 = None
             pending_screen_meta = None
 
-            raw_text, _ = invoke_inference(
+            thinking_on = os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+            step_max_tokens = max(spec.max_new_tokens, 512) if thinking_on else spec.max_new_tokens
+
+            raw_text, raw_resp = invoke_inference(
                 inference_fn,
                 prompt,
-                max_new_tokens=spec.max_new_tokens,
+                max_new_tokens=step_max_tokens,
                 temperature=0.1,
                 on_token=eff_on_token,
                 image_base64=img_b64,
                 screen_metadata=scr_meta,
                 abort_event=abort_event,
             )
+            _rec_round()
+            _rec_usage(raw_resp.get("usage") if isinstance(raw_resp, dict) else None, raw_text)
+
+            traj_assistant_text = raw_text
+            if "</think>" in traj_assistant_text and "<think>" not in traj_assistant_text:
+                traj_assistant_text = f"<think>\n{traj_assistant_text}"
+            elif "</thought>" in traj_assistant_text and "<thought>" not in traj_assistant_text:
+                traj_assistant_text = f"<thought>\n{traj_assistant_text}"
 
             if abort_event is not None and abort_event.is_set():
                 return _finalize(
@@ -2030,6 +2079,7 @@ class SubAgentRunner:
 
             # No tool call emitted on this turn
             if not parsed_calls:
+                step_traj_messages.append({"role": "assistant", "content": traj_assistant_text})
                 if has_verified_tool_success:
                     summary_txt = (
                         visible
@@ -2050,6 +2100,7 @@ class SubAgentRunner:
                         audit_passed=True,
                         audit_reason="Text-only synthesis step completed.",
                     )
+                _rec_parse_error()
                 if no_action_retries < 1 and turn < max_turns:
                     no_action_retries += 1
                     observation_feedback = (
@@ -2058,6 +2109,7 @@ class SubAgentRunner:
                     )
                     step_dialogue.append({"role": "assistant", "content": raw_text})
                     step_dialogue.append({"role": "user", "content": observation_feedback})
+                    step_traj_messages.append({"role": "user", "content": observation_feedback})
                     continue
                 return _finalize(
                     "failed",
@@ -2066,6 +2118,8 @@ class SubAgentRunner:
                     audit_reason="Subagent emitted no tool call for an actionable step.",
                     escalation_reason="No executable tool call produced.",
                 )
+
+            step_traj_messages.append({"role": "assistant", "content": traj_assistant_text})
 
             # Prevent redundant re-execution when the model repeats an exact already-verified tool call
             cur_call_sig = self._calls_signature(parsed_calls)
@@ -2154,6 +2208,8 @@ class SubAgentRunner:
                 last_audit = audit_rep
                 last_error = scope_err
                 denial = None
+                for call in parsed_calls:
+                    _rec_tool(canonicalize_tool_name(call["name"]), success=False, retried=False)
             elif primary_tool == "handoff_to_gui":
                 raw_h_args = dict(parsed_calls[0].get("args") or {})
                 target_window = ActionParser.strip_emojis(
@@ -2202,6 +2258,7 @@ class SubAgentRunner:
                 )
                 step_verified_facts["needs_visual_handoff"] = True
                 step_verified_facts["gui_handoff"] = gui_handoff_payload
+                _rec_tool("handoff_to_gui", success=True, retried=False)
 
                 if emitter is not None:
                     emitter.emit_event(
@@ -2329,6 +2386,14 @@ class SubAgentRunner:
                 last_audit = step_audits[0] if step_audits else None
 
             all_audits_passed = bool(step_audits) and all(a.passed for a in step_audits)
+            if not disallowed_tools and primary_tool != "handoff_to_gui":
+                cur_sig_for_retry = "|".join(a.strip() for a in action_res.actions_executed)
+                is_retry_call = bool(last_sig is not None and cur_sig_for_retry == last_sig)
+                for idx_c, call in enumerate(parsed_calls):
+                    call_name = canonicalize_tool_name(call["name"])
+                    audit_ok = step_audits[idx_c].passed if idx_c < len(step_audits) else True
+                    call_ok = bool(action_res.success and denial is None and audit_ok)
+                    _rec_tool(call_name, success=call_ok, retried=is_retry_call)
             raw_audit_reason = "; ".join(a.reason for a in step_audits if a.reason)
             tool_err_text = action_res.error or (
                 str(action_res.output.get("error"))
@@ -2672,6 +2737,7 @@ class SubAgentRunner:
 
             step_dialogue.append({"role": "assistant", "content": raw_text})
             step_dialogue.append({"role": "tool", "content": observation_feedback})
+            step_traj_messages.append({"role": "tool", "content": observation_feedback})
             if len(step_dialogue) > 4:
                 step_dialogue = step_dialogue[-4:]
 

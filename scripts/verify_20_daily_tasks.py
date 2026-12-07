@@ -70,7 +70,7 @@ class LlamaServerClient:
         self,
         base_url: str = "http://127.0.0.1:18089",
         model: str = "lfm3-omni-2b",
-        timeout: float = 90.0,
+        timeout: float = 180.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -91,17 +91,23 @@ class LlamaServerClient:
             "total_tokens": self.total_tokens,
         }
 
-    def _record_usage(self, data: Dict[str, Any]) -> None:
-        usage = data.get("usage") or {}
+    def _record_usage(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        raw_usage = data.get("usage")
+        usage: Dict[str, Any] = dict(raw_usage) if isinstance(raw_usage, dict) else {}
         if not usage and ("tokens_evaluated" in data or "tokens_predicted" in data or "timings" in data):
             timings = data.get("timings") or {}
             pt = int(data.get("tokens_evaluated") or timings.get("prompt_n") or 0)
             ct = int(data.get("tokens_predicted") or timings.get("predicted_n") or 0)
             usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+        if isinstance(data.get("timings"), dict) and "timings" not in usage:
+            usage["timings"] = dict(data["timings"])
+        if "cache_n" in data and "cache_n" not in usage:
+            usage["cache_n"] = data["cache_n"]
         self.calls += 1
         self.prompt_tokens += int(usage.get("prompt_tokens", 0) or 0)
         self.completion_tokens += int(usage.get("completion_tokens", 0) or 0)
         self.total_tokens += int(usage.get("total_tokens", 0) or 0)
+        return usage
 
     def _post_json(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         req = urllib.request.Request(
@@ -114,6 +120,7 @@ class LlamaServerClient:
             return json.loads(resp.read().decode("utf-8"))
 
     def chat_vision(self, messages: List[Dict[str, Any]], max_tokens: int = 384) -> str:
+        self._last_vision_usage = None
         data = self._post_json(
             "/v1/chat/completions",
             {
@@ -123,7 +130,7 @@ class LlamaServerClient:
                 "max_tokens": max_tokens,
             },
         )
-        self._record_usage(data)
+        self._last_vision_usage = self._record_usage(data)
         choices = data.get("choices") or []
         return str(choices[0].get("message", {}).get("content", "") or "").strip() if choices else ""
 
@@ -152,11 +159,14 @@ class LlamaServerClient:
 
     def generate(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
         max_tokens = int(kwargs.get("max_new_tokens", kwargs.get("max_tokens", 320)))
+        if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
+            max_tokens = max(max_tokens, 512)
         temperature = float(kwargs.get("temperature", 0.0))
 
         stripped = prompt.rstrip()
         needs_raw_completion = "<|im_start|>" in prompt and (
             stripped.endswith("<|im_start|>assistant\n<thought>")
+            or stripped.endswith("<|im_start|>assistant\n<think>")
             or stripped.endswith("<|im_start|>assistant\n<think></think>")
             or "<|im_start|>tool\n" in prompt
             or "<tools>\n" in prompt
@@ -174,9 +184,9 @@ class LlamaServerClient:
                         "cache_prompt": True,
                     },
                 )
-                self._record_usage(data)
+                usage = self._record_usage(data)
                 raw_text = str(data.get("content") or "")
-                return {"text": raw_text.strip()}
+                return {"text": raw_text.strip(), "usage": usage}
             except urllib.error.HTTPError as exc:
                 if exc.code != 404:
                     raise
@@ -192,10 +202,10 @@ class LlamaServerClient:
                 "repeat_penalty": 1.1,
             },
         )
-        self._record_usage(data)
+        usage = self._record_usage(data)
         choices = data.get("choices") or []
         raw_text = str(choices[0].get("message", {}).get("content", "") or "") if choices else ""
-        return {"text": raw_text.strip()}
+        return {"text": raw_text.strip(), "usage": usage}
 
 
 class _ScriptedInference:
@@ -1407,7 +1417,60 @@ def main() -> int:
         default=False,
         help="Run visual/media tasks against the real desktop instead of StatefulDesktopEnv (cleans up spawned apps afterward).",
     )
+    parser.add_argument(
+        "--save-chats",
+        nargs="?",
+        const="all",
+        choices=["off", "all", "verified_only"],
+        default=None,
+        help="Persist redacted conversation trajectories to trajectory.jsonl (off, all, or verified_only).",
+    )
+    parser.add_argument(
+        "--no-metrics",
+        action="store_true",
+        default=False,
+        help="Disable writing per-run metrics.json files (sets FRIDAY_METRICS=0).",
+    )
+    parser.add_argument(
+        "--thinking",
+        action="store_true",
+        default=False,
+        help="Enable <think> reasoning mode instead of pre-closing <think></think> (sets FRIDAY_THINKING=1).",
+    )
+    parser.add_argument(
+        "--quant",
+        default=None,
+        help="Quantization label for provenance metadata (e.g., Q4_K_M, BF16; sets FRIDAY_QUANTIZATION).",
+    )
+    parser.add_argument(
+        "--adapter-id",
+        default=None,
+        help="Adapter identifier for provenance metadata (sets FRIDAY_ADAPTER_ID).",
+    )
+    parser.add_argument(
+        "--loop-depth",
+        type=int,
+        default=None,
+        help="Recurrent loop depth T for provenance metadata (sets FRIDAY_LOOP_DEPTH).",
+    )
     args = parser.parse_args()
+
+    if args.save_chats is not None:
+        os.environ["FRIDAY_SAVE_TRACES"] = args.save_chats
+    if args.no_metrics:
+        os.environ["FRIDAY_METRICS"] = "0"
+    if args.thinking:
+        os.environ["FRIDAY_THINKING"] = "1"
+    if args.quant:
+        os.environ["FRIDAY_QUANTIZATION"] = args.quant
+    elif not os.environ.get("FRIDAY_QUANTIZATION"):
+        m_quant = re.search(r"(Q\d+_[A-Z0-9_]+|BF16|FP16|FP32|INT[48])", args.model or "", re.IGNORECASE)
+        if m_quant:
+            os.environ["FRIDAY_QUANTIZATION"] = m_quant.group(1).upper()
+    if args.adapter_id:
+        os.environ["FRIDAY_ADAPTER_ID"] = args.adapter_id
+    if args.loop_depth is not None:
+        os.environ["FRIDAY_LOOP_DEPTH"] = str(args.loop_depth)
 
     if args.dry_run:
         return _run_dry_run(

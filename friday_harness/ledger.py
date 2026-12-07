@@ -205,6 +205,8 @@ class RunLedger:
         self.events_path = self.run_dir / "events.jsonl"
         self.rounds_path = self.run_dir / "rounds.jsonl"
         self.report_path = self.run_dir / "report.json"
+        self.metrics_path = self.run_dir / "metrics.json"
+        self.trajectory_path = self.run_dir / "trajectory.jsonl"
 
     @staticmethod
     def _utc_now_iso() -> str:
@@ -251,21 +253,28 @@ class RunLedger:
             record.update(extra)
         return self._append_jsonl(self.rounds_path, record)
 
-    def write_report(self, report_dict: Dict[str, Any]) -> Path:
-        """Atomically writes a secret-redacted JSON report via temp file + os.replace."""
-        safe_report = redact_secrets(report_dict)
+    def append_trajectory(self, trajectory_dict: Dict[str, Any]) -> Dict[str, Any]:
+        """Appends a redacted trajectory record to trajectory.jsonl."""
+        record = dict(trajectory_dict)
+        record.setdefault("timestamp", self._utc_now_iso())
+        record.setdefault("run_id", self.run_id)
+        return self._append_jsonl(self.trajectory_path, record)
+
+    def _write_json_atomic(self, path: Path, payload: Dict[str, Any]) -> Path:
+        """Atomically writes a secret-redacted JSON file via temp file + os.replace."""
+        safe_payload = redact_secrets(payload)
         fd, tmp_name = tempfile.mkstemp(
-            prefix=f".{self.report_path.name}.",
+            prefix=f".{path.name}.",
             suffix=".tmp",
             dir=str(self.run_dir),
         )
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(safe_report, fh, indent=2, ensure_ascii=False, default=str)
+                json.dump(safe_payload, fh, indent=2, ensure_ascii=False, default=str)
                 fh.write("\n")
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp_name, self.report_path)
+            os.replace(tmp_name, path)
         except Exception:
             try:
                 if os.path.exists(tmp_name):
@@ -273,4 +282,12 @@ class RunLedger:
             except OSError:
                 pass
             raise
-        return self.report_path
+        return path
+
+    def write_report(self, report_dict: Dict[str, Any]) -> Path:
+        """Atomically writes a secret-redacted JSON report via temp file + os.replace."""
+        return self._write_json_atomic(self.report_path, report_dict)
+
+    def write_metrics(self, metrics_dict: Dict[str, Any]) -> Path:
+        """Atomically writes secret-redacted run metrics to metrics.json."""
+        return self._write_json_atomic(self.metrics_path, metrics_dict)

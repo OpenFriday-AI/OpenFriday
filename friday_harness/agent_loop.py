@@ -8,7 +8,9 @@ Tailored for local LiquidAI LFM3-Omni-2B on Intel Arc GPU (Vulkan).
 
 import ast
 import base64
+import hashlib
 import json
+import os
 import re
 import time
 import urllib.request
@@ -23,6 +25,12 @@ from .prompt_builder import HermesPromptBuilder, EnvironmentSnapshot, TaskContra
 from .auditor import DeterministicAuditor, AuditReport
 from .safety import SafetyPolicy, HumanConfirmHook, redact_secrets
 from .ledger import RunLedger, WorkspaceSnapshot
+from .metrics import (
+    RunMetricsCollector,
+    TrajectoryRecorder,
+    classify_task_category,
+    normalize_failure_reason,
+)
 from .events import AgentEvent, AgentEventEmitter, AgentEventType, AgentPhase
 from .planner import PlanStep, PlanStepStatus, TaskPlan, TaskPlanner, _clean_title
 from .subagents import SharedBlackboard, SubAgentRegistry, SubAgentRunner, SubAgentStepResult
@@ -96,6 +104,108 @@ class FridayAgentLoop:
         self.use_thought_prefill = bool(use_thought_prefill)
         self.max_new_tokens = max(64, int(max_new_tokens))
         self.episodic_memory: Optional[Any] = episodic_memory
+        self._last_vision_usage: Optional[Dict[str, Any]] = None
+
+    def _build_metrics_collector(
+        self,
+        *,
+        run_id: str,
+        task_text: str,
+        loop_depth: int,
+        metrics_collector: Optional[RunMetricsCollector] = None,
+        category: Optional[str] = None,
+        role: Optional[str] = None,
+    ) -> RunMetricsCollector:
+        """Creates or reuses a RunMetricsCollector populated with runtime provenance."""
+        if metrics_collector is not None:
+            return metrics_collector
+        model_id = getattr(self.inference, "model", None) or os.environ.get("FRIDAY_MODEL_ID")
+        adapter_id = getattr(self.inference, "adapter_id", None) or os.environ.get("FRIDAY_ADAPTER_ID")
+        quantization = getattr(self.inference, "quantization", None) or os.environ.get("FRIDAY_QUANTIZATION")
+        loop_cd = os.environ.get("FRIDAY_LOOP_CD")
+        prompt_hash = hashlib.sha256(str(task_text or "").encode("utf-8")).hexdigest()[:16] if task_text else None
+        resolved_category = category or classify_task_category(role=role, task_text=task_text)
+        return RunMetricsCollector(
+            run_id=run_id,
+            model_id=str(model_id) if model_id is not None else None,
+            adapter_id=str(adapter_id) if adapter_id is not None else None,
+            loop_depth=loop_depth,
+            quantization=str(quantization) if quantization is not None else None,
+            loop_cd=str(loop_cd) if loop_cd is not None else None,
+            prompt_hash=prompt_hash,
+            category=resolved_category,
+        )
+
+    @staticmethod
+    def _resolve_failure_reason(
+        *,
+        overall_ok: bool,
+        status: str = "",
+        schema_parse_errors: int = 0,
+        tool_errors: int = 0,
+        stuck_escalated: bool = False,
+        escalation_reason: Optional[str] = None,
+        verif_report: Any = None,
+        final_audit: Optional[Dict[str, Any]] = None,
+        max_steps_reached: bool = False,
+        run_error: Optional[str] = None,
+    ) -> str:
+        """Maps run outcome signals into one of the canonical failure_reason values."""
+        if overall_ok:
+            return "none"
+        if verif_report is not None and getattr(verif_report, "passed", True) is False:
+            return "verifier_rejected"
+        if status == "verification_failed":
+            return "verifier_rejected"
+        if stuck_escalated:
+            return "loop_stuck"
+        if escalation_reason:
+            low = str(escalation_reason).lower()
+            if any(k in low for k in ("repeat", "stuck", "alternating", "no visual change", "consecutive turns without")):
+                return "loop_stuck"
+            if any(k in low for k in ("verif", "audit", "rejected", "missing_constraints")):
+                return "verifier_rejected"
+            if any(k in low for k in ("parse", "schema", "no executable tool call")):
+                return "schema_parse_error"
+            if any(k in low for k in ("blocked", "policy", "permission", "tool")):
+                return "tool_execution_error"
+            return normalize_failure_reason(escalation_reason)
+        if status == "blocked":
+            return "tool_execution_error"
+        if max_steps_reached:
+            return "max_rounds_or_token_cap"
+        if schema_parse_errors > 0 and tool_errors == 0:
+            return "schema_parse_error"
+        if tool_errors > 0:
+            return "tool_execution_error"
+        if isinstance(final_audit, dict) and final_audit.get("status") not in (None, "complete"):
+            if final_audit.get("missing_constraints") or final_audit.get("integrity") not in (None, "clean"):
+                return "verifier_rejected"
+        if run_error:
+            return normalize_failure_reason(run_error)
+        return "other_error"
+
+    @staticmethod
+    def _flush_telemetry(
+        ledger: Optional[RunLedger],
+        metrics: Optional[RunMetricsCollector],
+        trajectory: Optional[TrajectoryRecorder],
+        messages: List[Dict[str, Any]],
+        metadata: Dict[str, Any],
+    ) -> None:
+        """Safely flushes metrics.json and trajectory.jsonl without masking run errors."""
+        if ledger is None:
+            return
+        if metrics is not None:
+            try:
+                metrics.flush(ledger)
+            except Exception as exc:
+                logger.debug("Metrics flush skipped due to error: %s", exc)
+        if trajectory is not None:
+            try:
+                trajectory.record_and_flush(ledger, messages, metadata)
+            except Exception as exc:
+                logger.debug("Trajectory flush skipped due to error: %s", exc)
 
     @staticmethod
     def strip_reasoning_tags(text: str) -> str:
@@ -290,6 +400,8 @@ class FridayAgentLoop:
         enable_subagents: bool = False,
         llm_planning: bool = False,
         task_id: Optional[str] = None,
+        metrics_collector: Optional[RunMetricsCollector] = None,
+        save_traces_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes the MEA cycle:
@@ -317,6 +429,8 @@ class FridayAgentLoop:
                 task_id=task_id,
                 prefill_thought=use_prefill_opt,
                 safety_policy=safety_policy,
+                metrics_collector=metrics_collector,
+                save_traces_mode=save_traces_mode,
             )
 
         active_policy = safety_policy if safety_policy is not None else self.safety_policy
@@ -398,7 +512,19 @@ class FridayAgentLoop:
         pending_screen_b64: Optional[str] = None
         pending_screen_meta: Optional[Dict[str, int]] = None
         ledger_written = False
+        telemetry_flushed = False
         run_error: Optional[str] = None
+        t_run_start = time.monotonic()
+        own_metrics = metrics_collector is None
+        metrics = self._build_metrics_collector(
+            run_id=ledger.run_id if ledger is not None else active_task_id,
+            task_text=clean_goal,
+            loop_depth=0,
+            metrics_collector=metrics_collector,
+        )
+        trajectory = TrajectoryRecorder(mode=save_traces_mode)
+        traj_messages: List[Dict[str, Any]] = [{"role": "user", "content": clean_goal}]
+        used_tool_names: List[str] = []
 
         try:
             for step in range(1, self.max_steps + 1):
@@ -454,6 +580,12 @@ class FridayAgentLoop:
 
                 step_raw_text = res.get("text", "").strip()
                 final_text = step_raw_text
+                metrics.record_round(1)
+                metrics.record_usage(
+                    res.get("usage") if isinstance(res, dict) else None,
+                    assistant_text=step_raw_text,
+                )
+                traj_messages.append({"role": "assistant", "content": step_raw_text})
 
                 if abort_event and abort_event.is_set():
                     break
@@ -576,6 +708,15 @@ class FridayAgentLoop:
                     )
 
                 denial = self._check_policy_denial(action_res)
+                if action_res.actions_executed:
+                    cur_sig_for_retry = "|".join(a.strip() for a in action_res.actions_executed)
+                    is_retry_call = bool(last_executed_sig is not None and cur_sig_for_retry == last_executed_sig)
+                    for idx_c, call in enumerate(parsed_calls):
+                        call_name = call["name"]
+                        used_tool_names.append(call_name)
+                        audit_ok = step_audits[idx_c].passed if idx_c < len(step_audits) else True
+                        call_ok = bool(action_res.success and denial is None and audit_ok)
+                        metrics.record_tool_call(call_name, success=call_ok, retried=is_retry_call)
                 if denial:
                     status = "blocked"
                     needs_human_confirmation = bool(denial.get("requires_confirmation"))
@@ -642,6 +783,7 @@ class FridayAgentLoop:
                 # If no tools were called, check if milestones are completed
                 if not action_res.actions_executed:
                     if contract.milestones and contract.current_milestone_idx < len(contract.milestones):
+                        metrics.record_schema_parse_error(1)
                         consecutive_failures += 1
                         if consecutive_failures >= 3:
                             stuck_escalated = True
@@ -781,6 +923,7 @@ class FridayAgentLoop:
                 else:
                     user_feedback = f"Result:\n{observation_feedback}\nAll milestones are completed. Summarize the outcome for the user."
                 dialogue_history.append({"role": "user", "content": user_feedback})
+                traj_messages.append({"role": "tool", "content": observation_feedback})
 
                 # Keep only last 2 turns in history to prevent attention dilution
                 if len(dialogue_history) > 4:
@@ -880,6 +1023,38 @@ class FridayAgentLoop:
                 })
                 ledger.write_report(result)
                 ledger_written = True
+                resolved_category = classify_task_category(task_text=clean_goal, tools_used=used_tool_names)
+                failure_reason = self._resolve_failure_reason(
+                    overall_ok=overall_ok,
+                    status=status,
+                    schema_parse_errors=metrics.tools["schema_parse_errors"],
+                    tool_errors=metrics.tools["tool_errors"],
+                    stuck_escalated=stuck_escalated,
+                    escalation_reason=escalation_reason,
+                    final_audit=final_audit,
+                    max_steps_reached=(steps_executed >= self.max_steps and not overall_ok and not stuck_escalated and status != "blocked"),
+                )
+                metrics.finalize(
+                    completed=overall_ok,
+                    verified_pass=overall_ok,
+                    failure_reason=failure_reason,
+                    wall_clock_sec=time.monotonic() - t_run_start,
+                    category=resolved_category,
+                )
+                self._flush_telemetry(
+                    ledger,
+                    metrics if own_metrics else None,
+                    trajectory,
+                    traj_messages,
+                    {
+                        "verified_pass": overall_ok,
+                        "status": status,
+                        "category": resolved_category,
+                        "failure_reason": failure_reason,
+                        "loop_depth": 0,
+                    },
+                )
+                telemetry_flushed = True
             if emitter is not None:
                 terminal_phase = (
                     AgentPhase.COMPLETED if overall_ok
@@ -923,6 +1098,37 @@ class FridayAgentLoop:
                     ledger.write_report(fallback)
                 except Exception:
                     pass
+            if ledger is not None and not telemetry_flushed:
+                resolved_category = classify_task_category(task_text=clean_goal, tools_used=used_tool_names)
+                failure_reason = self._resolve_failure_reason(
+                    overall_ok=False,
+                    status="blocked" if needs_human_confirmation else "incomplete",
+                    schema_parse_errors=metrics.tools["schema_parse_errors"],
+                    tool_errors=metrics.tools["tool_errors"],
+                    stuck_escalated=stuck_escalated,
+                    escalation_reason=escalation_reason,
+                    run_error=run_error,
+                )
+                metrics.finalize(
+                    completed=False,
+                    verified_pass=False,
+                    failure_reason=failure_reason,
+                    wall_clock_sec=time.monotonic() - t_run_start,
+                    category=resolved_category,
+                )
+                self._flush_telemetry(
+                    ledger,
+                    metrics if own_metrics else None,
+                    trajectory,
+                    traj_messages,
+                    {
+                        "verified_pass": False,
+                        "status": fallback["status"],
+                        "category": resolved_category,
+                        "failure_reason": failure_reason,
+                        "loop_depth": 0,
+                    },
+                )
 
     @staticmethod
     def _sync_contract_with_plan(contract: TaskContract, plan: TaskPlan) -> None:
@@ -1050,7 +1256,7 @@ class FridayAgentLoop:
     @staticmethod
     def _ledger_safe_visual_report(data: Dict[str, Any]) -> Dict[str, Any]:
         """Omits bulky base64 screenshot payloads from RunLedger JSON reports while keeping screenshot_paths."""
-        return {k: v for k, v in data.items() if k != "last_screenshot_b64"}
+        return {k: v for k, v in data.items() if k not in ("last_screenshot_b64", "trajectory_messages")}
 
     def _execute_visual_plan_step(
         self,
@@ -1072,6 +1278,7 @@ class FridayAgentLoop:
         visual_verify_fn: Optional[Callable[[], Any]],
         visual_session_guard: Optional[Callable[[], Any]] = None,
         on_step: Optional[Callable[[int, str, Optional[ActionResult], Optional[AuditReport]], None]] = None,
+        metrics_collector: Optional[RunMetricsCollector] = None,
     ) -> Tuple[SubAgentStepResult, Dict[str, Any]]:
         """Executes a visual GUI PlanStep via run_visual_gui_task with full event/blackboard/ledger wiring."""
         t_start = time.monotonic()
@@ -1244,6 +1451,8 @@ class FridayAgentLoop:
             verify_fn=visual_verify_fn,
             workspace_root=active_ws_root,
             session_guard=visual_session_guard,
+            metrics_collector=metrics_collector,
+            save_traces_mode="off" if metrics_collector is not None else None,
         )
 
         duration_s = time.monotonic() - t_start
@@ -1308,6 +1517,7 @@ class FridayAgentLoop:
             escalation_reason=vis_res.get("escalation_reason") or vis_res.get("reason"),
             duration_s=duration_s,
             steps_taken=steps_taken,
+            messages=list(vis_res.get("trajectory_messages") or []),
         )
 
         if final_status == "done":
@@ -1521,6 +1731,8 @@ class FridayAgentLoop:
         single_pass_fast_path: Optional[bool] = None,
         max_verification_repairs: int = 1,
         episodic_memory: Optional[Any] = None,
+        metrics_collector: Optional[RunMetricsCollector] = None,
+        save_traces_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Plan-and-Execute 1-by-1 Specialist Subagent Loop tailored for LFM3-Omni-2B:
@@ -1597,7 +1809,25 @@ class FridayAgentLoop:
         escalation_reason: Optional[str] = None
         final_audit: Dict[str, Any] = {}
         ledger_written = False
+        telemetry_flushed = False
         run_error: Optional[str] = None
+        t_run_start = time.monotonic()
+        own_metrics = metrics_collector is None
+        metrics = self._build_metrics_collector(
+            run_id=ledger.run_id if ledger is not None else active_task_id,
+            task_text=clean_goal,
+            loop_depth=1,
+            metrics_collector=metrics_collector,
+        )
+        trajectory = TrajectoryRecorder(mode=save_traces_mode)
+        traj_messages: List[Dict[str, Any]] = [{"role": "user", "content": clean_goal}]
+
+        def _drain_planner_usage() -> None:
+            recs = getattr(active_planner, "_usage_records", None)
+            if isinstance(recs, list) and recs:
+                for u_dict, raw_out in recs:
+                    metrics.record_usage(u_dict, assistant_text=raw_out)
+                recs.clear()
 
         try:
             emitter.emit_event(
@@ -1636,6 +1866,7 @@ class FridayAgentLoop:
                     prefer_visual_gui=(visual_execute_fn is not None and not is_media_handoff_launch),
                     single_pass_fast_path=single_pass_fast_path,
                 )
+                _drain_planner_usage()
                 contract.domains = list(plan.domains)
                 self._sync_contract_with_plan(contract, plan)
 
@@ -1694,6 +1925,7 @@ class FridayAgentLoop:
                             visual_verify_fn=visual_verify_fn,
                             visual_session_guard=visual_session_guard,
                             on_step=on_step,
+                            metrics_collector=metrics,
                         )
                         for sp in (vis_res.get("screenshot_paths") or []):
                             if sp and sp not in combined_screenshot_paths:
@@ -1712,10 +1944,13 @@ class FridayAgentLoop:
                             abort_event=abort_event,
                             ledger=ledger,
                             prefill_thought=prefill_thought,
+                            metrics_collector=metrics,
                         )
 
                     subagent_results.append(step_result)
                     combined_tool_history.extend(step_result.tool_history)
+                    if step_result.messages:
+                        traj_messages.extend(step_result.messages)
                     total_steps_taken += step_result.steps_taken
 
                     if step_result.verified_facts:
@@ -1809,6 +2044,7 @@ class FridayAgentLoop:
                                 inference_fn=active_inference,
                                 use_llm=llm_planning,
                             )
+                            _drain_planner_usage()
                         if replanned is not None:
                             self._sync_contract_with_plan(contract, plan)
                             emitter.emit_event(
@@ -2048,6 +2284,7 @@ class FridayAgentLoop:
                             visual_verify_fn=visual_verify_fn,
                             visual_session_guard=visual_session_guard,
                             on_step=on_step,
+                            metrics_collector=metrics,
                         )
                         for sp in (repair_vis_res.get("screenshot_paths") or []):
                             if sp and sp not in combined_screenshot_paths:
@@ -2066,10 +2303,13 @@ class FridayAgentLoop:
                             abort_event=abort_event,
                             ledger=ledger,
                             prefill_thought=prefill_thought,
+                            metrics_collector=metrics,
                         )
 
                     subagent_results.append(repair_result)
                     combined_tool_history.extend(repair_result.tool_history)
+                    if repair_result.messages:
+                        traj_messages.extend(repair_result.messages)
                     total_steps_taken += repair_result.steps_taken
                     if repair_result.verified_facts:
                         contract.verified_facts.update(repair_result.verified_facts)
@@ -2228,6 +2468,60 @@ class FridayAgentLoop:
                 })
                 ledger.write_report(result)
                 ledger_written = True
+                planned_roles = " ".join(
+                    str(sr.subagent_role) for sr in subagent_results if getattr(sr, "subagent_role", None)
+                ) or (
+                    " ".join(str(s.subagent_role) for s in plan.steps if getattr(s, "subagent_role", None))
+                    if plan is not None
+                    else ""
+                )
+                used_tools = [
+                    str(entry.get("tool") or "")
+                    for entry in combined_tool_history
+                    if entry.get("tool")
+                ]
+                resolved_category = classify_task_category(
+                    role=planned_roles,
+                    task_text=clean_goal,
+                    tools_used=used_tools,
+                )
+                verified_pass = (
+                    bool(overall_ok and verif_report.passed)
+                    if verif_report is not None
+                    else bool(overall_ok)
+                )
+                failure_reason = self._resolve_failure_reason(
+                    overall_ok=overall_ok,
+                    status=status,
+                    schema_parse_errors=metrics.tools["schema_parse_errors"],
+                    tool_errors=metrics.tools["tool_errors"],
+                    escalation_reason=escalation_reason,
+                    verif_report=verif_report,
+                    final_audit=final_audit,
+                )
+                if final_text:
+                    traj_messages.append({"role": "assistant", "content": final_text})
+                metrics.finalize(
+                    completed=overall_ok,
+                    verified_pass=verified_pass,
+                    failure_reason=failure_reason,
+                    wall_clock_sec=time.monotonic() - t_run_start,
+                    category=resolved_category,
+                )
+                self._flush_telemetry(
+                    ledger,
+                    metrics if own_metrics else None,
+                    trajectory,
+                    traj_messages,
+                    {
+                        "verified_pass": verified_pass,
+                        "status": status,
+                        "category": resolved_category,
+                        "failure_reason": failure_reason,
+                        "loop_depth": 1,
+                    },
+                )
+                telemetry_flushed = True
             return result
         except BaseException as exc:
             run_error = str(exc)
@@ -2254,6 +2548,44 @@ class FridayAgentLoop:
                     ledger.write_report(fallback)
                 except Exception:
                     pass
+            if ledger is not None and not telemetry_flushed:
+                used_tools = [
+                    str(entry.get("tool") or "")
+                    for entry in combined_tool_history
+                    if entry.get("tool")
+                ]
+                resolved_category = classify_task_category(
+                    task_text=clean_goal,
+                    tools_used=used_tools,
+                )
+                failure_reason = self._resolve_failure_reason(
+                    overall_ok=False,
+                    status="blocked" if needs_human_confirmation else "failed",
+                    schema_parse_errors=metrics.tools["schema_parse_errors"],
+                    tool_errors=metrics.tools["tool_errors"],
+                    escalation_reason=escalation_reason,
+                    run_error=run_error,
+                )
+                metrics.finalize(
+                    completed=False,
+                    verified_pass=False,
+                    failure_reason=failure_reason,
+                    wall_clock_sec=time.monotonic() - t_run_start,
+                    category=resolved_category,
+                )
+                self._flush_telemetry(
+                    ledger,
+                    metrics if own_metrics else None,
+                    trajectory,
+                    traj_messages,
+                    {
+                        "verified_pass": False,
+                        "status": fallback["status"],
+                        "category": resolved_category,
+                        "failure_reason": failure_reason,
+                        "loop_depth": 1,
+                    },
+                )
 
     @staticmethod
     def _format_tool_output(output: Any, max_chars: int = 1200) -> str:
@@ -2868,8 +3200,8 @@ class FridayAgentLoop:
 
         return None
 
-    @staticmethod
     def _call_openai_vision(
+        self,
         messages: List[Dict[str, Any]],
         endpoint_url: str = "http://127.0.0.1:18089/v1/chat/completions",
         model: str = "lfm3-omni-2b",
@@ -2878,6 +3210,7 @@ class FridayAgentLoop:
         timeout: float = 90.0
     ) -> str:
         """Calls an OpenAI-compatible multimodal chat completions endpoint (e.g. llama-server)."""
+        self._last_vision_usage = None
         payload = json.dumps({
             "model": model,
             "messages": messages,
@@ -2892,6 +3225,7 @@ class FridayAgentLoop:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+        self._last_vision_usage = data.get("usage") if isinstance(data, dict) else None
         return data["choices"][0]["message"]["content"].strip()
 
     def _default_visual_capture(self) -> Tuple[str, str, int, int]:
@@ -2996,6 +3330,8 @@ class FridayAgentLoop:
         workspace_root: Optional[Union[str, Path]] = None,
         tool_format: str = "python",
         session_guard: Optional[Callable[[], Any]] = None,
+        metrics_collector: Optional[RunMetricsCollector] = None,
+        save_traces_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Closed-loop multimodal GUI agent built from OSWorld-V2, Agent-S, and LFM3 learnings:
@@ -3052,7 +3388,20 @@ class FridayAgentLoop:
         no_change_streak: int = 0
         spotify_play_clicks: int = 0
         ledger_written = False
+        telemetry_flushed = False
+        verifier_rejected = False
         vis_error: Optional[str] = None
+        t_vis_start = time.monotonic()
+        own_metrics = metrics_collector is None
+        metrics = self._build_metrics_collector(
+            run_id=ledger.run_id if ledger is not None else f"vis_{uuid.uuid4().hex[:8]}",
+            task_text=instruction,
+            loop_depth=0,
+            metrics_collector=metrics_collector,
+            category="computer_use",
+        )
+        trajectory = TrajectoryRecorder(mode=save_traces_mode)
+        traj_messages: List[Dict[str, Any]] = [{"role": "user", "content": instruction}]
         _session_stack = None
         if session_guard is not None:
             from contextlib import ExitStack
@@ -3255,6 +3604,10 @@ class FridayAgentLoop:
                     last_infer_exc: Optional[Exception] = None
                     for net_try in range(3):
                         try:
+                            self._last_vision_usage = None
+                            infer_owner = getattr(infer, "__self__", None)
+                            if infer_owner is not None and hasattr(infer_owner, "_last_vision_usage"):
+                                infer_owner._last_vision_usage = None
                             raw_reply = infer(messages)
                             last_infer_exc = None
                             break
@@ -3279,13 +3632,52 @@ class FridayAgentLoop:
                             "verified_facts": contract.verified_facts,
                             "screenshot_paths": list(saved_screenshots),
                             "last_screenshot_b64": last_b64,
+                            "trajectory_messages": list(traj_messages),
                             "report_path": str(ledger.report_path) if ledger else None,
                         }
                         if ledger:
                             ledger.append_event("visual_run_error", {"step": step, "error": str(last_infer_exc)})
                             ledger.write_report(self._ledger_safe_visual_report(err_res))
                             ledger_written = True
+                            if own_metrics:
+                                failure_reason = self._resolve_failure_reason(
+                                    overall_ok=False,
+                                    status="incomplete",
+                                    schema_parse_errors=metrics.tools["schema_parse_errors"],
+                                    tool_errors=metrics.tools["tool_errors"],
+                                    run_error=str(last_infer_exc),
+                                )
+                                metrics.finalize(
+                                    completed=False,
+                                    verified_pass=False,
+                                    failure_reason=failure_reason,
+                                    wall_clock_sec=time.monotonic() - t_vis_start,
+                                    category="computer_use",
+                                )
+                                self._flush_telemetry(
+                                    ledger,
+                                    metrics,
+                                    trajectory,
+                                    traj_messages,
+                                    {
+                                        "verified_pass": False,
+                                        "status": "incomplete",
+                                        "category": "computer_use",
+                                        "failure_reason": failure_reason,
+                                        "loop_depth": 0,
+                                    },
+                                )
+                                telemetry_flushed = True
                         return err_res
+                    infer_owner = getattr(infer, "__self__", None)
+                    vis_usage = (
+                        self._last_vision_usage
+                        if self._last_vision_usage is not None
+                        else getattr(infer_owner, "_last_vision_usage", None)
+                    )
+                    metrics.record_usage(vis_usage, assistant_text=raw_reply)
+                    metrics.record_round(1)
+                    traj_messages.append({"role": "assistant", "content": raw_reply})
                     extracted_actions = self._extract_visual_actions(raw_reply)
                     action_str = extracted_actions[0] if extracted_actions else None
                     unexecuted_extra = (
@@ -3295,6 +3687,7 @@ class FridayAgentLoop:
                     )
                     if not action_str:
                         consecutive_parse_errors += 1
+                        metrics.record_schema_parse_error(1)
                         if (tool_format or "python").strip().lower() == "xml":
                             reflection_hint = (
                                 "Your last reply did not contain a complete <tool_call> block. "
@@ -3326,6 +3719,7 @@ class FridayAgentLoop:
                             and outcomes[-1].strip().lower().startswith("verification failed:")
                         ):
                             done_reject_count += 1
+                            verifier_rejected = True
                             if ledger:
                                 ledger.append_event("visual_done_rejected", {"step": step, "count": done_reject_count, "reason": guard_msg})
                             if done_reject_count >= 4:
@@ -3530,11 +3924,34 @@ class FridayAgentLoop:
                         "completed_milestones": contract.completed_milestones,
                         "screenshot_paths": list(saved_screenshots),
                         "last_screenshot_b64": last_b64,
+                        "trajectory_messages": list(traj_messages),
                         "report_path": str(ledger.report_path) if ledger else None,
                     }
                     if ledger:
                         ledger.write_report(self._ledger_safe_visual_report(blocked_res))
                         ledger_written = True
+                        if own_metrics:
+                            metrics.finalize(
+                                completed=False,
+                                verified_pass=False,
+                                failure_reason="tool_execution_error",
+                                wall_clock_sec=time.monotonic() - t_vis_start,
+                                category="computer_use",
+                            )
+                            self._flush_telemetry(
+                                ledger,
+                                metrics,
+                                trajectory,
+                                traj_messages,
+                                {
+                                    "verified_pass": False,
+                                    "status": "blocked",
+                                    "category": "computer_use",
+                                    "failure_reason": "tool_execution_error",
+                                    "loop_depth": 0,
+                                },
+                            )
+                            telemetry_flushed = True
                     return blocked_res
 
                 if execute_fn is not None:
@@ -3562,6 +3979,16 @@ class FridayAgentLoop:
                 safe_out_text = "[REDACTED]" if is_sensitive_type else str(redact_secrets(out_text))
                 executed_actions.append(action_str if not is_sensitive_type else safe_action_log)
                 outcomes.append(safe_out_text)
+                vis_bucket_tool = parsed_tool if parsed_tool and parsed_tool not in ("done", "fail") else "click"
+                metrics.record_tool_call(
+                    vis_bucket_tool,
+                    success=bool(ok),
+                    retried=bool(last_fail_sig is not None),
+                )
+                tool_msg: Dict[str, Any] = {"role": "tool", "content": safe_out_text}
+                if saved_screenshots:
+                    tool_msg["screenshot_paths"] = [saved_screenshots[-1]]
+                traj_messages.append(tool_msg)
                 if on_step:
                     on_step(step, raw_reply, safe_action_log, safe_out_text)
 
@@ -3817,12 +4244,53 @@ class FridayAgentLoop:
                 "completed_milestones": contract.completed_milestones,
                 "screenshot_paths": list(saved_screenshots),
                 "last_screenshot_b64": last_b64,
+                "trajectory_messages": list(traj_messages),
                 "report_path": str(ledger.report_path) if ledger else None,
             }
             if ledger:
                 ledger.append_event("visual_run_finished", {"status": result["status"], "success": overall_ok, "screenshot_paths": list(saved_screenshots)})
                 ledger.write_report(self._ledger_safe_visual_report(result))
                 ledger_written = True
+                if own_metrics:
+                    vis_failure_reason = self._resolve_failure_reason(
+                        overall_ok=overall_ok,
+                        status=result["status"],
+                        schema_parse_errors=metrics.tools["schema_parse_errors"],
+                        tool_errors=metrics.tools["tool_errors"],
+                        stuck_escalated=bool(escalation_reason and not verifier_rejected),
+                        escalation_reason=escalation_reason,
+                        final_audit=final_audit,
+                        max_steps_reached=(
+                            not overall_ok
+                            and not done_called
+                            and not fail_called
+                            and not escalation_reason
+                            and consecutive_parse_errors < 3
+                        ),
+                    )
+                    if not overall_ok and verifier_rejected and vis_failure_reason == "loop_stuck":
+                        vis_failure_reason = "verifier_rejected"
+                    metrics.finalize(
+                        completed=overall_ok,
+                        verified_pass=overall_ok,
+                        failure_reason=vis_failure_reason,
+                        wall_clock_sec=time.monotonic() - t_vis_start,
+                        category="computer_use",
+                    )
+                    self._flush_telemetry(
+                        ledger,
+                        metrics,
+                        trajectory,
+                        traj_messages,
+                        {
+                            "verified_pass": overall_ok,
+                            "status": result["status"],
+                            "category": "computer_use",
+                            "failure_reason": vis_failure_reason,
+                            "loop_depth": 0,
+                        },
+                    )
+                    telemetry_flushed = True
             return result
         except BaseException as exc:
             vis_error = str(exc)
@@ -3857,3 +4325,32 @@ class FridayAgentLoop:
                     ledger.write_report(fallback)
                 except Exception:
                     pass
+            if ledger is not None and own_metrics and not telemetry_flushed:
+                vis_failure_reason = self._resolve_failure_reason(
+                    overall_ok=False,
+                    status="blocked" if needs_human_confirmation else "incomplete",
+                    schema_parse_errors=metrics.tools["schema_parse_errors"],
+                    tool_errors=metrics.tools["tool_errors"],
+                    escalation_reason=escalation_reason,
+                    run_error=vis_error,
+                )
+                metrics.finalize(
+                    completed=False,
+                    verified_pass=False,
+                    failure_reason=vis_failure_reason,
+                    wall_clock_sec=time.monotonic() - t_vis_start,
+                    category="computer_use",
+                )
+                self._flush_telemetry(
+                    ledger,
+                    metrics,
+                    trajectory,
+                    traj_messages,
+                    {
+                        "verified_pass": False,
+                        "status": fallback["status"],
+                        "category": "computer_use",
+                        "failure_reason": vis_failure_reason,
+                        "loop_depth": 0,
+                    },
+                )
