@@ -1,0 +1,120 @@
+# ==============================================================================
+# OpenFriday v0.2 — Multi-OS Containerized Install & GUI Verification Matrix
+# ==============================================================================
+# Services:
+#   - debian, ubuntu, fedora, arch (profiles: linux, <distro>)
+#   - macos   (dockurr/macos   — KVM VM with Web GUI on http://localhost:8006)
+#   - windows (dockurr/windows — KVM VM with Web GUI on http://localhost:8007)
+# ==============================================================================
+
+x-linux-common: &linux-common
+  shm_size: "1gb"
+  environment:
+    - GUI_MODE=${GUI_MODE:-xvfb}
+    - GUI_SOAK_SECONDS=${GUI_SOAK_SECONDS:-5}
+    - INTERACTIVE_GUI=${INTERACTIVE_GUI:-0}
+    - TEST_LLAMA=${TEST_LLAMA:-0}
+    - TEST_MODELS=${TEST_MODELS:-0}
+    - DISPLAY=${DISPLAY:-:0}
+    - WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}
+    - XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp}
+    - QT_X11_NO_MITSHM=1
+  volumes:
+    # Mount OpenFriday repo read-only; container copies to clean /home/tester/openfriday
+    - "../..:/src:ro"
+    # Persist screenshots & install logs back to host
+    - "./artifacts:/artifacts"
+    # Optional host X11 & Wayland socket passthrough for GUI_MODE=host
+    - "/tmp/.X11-unix:/tmp/.X11-unix:rw"
+  devices:
+    - "/dev/dri:/dev/dri"
+
+services:
+  debian:
+    <<: *linux-common
+    build:
+      context: .
+      dockerfile: Dockerfile.debian
+    container_name: openfriday-test-debian
+    profiles: ["linux", "debian"]
+
+  ubuntu:
+    <<: *linux-common
+    build:
+      context: .
+      dockerfile: Dockerfile.ubuntu
+    container_name: openfriday-test-ubuntu
+    profiles: ["linux", "ubuntu"]
+
+  fedora:
+    <<: *linux-common
+    build:
+      context: .
+      dockerfile: Dockerfile.fedora
+    container_name: openfriday-test-fedora
+    profiles: ["linux", "fedora"]
+
+  arch:
+    <<: *linux-common
+    build:
+      context: .
+      dockerfile: Dockerfile.arch
+    container_name: openfriday-test-arch
+    profiles: ["linux", "arch"]
+
+  # ----------------------------------------------------------------------------
+  # macOS Container (dockurr/macos) — KVM accelerated with Browser & VNC GUI
+  # Web GUI: http://localhost:8006 | VNC: localhost:5900
+  # ----------------------------------------------------------------------------
+  macos:
+    image: dockurr/macos:latest
+    container_name: openfriday-test-macos
+    profiles: ["macos"]
+    environment:
+      VERSION: "${MACOS_VERSION:-14}"
+      RAM_SIZE: "${MACOS_RAM:-8G}"
+      CPU_CORES: "${MACOS_CPUS:-4}"
+      DISK_SIZE: "${MACOS_DISK:-64G}"
+    devices:
+      - "/dev/kvm:/dev/kvm"
+      - "/dev/net/tun:/dev/net/tun"
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "8006:8006"
+      - "5900:5900/tcp"
+      - "5900:5900/udp"
+    volumes:
+      - "./volumes/macos:/storage"
+      # Shared repo available inside macOS container (and via SMB/shared folder)
+      - "../..:/shared:ro"
+    stop_grace_period: 2m
+
+  # ----------------------------------------------------------------------------
+  # Windows Container (dockurr/windows) — KVM accelerated with Browser & RDP GUI
+  # Web GUI: http://localhost:8007 | RDP: localhost:3389
+  # Shared repo automatically mounted inside Windows at: \\host.lan\Data
+  # ----------------------------------------------------------------------------
+  windows:
+    image: dockurr/windows:latest
+    container_name: openfriday-test-windows
+    profiles: ["windows"]
+    environment:
+      VERSION: "${WINDOWS_VERSION:-11}"
+      RAM_SIZE: "${WINDOWS_RAM:-8G}"
+      CPU_CORES: "${WINDOWS_CPUS:-4}"
+      DISK_SIZE: "${WINDOWS_DISK:-64G}"
+    devices:
+      - "/dev/kvm:/dev/kvm"
+      - "/dev/net/tun:/dev/net/tun"
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "8007:8006"
+      - "3389:3389/tcp"
+      - "3389:3389/udp"
+    volumes:
+      - "./volumes/windows:/storage"
+      # dockurr/windows exposes /data inside Windows as \\host.lan\Data
+      - "../..:/data:ro"
+    stop_grace_period: 2m

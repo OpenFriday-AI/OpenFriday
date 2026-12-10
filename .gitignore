@@ -115,6 +115,8 @@ Interface/openfriday_interface
 *.log
 logs/
 core.*
+docker/install_matrix/volumes/
+docker/install_matrix/artifacts/
 .lh-harness/
 .agents/
 generated_script.py

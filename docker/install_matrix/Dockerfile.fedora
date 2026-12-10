@@ -1,0 +1,29 @@
+FROM fedora:41
+
+RUN dnf install -y \
+    bash \
+    ca-certificates \
+    curl \
+    sudo \
+    xorg-x11-server-Xvfb \
+    xorg-x11-xauth \
+    dbus-x11 \
+    dejavu-sans-fonts \
+    rsync \
+    procps-ng \
+    which \
+    && dnf clean all
+
+# Create a non-root desktop test user with passwordless sudo
+RUN useradd -m -s /bin/bash -G wheel tester \
+    && echo "tester ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tester \
+    && chmod 0440 /etc/sudoers.d/tester
+
+COPY verify_linux_install.sh /usr/local/bin/verify_linux_install.sh
+RUN chmod +x /usr/local/bin/verify_linux_install.sh
+
+USER tester
+WORKDIR /home/tester
+ENV DISTRO_NAME=fedora
+
+ENTRYPOINT ["/usr/local/bin/verify_linux_install.sh"]

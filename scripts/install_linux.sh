@@ -2,10 +2,12 @@
 # ==============================================================================
 # OpenFriday — One-Click Setup Installer for Linux
 # ==============================================================================
-# Supported Distributions: Ubuntu, Debian, Pop!_OS, Mint, Fedora, RHEL,
-#                          Arch Linux, Manjaro, openSUSE
+# Supported Distributions: Debian, Ubuntu, Pop!_OS, Linux Mint,
+#                          Fedora, RHEL, Rocky, AlmaLinux,
+#                          Arch Linux, Manjaro, EndeavourOS, openSUSE
 #
-# Requirements: Python >= 3.10, Qt6, Vulkan, ALSA/PulseAudio/PipeWire
+# Requirements: Python >= 3.10, Qt6/OpenGL/XKB, PortAudio/PipeWire/PulseAudio,
+#               Vulkan, D-Bus
 # ==============================================================================
 
 set -euo pipefail
@@ -25,6 +27,11 @@ cd "$ROOT_DIR"
 
 SKIP_MODELS=false
 SKIP_SYSTEM_DEPS=false
+SKIP_LLAMA=false
+WITH_VOICE=false
+WITH_EXTRAS=false
+SETUP_PERMISSIONS=false
+SKIP_PERMISSIONS=false
 ASSUME_YES=false
 
 # Parse CLI arguments
@@ -36,6 +43,22 @@ for arg in "$@"; do
         --skip-system-deps)
             SKIP_SYSTEM_DEPS=true
             ;;
+        --skip-llama)
+            SKIP_LLAMA=true
+            ;;
+        --with-voice)
+            WITH_VOICE=true
+            ;;
+        --with-extras)
+            WITH_EXTRAS=true
+            WITH_VOICE=true
+            ;;
+        --setup-permissions)
+            SETUP_PERMISSIONS=true
+            ;;
+        --skip-permissions)
+            SKIP_PERMISSIONS=true
+            ;;
         -y|--yes)
             ASSUME_YES=true
             ;;
@@ -43,10 +66,15 @@ for arg in "$@"; do
             echo "Usage: bash scripts/install_linux.sh [options]"
             echo ""
             echo "Options:"
-            echo "  --skip-models       Do not automatically run model downloader"
-            echo "  --skip-system-deps  Skip installing system packages via apt/dnf/pacman/zypper"
-            echo "  -y, --yes           Automatically answer yes to package manager prompts"
-            echo "  -h, --help          Show this help message and exit"
+            echo "  --with-voice         Install optional offline Whisper STT (faster-whisper)"
+            echo "  --with-extras        Install all optional extras (faster-whisper, openpyxl, evdev)"
+            echo "  --setup-permissions  Configure Wayland /dev/uinput udev rule & input/render groups"
+            echo "  --skip-permissions   Skip optional Linux input/GPU permission setup prompt"
+            echo "  --skip-llama         Skip automatic llama.cpp (llama-server) provisioning"
+            echo "  --skip-models        Do not automatically run model downloader"
+            echo "  --skip-system-deps   Skip installing system packages via apt/dnf/pacman/zypper"
+            echo "  -y, --yes            Automatically answer yes to package manager prompts"
+            echo "  -h, --help           Show this help message and exit"
             exit 0
             ;;
         *)
@@ -82,19 +110,33 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
 
     echo -e "  Detected Distribution: ${BOLD}${DISTRO_ID}${RESET} (${DISTRO_LIKE:-standalone})"
 
-    if command -v apt-get &>/dev/null && ([[ "$DISTRO_ID" =~ (debian|ubuntu|pop|mint) ]] || [[ "$DISTRO_LIKE" =~ (debian|ubuntu) ]]); then
+    if command -v apt-get &>/dev/null && ([[ "$DISTRO_ID" =~ (debian|ubuntu|pop|mint|kali|zorin) ]] || [[ "$DISTRO_LIKE" =~ (debian|ubuntu) ]]); then
         PKG_MANAGER="apt"
         DEBIAN_PACKAGES=(
             python3-venv
             python3-pip
             python3-dev
             build-essential
+            libgl1
+            libegl1
             libgl1-mesa-dev
+            libglib2.0-0
+            libfontconfig1
             libxkbcommon-x11-0
+            libxcb-cursor0
+            libxcb-icccm4
+            libxcb-image0
+            libxcb-keysyms1
+            libxcb-render-util0
+            libxcb-shape0
+            libxcb-xinerama0
+            libxcb-xkb1
             pulseaudio-utils
             alsa-utils
             libasound2-dev
+            libportaudio2
             portaudio19-dev
+            libdbus-1-3
             libdbus-1-dev
             vulkan-tools
             mesa-vulkan-drivers
@@ -107,30 +149,49 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
             python3-pip
             gcc-c++
             mesa-libGL-devel
+            mesa-libEGL
+            glib2
+            fontconfig
+            libxkbcommon
             libxkbcommon-x11
+            xcb-util-cursor
+            xcb-util-image
+            xcb-util-renderutil
+            xcb-util-wm
+            xcb-util-keysyms
             pulseaudio-utils
             alsa-utils
             alsa-lib-devel
             portaudio-devel
+            dbus-libs
             dbus-devel
             vulkan-tools
             mesa-vulkan-drivers
         )
         PKG_INSTALL_CMD=(dnf install -y "${FEDORA_PACKAGES[@]}")
-    elif command -v pacman &>/dev/null && ([[ "$DISTRO_ID" =~ (arch|manjaro|endeavouros) ]] || [[ "$DISTRO_LIKE" =~ arch ]]); then
+    elif command -v pacman &>/dev/null && ([[ "$DISTRO_ID" =~ (arch|manjaro|endeavouros|cachyos|garuda) ]] || [[ "$DISTRO_LIKE" =~ arch ]]); then
         PKG_MANAGER="pacman"
         ARCH_PACKAGES=(
             python
             python-pip
             base-devel
             mesa
+            glib2
+            fontconfig
             libxkbcommon
+            libxkbcommon-x11
+            xcb-util-cursor
+            xcb-util-image
+            xcb-util-keysyms
+            xcb-util-renderutil
+            xcb-util-wm
             pipewire-pulse
             alsa-utils
             alsa-lib
             portaudio
             dbus
             vulkan-tools
+            vulkan-icd-loader
         )
         PKG_INSTALL_CMD=(pacman -S --needed --noconfirm "${ARCH_PACKAGES[@]}")
     elif command -v zypper &>/dev/null && ([[ "$DISTRO_ID" =~ (opensuse|sles) ]] || [[ "$DISTRO_LIKE" =~ suse ]]); then
@@ -141,6 +202,7 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
             gcc-c++
             Mesa-libGL-devel
             libxkbcommon-x11-0
+            libxcb-cursor0
             pulseaudio-utils
             alsa-utils
             alsa-devel
@@ -176,20 +238,24 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
 
             if [ "$INSTALL_OK" = true ]; then
                 echo -e "  Installing system libraries..."
+                APT_ENV=()
+                if [ "$PKG_MANAGER" = "apt" ] && [ "$ASSUME_YES" = true ]; then
+                    APT_ENV=(env DEBIAN_FRONTEND=noninteractive)
+                fi
                 if [ -n "$SUDO_CMD" ]; then
                     if [ "$PKG_MANAGER" = "apt" ]; then
-                        $SUDO_CMD apt-get update -qq || true
+                        $SUDO_CMD "${APT_ENV[@]}" apt-get update -qq || true
                     fi
-                    if $SUDO_CMD "${PKG_INSTALL_CMD[@]}"; then
+                    if $SUDO_CMD "${APT_ENV[@]}" "${PKG_INSTALL_CMD[@]}"; then
                         echo -e "${GREEN}[OK] System dependencies installed successfully.${RESET}"
                     else
                         echo -e "${YELLOW}  Warning: Package installation returned non-zero. Continuing with virtual environment...${RESET}"
                     fi
                 else
                     if [ "$PKG_MANAGER" = "apt" ]; then
-                        apt-get update -qq || true
+                        "${APT_ENV[@]}" apt-get update -qq || true
                     fi
-                    if "${PKG_INSTALL_CMD[@]}"; then
+                    if "${APT_ENV[@]}" "${PKG_INSTALL_CMD[@]}"; then
                         echo -e "${GREEN}[OK] System dependencies installed successfully.${RESET}"
                     else
                         echo -e "${YELLOW}  Warning: Package installation returned non-zero. Continuing with virtual environment...${RESET}"
@@ -210,7 +276,7 @@ fi
 echo -e "\n${CYAN}Step 2: Verifying Python installation...${RESET}"
 
 PYTHON_BIN=""
-for candidate in python3 python python3.12 python3.11 python3.10; do
+for candidate in python3 python python3.13 python3.12 python3.11 python3.10; do
     if command -v "$candidate" &>/dev/null; then
         if "$candidate" -c "import sys; exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
             PYTHON_BIN="$(command -v "$candidate")"
@@ -247,19 +313,46 @@ VENV_PY="$VENV_DIR/bin/python3"
 echo "  Upgrading pip, setuptools, and wheel..."
 "$VENV_PY" -m pip install --quiet --upgrade pip setuptools wheel
 
-echo "  Installing OpenFriday dependencies..."
+echo "  Installing OpenFriday core dependencies..."
 if [ -f "$ROOT_DIR/requirements.txt" ]; then
     "$VENV_PY" -m pip install -r "$ROOT_DIR/requirements.txt"
 else
     "$VENV_PY" -m pip install --quiet "PyQt6>=6.5.0" sounddevice numpy pyautogui pyperclip Pillow requests pywinctl
 fi
 
+if [ "$WITH_EXTRAS" = true ]; then
+    echo "  Installing optional extras (faster-whisper, openpyxl, evdev)..."
+    "$VENV_PY" -m pip install "faster-whisper>=1.0.0" "openpyxl>=3.1.0" "evdev>=1.6.0" || {
+        echo -e "${YELLOW}  Warning: One or more optional extras failed to install. Core features remain available.${RESET}"
+    }
+elif [ "$WITH_VOICE" = true ]; then
+    echo "  Installing optional voice extra (faster-whisper)..."
+    "$VENV_PY" -m pip install "faster-whisper>=1.0.0" || {
+        echo -e "${YELLOW}  Warning: faster-whisper failed to install. Core features remain available.${RESET}"
+    }
+fi
+
 echo -e "${GREEN}[OK] Virtual environment dependencies installed.${RESET}"
 
 # ------------------------------------------------------------------------------
-# 4. FreeDesktop Application Launcher & D-Bus Service
+# 4. llama.cpp (llama-server) Inference Binary Provisioning
 # ------------------------------------------------------------------------------
-echo -e "\n${CYAN}Step 4: Installing FreeDesktop launcher and system integration...${RESET}"
+if [ "$SKIP_LLAMA" = false ]; then
+    echo -e "\n${CYAN}Step 4: Checking / provisioning llama.cpp (llama-server)...${RESET}"
+    if [ -f "$ROOT_DIR/scripts/install_llama_cpp.py" ]; then
+        "$VENV_PY" "$ROOT_DIR/scripts/install_llama_cpp.py" || {
+            echo -e "${YELLOW}  Warning: llama-server auto-provisioning did not complete. You can retry with:${RESET}"
+            echo "    python3 scripts/install_llama_cpp.py"
+        }
+    fi
+else
+    echo -e "\n${YELLOW}Step 4: Skipping llama.cpp provisioning (--skip-llama).${RESET}"
+fi
+
+# ------------------------------------------------------------------------------
+# 5. FreeDesktop Application Launcher, Icon & D-Bus Service
+# ------------------------------------------------------------------------------
+echo -e "\n${CYAN}Step 5: Installing FreeDesktop launcher, icon, and D-Bus integration...${RESET}"
 
 USER_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 APPS_DIR="$USER_DATA_DIR/applications"
@@ -268,12 +361,15 @@ DBUS_DIR="$USER_DATA_DIR/dbus-1/services"
 
 mkdir -p "$APPS_DIR" "$ICONS_DIR" "$DBUS_DIR"
 
-UI_RUN_SCRIPT="$ROOT_DIR/Interface/run.sh"
+UI_RUN_SCRIPT="$ROOT_DIR/scripts/run_linux.sh"
 
 # Install scalable icon
 ICON_SRC="$ROOT_DIR/Interface/data/icons/io.friday.assistant.svg"
 if [ -f "$ICON_SRC" ]; then
     cp "$ICON_SRC" "$ICONS_DIR/io.friday.assistant.svg"
+    if command -v gtk-update-icon-cache &>/dev/null; then
+        gtk-update-icon-cache -f -t "$USER_DATA_DIR/icons/hicolor" 2>/dev/null || true
+    fi
     echo -e "${GREEN}[OK] Application icon installed to $ICONS_DIR.${RESET}"
 fi
 
@@ -282,9 +378,9 @@ DESKTOP_SRC="$ROOT_DIR/Interface/data/io.friday.assistant.desktop"
 if [ -f "$DESKTOP_SRC" ]; then
     # Match specific action flags before rewriting the main Exec entry
     sed \
-        -e "s|^Exec=friday-ui --listen|Exec=$UI_RUN_SCRIPT --listen|" \
-        -e "s|^Exec=friday-ui --query-input|Exec=$UI_RUN_SCRIPT --query-input|" \
-        -e "s|^Exec=friday-ui.*|Exec=$UI_RUN_SCRIPT %u|" \
+        -e "s|^Exec=friday-ui --listen|Exec=\"$UI_RUN_SCRIPT\" --listen|" \
+        -e "s|^Exec=friday-ui --query-input|Exec=\"$UI_RUN_SCRIPT\" --query-input|" \
+        -e "s|^Exec=friday-ui.*|Exec=\"$UI_RUN_SCRIPT\" %u|" \
         "$DESKTOP_SRC" > "$APPS_DIR/io.friday.assistant.desktop"
 
     if command -v update-desktop-database &>/dev/null; then
@@ -301,26 +397,72 @@ if [ -f "$SERVICE_SRC" ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# 5. Model Weights Downloader Hook
+# 6. Model Weights Downloader Hook
 # ------------------------------------------------------------------------------
 if [ "$SKIP_MODELS" = false ]; then
-    echo -e "\n${CYAN}Step 5: Checking and downloading AI model weights...${RESET}"
+    echo -e "\n${CYAN}Step 6: Checking and downloading AI model weights...${RESET}"
     "$VENV_PY" "$ROOT_DIR/scripts/download_models.py"
 else
-    echo -e "\n${YELLOW}Step 5: Skipping model download as requested (--skip-models).${RESET}"
+    echo -e "\n${YELLOW}Step 6: Skipping model download as requested (--skip-models).${RESET}"
     echo "  You can download models at any time by running: python3 scripts/download_models.py"
 fi
 
 # ------------------------------------------------------------------------------
-# 6. Ensure Permissions & Completion
+# 7. Optional Wayland Input (/dev/uinput) & GPU Group Setup + Permission Doctor
 # ------------------------------------------------------------------------------
+if [ "$SKIP_PERMISSIONS" = false ]; then
+    DO_PERM_SETUP=false
+    if [ "$SETUP_PERMISSIONS" = true ]; then
+        DO_PERM_SETUP=true
+    elif [ "$ASSUME_YES" = false ] && [ -t 0 ]; then
+        echo ""
+        echo -ne "${CYAN}Optional:${RESET} Configure Wayland /dev/uinput udev rule & add '${USER:-$(id -un)}' to 'input' group for global hotkeys? [y/N]: "
+        read -r perm_reply || perm_reply="n"
+        if [[ "$perm_reply" =~ ^[Yy] ]]; then
+            DO_PERM_SETUP=true
+        fi
+    fi
+
+    if [ "$DO_PERM_SETUP" = true ]; then
+        echo -e "\n${CYAN}Step 7: Configuring Linux udev rule and group memberships...${RESET}"
+        PERM_SUDO=""
+        if [ "$EUID" -ne 0 ] && command -v sudo &>/dev/null; then
+            PERM_SUDO="sudo"
+        fi
+        TARGET_USER="${SUDO_USER:-${USER:-$(id -un)}}"
+        UDEV_RULE_PATH="/etc/udev/rules.d/80-openfriday-uinput.rules"
+        UDEV_RULE_LINE='KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"'
+        if [ -d /etc/udev/rules.d ]; then
+            echo "$UDEV_RULE_LINE" | $PERM_SUDO tee "$UDEV_RULE_PATH" >/dev/null 2>&1 \
+                && echo -e "${GREEN}[OK] Installed $UDEV_RULE_PATH.${RESET}" \
+                || echo -e "${YELLOW}  Warning: Could not write $UDEV_RULE_PATH.${RESET}"
+            if command -v udevadm &>/dev/null; then
+                $PERM_SUDO udevadm control --reload-rules 2>/dev/null || true
+                $PERM_SUDO udevadm trigger /dev/uinput 2>/dev/null || true
+            fi
+        fi
+        for grp_name in input render; do
+            if getent group "$grp_name" &>/dev/null; then
+                $PERM_SUDO usermod -aG "$grp_name" "$TARGET_USER" 2>/dev/null \
+                    && echo -e "${GREEN}[OK] Added '$TARGET_USER' to group '$grp_name'.${RESET}" || true
+            fi
+        done
+        echo -e "${YELLOW}  Note: Log out and back in for new group memberships to take effect.${RESET}"
+    fi
+fi
+
 chmod +x "$ROOT_DIR/scripts/"*.sh "$ROOT_DIR/scripts/"*.py 2>/dev/null || true
+
+if [ -f "$ROOT_DIR/scripts/check_permissions.py" ]; then
+    "$VENV_PY" "$ROOT_DIR/scripts/check_permissions.py" || true
+fi
 
 echo -e "\n${GREEN}${BOLD}================================================================================"
 echo "                   OpenFriday Installation Completed Successfully!              "
 echo "================================================================================${RESET}"
 echo -e "You can now start OpenFriday using any of the following methods:"
 echo -e "  1. FreeDesktop App Menu: Search for '${BOLD}Friday${RESET}' in your desktop application launcher"
-echo -e "  2. Terminal Execution:   ${BOLD}bash scripts/run_linux.sh${RESET}"
-echo -e "  3. Hotkey / CLI:         ${BOLD}./scripts/run_linux.sh --listen${RESET}"
+echo -e "  2. Desktop UI (default): ${BOLD}bash scripts/run_linux.sh${RESET}"
+echo -e "  3. Bridge Daemon / CLI:  ${BOLD}bash scripts/run_linux.sh --daemon${RESET}  (or --cli / --status)"
+echo -e "  4. Permission Doctor:    ${BOLD}python3 scripts/check_permissions.py${RESET}"
 echo ""

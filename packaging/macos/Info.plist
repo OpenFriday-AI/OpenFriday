@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>OpenFriday</string>
+    <key>CFBundleDisplayName</key>
+    <string>OpenFriday Assistant</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.friday.assistant</string>
+    <key>CFBundleVersion</key>
+    <string>0.2.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.2.0</string>
+    <key>CFBundleExecutable</key>
+    <string>Friday</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>io.friday.assistant</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>OpenFriday uses the microphone for wake-word detection and voice commands.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>OpenFriday inspects the active screen to assist with visual desktop tasks.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OpenFriday sends Apple Events to automate desktop applications on your behalf.</string>
+</dict>
+</plist>

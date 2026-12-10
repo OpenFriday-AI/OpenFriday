@@ -21,8 +21,9 @@
 - **Multimodal by Design**: Powered by LiquidAI's `LFM3-Omni-2B` foundation model (`GGUF` + `mmproj`) supporting text, synchronized audio, and desktop screen capture.
 - **Cross-Platform IPC & Compositor Support**: Unified IPC layer supporting POSIX UNIX Domain Sockets, Freedesktop D-Bus on Linux, and `QLocalServer`/`QLocalSocket` / Windows Named Pipes, with native Wayland `startSystemMove()` and client-side drag fallback.
 - **Minimal Resource Footprint**: Operates with a dual GGUF pair consuming only **~1.29 GB on disk** (`LFM3-Omni-2B-Q4_K_M.gguf` + `mmproj-LFM3-Omni-2B-Q4_K_M.gguf`).
-- **Plan-and-Execute 1-by-1 Specialist Subagents & Safety Policy**: Decomposes single- and multi-domain requests into structured plans executed sequentially by 11 scoped specialist subagents (`FileOps`, `CodeAgent`, `EmailAgent`, `CalendarOps`, `DocWriter`, `BrowserAgent`, `MediaAgent`, `CommsAgent`, `DailyOps`, `SystemAgent`, `GuiAgent`) using native `LFM3-Omni-2B` `<tools>` prompting, a shared blackboard, deterministic auditing, and fail-closed `SafetyPolicy` + inline UI `ApprovalCard` gating (see [`friday_harness/README.md`](friday_harness/README.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
-- **Live Interface Reflection & Stop Control**: Typed `AgentEvent` telemetry drives real-time phase badges (`PLANNING`, `SUBAGENT`, `AUDITING`, `APPROVAL REQUIRED`), per-step specialist tags and timers, in-flight tool traces, interactive Approve/Deny confirmation cards, and a one-click `Stop` cancel button across both IPC (`bridge.py`) and in-process UI runs.
+- **Plan-and-Execute Specialist Subagents (15 Role Prompts) & Safety Policy**: Decomposes single- and multi-domain requests into structured plans executed sequentially by specialist subagents backed by 15 modular role prompts in `friday_harness/roles/` (`Orchestrator`, `WorkspaceAgent`, `SoftwareEngineer`, `EmailAgent`, `CalendarOps`, `DocWriter`, `WebAgent`, `WebResearch`, `MediaAgent`, `CommsAgent`, `DailyOps`, `SystemOps`, `ComputerAgent`, `PersonalAgent`, `Helper`) using native `LFM3-Omni-2B` `<tools>` prompting, a shared blackboard, deterministic auditing, and fail-closed `SafetyPolicy` + inline UI `ApprovalCard` gating (see [`friday_harness/README.md`](friday_harness/README.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
+- **Live Interface Reflection, Visual Overlay & Stop Control**: Typed `AgentEvent` telemetry—including structured overlay metadata (`subagent`, `action_name`, `target_point`, `target_rect`, `coordinate_space`)—drives real-time phase badges (`PLANNING`, `SUBAGENT`, `AUDITING`, `APPROVAL REQUIRED`), per-step specialist tags and timers, click-through `ActionHudOverlay` highlights/callouts, interactive Approve/Deny confirmation cards, and a one-click `Stop` cancel button across both IPC (`bridge.py`) and in-process UI runs.
+- **Metrics, Trajectory Recording & Thinking Mode**: Built-in `RunMetricsCollector` and `TrajectoryRecorder` emit per-run `metrics.json` (input/cache/reasoning/output tokens, TTFT, token-weighted decode TPS, tool buckets, provenance) and `trajectory.jsonl` logs, with optional `FRIDAY_THINKING=1` reasoning prefill and `scripts/summarize_metrics.py` / `scripts/verify_20_daily_tasks.py` evaluation tooling.
 - **Zero Cloud Dependencies**: 100% on-device inference via `llama.cpp` across GPU backends (Vulkan / Metal / Direct3D) and multi-threaded CPUs (AVX2 / AVX-VNNI / NEON).
 
 ---
@@ -77,50 +78,60 @@ OpenFriday uses `llama.cpp` for local hardware-accelerated inference:
 
 ---
 
-## One-Click Quickstart
+## One-Click Quickstart & Native Packages (v0.2)
 
 ### Prerequisites: `llama.cpp` Runtime
 
-To run local GGUF inference (beyond `simulation` mode), ensure `llama-server` / `llama-cli` (or `llama-cpp-python`) is available on your `PATH` or inside `lfm3_inference_engines/bin/`:
-- **macOS**: `brew install llama.cpp`
-- **Linux / Windows**: Install `llama.cpp` via your package manager, download a release build into `lfm3_inference_engines/bin/`, or install Python bindings (`pip install llama-cpp-python`).
+To run local GGUF inference (beyond `simulation` mode), OpenFriday auto-provisions `llama-server` during installation via `scripts/install_llama_cpp.py` (auto-detecting OS, architecture, and Vulkan / Metal / CUDA / CPU backends):
+```bash
+# Check detected platform/backend without downloading
+python3 scripts/install_llama_cpp.py --dry-run
+```
+You can also install `llama.cpp` manually (e.g., `brew install llama.cpp` on macOS, your Linux distro package manager, or placing `llama-server` in `lfm3_inference_engines/bin/`).
 
-### Linux (Debian, Ubuntu, Fedora, Arch, openSUSE)
+### Linux (Debian, Ubuntu, Fedora, Arch)
 
-1. **Install system dependencies, virtual environment & models:**
+1. **Install system dependencies, virtual environment, `llama-server` & models:**
    ```bash
    bash scripts/install_linux.sh
    ```
-2. **Launch OpenFriday:**
+2. **Launch OpenFriday (unified desktop UI by default):**
    ```bash
    bash scripts/run_linux.sh
-   # Or launch the desktop sidebar UI directly:
-   bash Interface/run.sh
+   # Or run the background bridge daemon / CLI directly:
+   bash scripts/run_linux.sh --daemon
+   bash scripts/run_linux.sh --cli --status
    ```
+3. **Native OS Packages**: Pre-built `.deb` (Debian/Ubuntu), `.rpm` (Fedora), and Arch `PKGBUILD` recipes are available under `packaging/` and published on GitHub Releases (`.github/workflows/release.yml`).
 
 ### macOS (Apple Silicon M1-M4 & Intel x86_64)
 
-1. **Install dependencies & download models:**
+1. **Install dependencies, `llama.cpp` & download models:**
    ```bash
    bash scripts/install_macos.sh
    ```
-2. **Launch OpenFriday:**
+2. **Launch OpenFriday (unified desktop UI by default):**
    ```bash
    bash scripts/run_macos.sh
+   # Optional daemon / CLI mode:
+   bash scripts/run_macos.sh --daemon
    ```
-   *Ensure Terminal/iTerm is granted Accessibility, Screen Recording, and Microphone permissions in System Settings -> Privacy & Security.*
+   *Native `.app` / `.dmg` bundles are built via `packaging/macos/build_dmg.sh` and published on GitHub Releases. Ensure OpenFriday (or Terminal/iTerm) is granted Accessibility, Screen Recording, and Microphone permissions in System Settings -> Privacy & Security.*
 
 ### Windows (Windows 10 / 11)
 
-1. **Install Python environment & models (PowerShell):**
+1. **Install Python environment, `llama-server` & models (PowerShell):**
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
    ```
-2. **Launch OpenFriday:**
+2. **Launch OpenFriday (unified desktop UI by default):**
    Double-click `scripts\run_windows.bat` or run:
    ```cmd
    scripts\run_windows.bat
+   REM Optional daemon / CLI mode:
+   scripts\run_windows.bat --daemon
    ```
+   *Native Windows Inno Setup `.exe` installers are defined in `packaging/windows/openfriday.iss` and published on GitHub Releases.*
 
 ---
 
@@ -163,17 +174,18 @@ python3 scripts/download_models.py --model-only backbone
 
 ```text
 OpenFriday/
-├── .github/                     # GitHub Actions CI matrix workflow & issue/PR templates
-├── Interface/                   # PyQt6/PySide6 OLED monochrome desktop sidebar & D-Bus service
+├── .github/                     # GitHub Actions CI & multi-OS Release workflows
+├── Interface/                   # PyQt6/PySide6 OLED monochrome desktop sidebar, ActionHudOverlay & D-Bus service
 │   ├── friday_ui/               # Core config, XDG paths, i18n, task model, UI widgets & waves
 │   ├── data/                    # Freedesktop .desktop, D-Bus .service, AppStream & SVG icon
 │   ├── interface.py             # Unified desktop UI entrypoint
 │   └── run.sh                   # Cross-venv Python Qt launcher
 ├── friday_bridge/               # Cross-platform IPC layer, wake-word DSP, Whisper STT & orchestrator
-├── friday_harness/              # TaskPlanner, 11 specialist subagents, AgentEvent bus, SafetyPolicy & tools
+├── friday_harness/              # TaskPlanner, 15 role prompts, specialist subagents, AgentEvent bus, metrics/trajectory & SafetyPolicy
 ├── lfm3_inference_engines/      # llama.cpp GGUF inference engine & benchmark runner
+├── packaging/                   # Native OS packaging (.deb, .rpm, Arch PKGBUILD, macOS .dmg, Windows Inno Setup)
 ├── models/                      # Local GGUF weights directory (gitignored)
-├── scripts/                     # OS installers/runners, model downloader & 20-task verifier
+├── scripts/                     # OS installers/runners, llama.cpp & model downloaders, metrics summary & 20-task verifier
 ├── tests/                       # Headless pytest unit, security & integration test suite
 ├── docs/                        # Benchmark notes and calibration documentation
 ├── bridge.py                    # Root bridge daemon CLI entrypoint

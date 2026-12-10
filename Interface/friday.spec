@@ -1,23 +1,47 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller Specification for Friday AI Assistant
-=================================================
-Builds standalone single-binary packages:
-- Windows: Friday.exe (windowed, no console window)
-- macOS: Friday.app bundle
-- Linux: Standalone binary executable
+PyInstaller Specification for OpenFriday AI Assistant (v0.2)
+==============================================================
+Builds self-contained standalone packages bundling:
+- Interface/friday_ui (PyQt6 desktop interface + data/icons)
+- friday_harness (agent loop, planner, tools, and roles/*.md)
+- friday_bridge (orchestrator, IPC, wake-word, CLI)
+- lfm3_inference_engines (llama.cpp engine wrappers)
+
+Outputs:
+- Windows: dist/Friday.exe (windowed, no console window)
+- macOS:   dist/Friday.app bundle
+- Linux:   dist/Friday standalone executable
 """
 
-import sys
 import os
+import sys
+
+try:
+    from PyInstaller.utils.hooks import collect_submodules
+except ImportError:
+    def collect_submodules(pkg):
+        return [pkg]
 
 block_cipher = None
+
+SPEC_DIR = os.path.abspath(SPECPATH) if 'SPECPATH' in globals() else os.path.abspath('.')
+REPO_ROOT = os.path.abspath(os.path.join(SPEC_DIR, '..'))
+
+# Ensure repo root is importable for collect_submodules
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+if SPEC_DIR not in sys.path:
+    sys.path.insert(0, SPEC_DIR)
+
+APP_VERSION = os.environ.get('OPENFRIDAY_VERSION', '0.2.0').lstrip('v')
 
 hidden_imports = [
     'PyQt6',
     'PyQt6.QtCore',
     'PyQt6.QtGui',
     'PyQt6.QtWidgets',
+    'PyQt6.QtSvg',
     'PySide6',
     'PySide6.QtCore',
     'PySide6.QtGui',
@@ -25,8 +49,12 @@ hidden_imports = [
     'friday_ui',
     'friday_ui.core',
     'friday_ui.core.config',
+    'friday_ui.core.conversation_history',
     'friday_ui.core.dbus_service',
+    'friday_ui.core.execution_control',
     'friday_ui.core.i18n',
+    'friday_ui.core.native_response',
+    'friday_ui.core.request_context',
     'friday_ui.core.state',
     'friday_ui.core.task_model',
     'friday_ui.core.workers',
@@ -34,15 +62,59 @@ hidden_imports = [
     'friday_ui.ui',
     'friday_ui.ui.acoustic_wave',
     'friday_ui.ui.action_hud',
+    'friday_ui.ui.approval_card',
     'friday_ui.ui.assistant_window',
+    'friday_ui.ui.desktop_components',
+    'friday_ui.ui.desktop_theme',
+    'friday_ui.ui.desktop_view',
+    'friday_ui.ui.desktop_window',
     'friday_ui.ui.harness_card',
     'friday_ui.ui.input_bar',
     'friday_ui.ui.settings_popover',
     'friday_ui.ui.task_tabs',
-    'friday_ui.ui.tray',
     'friday_ui.ui.theme_bridge',
+    'friday_ui.ui.tray',
     'friday_ui.ui.ui_chips',
+    'friday_harness',
+    'friday_harness.agent_loop',
+    'friday_harness.action_parser',
+    'friday_harness.auditor',
+    'friday_harness.computer',
+    'friday_harness.display',
+    'friday_harness.events',
+    'friday_harness.grounding',
+    'friday_harness.ledger',
+    'friday_harness.metrics',
+    'friday_harness.os_control',
+    'friday_harness.planner',
+    'friday_harness.prompt',
+    'friday_harness.prompt_builder',
+    'friday_harness.role_prompts',
+    'friday_harness.safety',
+    'friday_harness.subagents',
+    'friday_harness.tool_retriever',
+    'friday_harness.verifier',
+    'friday_bridge',
+    'friday_bridge.cli',
+    'friday_bridge.inference_connector',
+    'friday_bridge.interface_client',
+    'friday_bridge.ipc_channel',
+    'friday_bridge.orchestrator',
+    'friday_bridge.wake_word',
+    'friday_bridge.whisper_transcriber',
+    'lfm3_inference_engines',
+    'lfm3_inference_engines.engines',
+    'lfm3_inference_engines.engines.llamacpp_engine',
 ]
+
+for _pkg in ('friday_ui', 'friday_harness', 'friday_bridge', 'lfm3_inference_engines'):
+    try:
+        hidden_imports.extend(collect_submodules(_pkg))
+    except Exception:
+        pass
+
+# Deduplicate while preserving order
+hidden_imports = list(dict.fromkeys(hidden_imports))
 
 excludes = [
     'tkinter',
@@ -54,11 +126,29 @@ excludes = [
     'pandas',
 ]
 
+datas = [
+    (os.path.join(SPEC_DIR, 'data'), 'data'),
+    (os.path.join(REPO_ROOT, 'friday_harness', 'roles', '*.md'), os.path.join('friday_harness', 'roles')),
+]
+
+# Platform-specific icon resolution (optional when .ico / .icns are generated in CI)
+exe_icon = None
+bundle_icon = None
+if sys.platform == 'win32':
+    win_ico = os.path.join(SPEC_DIR, 'data', 'icons', 'io.friday.assistant.ico')
+    if os.path.isfile(win_ico):
+        exe_icon = win_ico
+elif sys.platform == 'darwin':
+    mac_icns = os.path.join(SPEC_DIR, 'data', 'icons', 'io.friday.assistant.icns')
+    if os.path.isfile(mac_icns):
+        exe_icon = mac_icns
+        bundle_icon = mac_icns
+
 a = Analysis(
-    ['interface.py'],
-    pathex=['.'],
+    [os.path.join(SPEC_DIR, 'interface.py')],
+    pathex=[SPEC_DIR, REPO_ROOT],
     binaries=[],
-    datas=[('data', 'data'), ('../friday_harness/roles/*.md', 'friday_harness/roles')],
+    datas=datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
@@ -80,6 +170,7 @@ exe = EXE(
     a.datas,
     [],
     name='Friday',
+    icon=exe_icon,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -98,15 +189,26 @@ if sys.platform == 'darwin':
     app = BUNDLE(
         exe,
         name='Friday.app',
-        icon=None,
+        icon=bundle_icon,
         bundle_identifier='io.friday.assistant',
         info_plist={
             'CFBundleName': 'Friday',
-            'CFBundleDisplayName': 'Friday Assistant',
+            'CFBundleDisplayName': 'OpenFriday Assistant',
             'CFBundleIdentifier': 'io.friday.assistant',
-            'CFBundleVersion': '1.0.0',
-            'CFBundleShortVersionString': '1.0.0',
-            'NSHighResolutionCapable': 'True',
-            'NSSupportsAutomaticGraphicsSwitching': 'True',
+            'CFBundleVersion': APP_VERSION,
+            'CFBundleShortVersionString': APP_VERSION,
+            'CFBundlePackageType': 'APPL',
+            'LSMinimumSystemVersion': '12.0',
+            'NSHighResolutionCapable': True,
+            'NSSupportsAutomaticGraphicsSwitching': True,
+            'NSMicrophoneUsageDescription': (
+                'OpenFriday uses the microphone for wake-word detection and voice commands.'
+            ),
+            'NSScreenCaptureUsageDescription': (
+                'OpenFriday inspects the active screen to assist with visual desktop tasks.'
+            ),
+            'NSAppleEventsUsageDescription': (
+                'OpenFriday sends Apple Events to automate desktop applications on your behalf.'
+            ),
         },
     )

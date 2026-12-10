@@ -1,0 +1,54 @@
+# Maintainer: OpenFriday Contributors <maintainers@openfriday.dev>
+pkgname=openfriday
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Offline-first multimodal desktop AI assistant with OLED sidebar UI and local GGUF inference"
+arch=('x86_64' 'aarch64')
+url="https://github.com/openfriday/openfriday"
+license=('MIT')
+depends=(
+    'python>=3.10'
+    'python-pyqt6'
+    'python-numpy'
+    'python-pillow'
+    'python-requests'
+    'portaudio'
+    'mesa'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'xcb-util-cursor'
+    'dbus'
+    'vulkan-icd-loader'
+)
+optdepends=(
+    'vulkan-tools: Vulkan GPU diagnostics'
+    'pipewire-pulse: PipeWire PulseAudio compatibility layer'
+    'llama.cpp: System-wide llama-server binary'
+    'python-openpyxl: Spreadsheet document generation'
+    'python-evdev: Native Wayland global hotkey support'
+)
+makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "${srcdir}/${pkgname}-${pkgver}"
+    python -m installer --destdir="${pkgdir}" dist/*.whl
+
+    install -Dm644 "Interface/data/io.friday.assistant.desktop" \
+        "${pkgdir}/usr/share/applications/io.friday.assistant.desktop"
+    install -Dm644 "Interface/data/icons/io.friday.assistant.svg" \
+        "${pkgdir}/usr/share/icons/hicolor/scalable/apps/io.friday.assistant.svg"
+    install -Dm644 "Interface/data/org.friday.Assistant.service" \
+        "${pkgdir}/usr/share/dbus-1/services/org.friday.Assistant.service"
+    if [ -f "Interface/data/io.friday.assistant.metainfo.xml" ]; then
+        install -Dm644 "Interface/data/io.friday.assistant.metainfo.xml" \
+            "${pkgdir}/usr/share/metainfo/io.friday.assistant.metainfo.xml"
+    fi
+    install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

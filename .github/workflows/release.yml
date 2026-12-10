@@ -1,0 +1,222 @@
+name: OpenFriday Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.2.0)'
+        required: false
+        default: '0.2.0'
+
+permissions:
+  contents: write
+
+env:
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  resolve-version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          else
+            VER="${{ github.event.inputs.version || '0.2.0' }}"
+            VER="${VER#v}"
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    name: Build Linux (.deb, .rpm, .tar.gz)
+    needs: resolve-version
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgl1 libegl1 libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0 \
+            libasound2-dev libportaudio2 portaudio19-dev pulseaudio-utils \
+            libdbus-1-dev mesa-vulkan-drivers rpm dpkg-dev
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build standalone Linux binary
+        run: |
+          python Interface/build_dist.py --version "${{ needs.resolve-version.outputs.version }}"
+
+      - name: Build Debian (.deb) package
+        run: |
+          bash packaging/debian/build_deb.sh \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --arch amd64 \
+            --binary Interface/dist/Friday \
+            --out-dir dist/packages
+
+      - name: Build Fedora/RHEL (.rpm) package
+        run: |
+          bash packaging/rpm/build_rpm.sh \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --binary Interface/dist/Friday \
+            --out-dir dist/packages
+
+      - name: Build portable Linux tarball (.tar.gz)
+        run: |
+          VER="${{ needs.resolve-version.outputs.version }}"
+          mkdir -p dist/packages "dist/tarball/openfriday-${VER}-linux-x86_64"
+          cp Interface/dist/Friday "dist/tarball/openfriday-${VER}-linux-x86_64/"
+          cp scripts/download_models.py scripts/install_llama_cpp.py LICENSE README.md \
+            "dist/tarball/openfriday-${VER}-linux-x86_64/"
+          tar -C dist/tarball -czf "dist/packages/openfriday-${VER}-linux-x86_64.tar.gz" \
+            "openfriday-${VER}-linux-x86_64"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/packages/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }} .dmg)
+    needs: resolve-version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+          - runner: macos-13
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install macOS system dependencies
+        run: |
+          brew install portaudio
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build macOS .app bundle
+        run: |
+          python Interface/build_dist.py --version "${{ needs.resolve-version.outputs.version }}"
+
+      - name: Package macOS .dmg
+        run: |
+          bash packaging/macos/build_dmg.sh \
+            --version "${{ needs.resolve-version.outputs.version }}" \
+            --arch "${{ matrix.arch }}" \
+            --app Interface/dist/Friday.app \
+            --out-dir dist/packages
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: dist/packages/*.dmg
+
+  build-windows:
+    name: Build Windows (PyInstaller + Inno Setup)
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build standalone Windows executable
+        run: |
+          python Interface/build_dist.py --version "${{ needs.resolve-version.outputs.version }}"
+
+      - name: Build Windows Inno Setup installer (.exe)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          }
+          iscc "/DMyAppVersion=${{ needs.resolve-version.outputs.version }}" packaging\windows\openfriday.iss
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/packages/*.exe
+
+  publish-release:
+    name: Generate SHA256SUMS & Publish Release
+    needs: [resolve-version, build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload checksummed release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: openfriday-release-bundle
+          path: release-assets/*
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: OpenFriday ${{ needs.resolve-version.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*

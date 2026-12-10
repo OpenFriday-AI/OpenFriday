@@ -1,0 +1,13 @@
+Package: openfriday
+Version: 0.2.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: OpenFriday Contributors <maintainers@openfriday.dev>
+Homepage: https://github.com/openfriday/openfriday
+Depends: libc6 (>= 2.31), libgl1, libegl1, libxkbcommon-x11-0, libxcb-cursor0, libportaudio2, libasound2 | libasound2t64, libdbus-1-3, pulseaudio-utils | pipewire-pulse, mesa-vulkan-drivers
+Recommends: vulkan-tools
+Description: OpenFriday — Offline-first multimodal desktop AI assistant
+ OpenFriday combines a native PyQt6 OLED monochrome desktop sidebar UI
+ with a local GGUF inference harness (llama.cpp), voice wake-word support,
+ and safe multi-agent desktop automation.

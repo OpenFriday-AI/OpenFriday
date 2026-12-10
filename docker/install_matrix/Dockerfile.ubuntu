@@ -1,0 +1,31 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    ca-certificates \
+    curl \
+    sudo \
+    xvfb \
+    xauth \
+    x11-utils \
+    dbus-x11 \
+    fonts-dejavu-core \
+    rsync \
+    procps \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create a non-root desktop test user with passwordless sudo
+RUN useradd -m -s /bin/bash -G sudo tester \
+    && echo "tester ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/tester \
+    && chmod 0440 /etc/sudoers.d/tester
+
+COPY verify_linux_install.sh /usr/local/bin/verify_linux_install.sh
+RUN chmod +x /usr/local/bin/verify_linux_install.sh
+
+USER tester
+WORKDIR /home/tester
+ENV DISTRO_NAME=ubuntu
+
+ENTRYPOINT ["/usr/local/bin/verify_linux_install.sh"]

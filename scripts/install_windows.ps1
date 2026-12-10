@@ -3,10 +3,19 @@
     OpenFriday AI Assistant — Windows One-Click Installer
 .DESCRIPTION
     Automated installation script for Windows 10/11. Configures Python >= 3.10,
-    creates an isolated virtual environment (.venv), installs required dependencies,
-    and downloads local foundation model weights.
+    creates an isolated virtual environment (.venv), installs required dependencies
+    and optional extras, provisions llama-server, downloads local foundation model
+    weights, and creates Start Menu and Desktop shortcuts.
 .PARAMETER SkipModels
     Skips the automated download of foundation models.
+.PARAMETER SkipLlama
+    Skips the automated llama.cpp (llama-server) binary provisioning.
+.PARAMETER WithVoice
+    Installs optional offline Whisper STT support (faster-whisper).
+.PARAMETER WithExtras
+    Installs all optional extras (faster-whisper, openpyxl).
+.PARAMETER NoShortcuts
+    Skips creating Start Menu and Desktop shortcuts.
 .PARAMETER PythonPath
     Explicit path to python.exe if not registered in system PATH.
 .PARAMETER Help
@@ -15,6 +24,10 @@
 
 param(
     [switch]$SkipModels,
+    [switch]$SkipLlama,
+    [switch]$WithVoice,
+    [switch]$WithExtras,
+    [switch]$NoShortcuts,
     [switch]$Help,
     [string]$PythonPath
 )
@@ -23,7 +36,11 @@ if ($Help) {
     Write-Host "Usage: powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1 [options]" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Options:"
+    Write-Host "  -WithVoice     Install optional offline Whisper STT (faster-whisper)"
+    Write-Host "  -WithExtras    Install all optional extras (faster-whisper, openpyxl)"
+    Write-Host "  -SkipLlama     Skip automatic llama.cpp (llama-server) provisioning"
     Write-Host "  -SkipModels    Skip the automatic foundation model download"
+    Write-Host "  -NoShortcuts   Skip creating Start Menu and Desktop shortcuts"
     Write-Host "  -PythonPath    Specify custom path to python.exe"
     Write-Host "  -Help          Show this help message"
     exit 0
@@ -66,6 +83,7 @@ if ($PythonPath -and (Test-Path $PythonPath)) {
 if (-not $PythonCmd) {
     # Probe py launcher candidates
     $candidates = @(
+        @("py", "-3.13"),
         @("py", "-3.12"),
         @("py", "-3.11"),
         @("py", "-3.10"),
@@ -95,7 +113,7 @@ if (-not $PythonCmd) {
     Write-Host "[ERROR] Python 3.10 or higher is required but was not found on your system." -ForegroundColor Red
     Write-Host ""
     Write-Host "Please install Python >= 3.10 using one of the following methods:" -ForegroundColor Yellow
-    Write-Host "  1. Windows Package Manager: winget install Python.Python.3.10" -ForegroundColor Yellow
+    Write-Host "  1. Windows Package Manager: winget install Python.Python.3.11" -ForegroundColor Yellow
     Write-Host "  2. Official Download:       https://www.python.org/downloads/" -ForegroundColor Yellow
     Write-Host "  (Ensure 'Add python.exe to PATH' is checked during installation)" -ForegroundColor Yellow
     exit 1
@@ -142,14 +160,52 @@ if (Test-Path (Join-Path $RootDir "requirements.txt")) {
     & $VenvPy -m pip install --quiet "PyQt6>=6.5.0" sounddevice numpy pyautogui pyperclip Pillow requests pywin32 pywinctl
 }
 
+if ($WithExtras) {
+    Write-Host "  Installing optional extras (faster-whisper, openpyxl)..."
+    try {
+        & $VenvPy -m pip install "faster-whisper>=1.0.0" "openpyxl>=3.1.0"
+    } catch {
+        Write-Host "[WARNING] One or more optional extras failed to install. Core features remain available." -ForegroundColor Yellow
+    }
+} elseif ($WithVoice) {
+    Write-Host "  Installing optional voice extra (faster-whisper)..."
+    try {
+        & $VenvPy -m pip install "faster-whisper>=1.0.0"
+    } catch {
+        Write-Host "[WARNING] faster-whisper failed to install. Core features remain available." -ForegroundColor Yellow
+    }
+}
+
 Write-Host "[OK] Dependencies installed successfully." -ForegroundColor Green
 
 # ------------------------------------------------------------------------------
-# 4. Model Weights Downloader Hook
+# 4. llama.cpp (llama-server) Provisioning
+# ------------------------------------------------------------------------------
+if (-not $SkipLlama) {
+    Write-Host ""
+    Write-Host "Step 4: Checking / provisioning llama.cpp (llama-server)..." -ForegroundColor Cyan
+    $LlamaInstaller = Join-Path $RootDir "scripts\install_llama_cpp.py"
+    if (Test-Path $LlamaInstaller) {
+        try {
+            & $VenvPy $LlamaInstaller
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "[WARNING] llama-server provisioning returned code $LASTEXITCODE. You can retry with: .\.venv\Scripts\python.exe scripts\install_llama_cpp.py" -ForegroundColor Yellow
+            }
+        } catch {
+            Write-Host "[WARNING] llama-server provisioning encountered an error (non-fatal): $_" -ForegroundColor Yellow
+        }
+    }
+} else {
+    Write-Host ""
+    Write-Host "Step 4: Skipping llama.cpp provisioning (-SkipLlama specified)." -ForegroundColor Yellow
+}
+
+# ------------------------------------------------------------------------------
+# 5. Model Weights Downloader Hook
 # ------------------------------------------------------------------------------
 if (-not $SkipModels) {
     Write-Host ""
-    Write-Host "Step 4: Checking and downloading AI model weights..." -ForegroundColor Cyan
+    Write-Host "Step 5: Checking and downloading AI model weights..." -ForegroundColor Cyan
     $DownloaderScript = Join-Path $RootDir "scripts\download_models.py"
     & $VenvPy $DownloaderScript
     if ($LASTEXITCODE -ne 0) {
@@ -157,18 +213,60 @@ if (-not $SkipModels) {
     }
 } else {
     Write-Host ""
-    Write-Host "Step 4: Skipping model download (-SkipModels specified)." -ForegroundColor Yellow
+    Write-Host "Step 5: Skipping model download (-SkipModels specified)." -ForegroundColor Yellow
 }
 
 # ------------------------------------------------------------------------------
-# 5. Completion Summary
+# 6. Start Menu & Desktop Shortcuts (Non-Fatal)
 # ------------------------------------------------------------------------------
+if (-not $NoShortcuts) {
+    Write-Host ""
+    Write-Host "Step 6: Creating Start Menu and Desktop shortcuts..." -ForegroundColor Cyan
+    try {
+        $WshShell = New-Object -ComObject WScript.Shell
+        $RunBat = Join-Path $RootDir "scripts\run_windows.bat"
+
+        $StartMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+        if (Test-Path $StartMenuDir) {
+            $StartShortcut = $WshShell.CreateShortcut((Join-Path $StartMenuDir "OpenFriday.lnk"))
+            $StartShortcut.TargetPath = $RunBat
+            $StartShortcut.WorkingDirectory = $RootDir
+            $StartShortcut.Description = "OpenFriday AI Desktop Assistant"
+            $StartShortcut.Save()
+            Write-Host "[OK] Created Start Menu shortcut." -ForegroundColor Green
+        }
+
+        $DesktopDir = [Environment]::GetFolderPath("Desktop")
+        if ($DesktopDir -and (Test-Path $DesktopDir)) {
+            $DeskShortcut = $WshShell.CreateShortcut((Join-Path $DesktopDir "OpenFriday.lnk"))
+            $DeskShortcut.TargetPath = $RunBat
+            $DeskShortcut.WorkingDirectory = $RootDir
+            $DeskShortcut.Description = "OpenFriday AI Desktop Assistant"
+            $DeskShortcut.Save()
+            Write-Host "[OK] Created Desktop shortcut." -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "[WARNING] Could not create Windows shortcuts (non-fatal): $_" -ForegroundColor Yellow
+    }
+}
+
+# ------------------------------------------------------------------------------
+# 7. Permission Doctor & Completion Summary
+# ------------------------------------------------------------------------------
+$PermScript = Join-Path $RootDir "scripts\check_permissions.py"
+if (Test-Path $PermScript) {
+    try {
+        & $VenvPy $PermScript
+    } catch {}
+}
+
 Write-Host ""
 Write-Host "================================================================================" -ForegroundColor Green
 Write-Host "                   OpenFriday Installation Completed Successfully!              " -ForegroundColor Green
 Write-Host "================================================================================" -ForegroundColor Green
 Write-Host ""
 Write-Host "To start OpenFriday:" -ForegroundColor Cyan
-Write-Host "  • Double-click: scripts\run_windows.bat" -ForegroundColor White
-Write-Host "  • Or run:       .\.venv\Scripts\python.exe bridge.py" -ForegroundColor White
+Write-Host "  • Desktop / Start Menu: OpenFriday shortcut" -ForegroundColor White
+Write-Host "  • Desktop UI (default): scripts\run_windows.bat" -ForegroundColor White
+Write-Host "  • Bridge Daemon / CLI:  scripts\run_windows.bat --daemon" -ForegroundColor White
 Write-Host ""

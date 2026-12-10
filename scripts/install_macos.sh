@@ -22,6 +22,10 @@ cd "$ROOT_DIR"
 
 SKIP_MODELS=false
 SKIP_BREW=false
+SKIP_LLAMA=false
+WITH_VOICE=false
+WITH_EXTRAS=false
+CREATE_APP_LAUNCHER=true
 
 for arg in "$@"; do
     case "$arg" in
@@ -31,13 +35,30 @@ for arg in "$@"; do
         --skip-brew)
             SKIP_BREW=true
             ;;
+        --skip-llama)
+            SKIP_LLAMA=true
+            ;;
+        --with-voice)
+            WITH_VOICE=true
+            ;;
+        --with-extras)
+            WITH_EXTRAS=true
+            WITH_VOICE=true
+            ;;
+        --no-app-bundle)
+            CREATE_APP_LAUNCHER=false
+            ;;
         -h|--help)
             echo "Usage: bash scripts/install_macos.sh [options]"
             echo ""
             echo "Options:"
-            echo "  --skip-models   Do not automatically run model downloader"
-            echo "  --skip-brew     Skip Homebrew system dependencies installation"
-            echo "  -h, --help      Show this help message and exit"
+            echo "  --with-voice      Install optional offline Whisper STT (faster-whisper)"
+            echo "  --with-extras     Install all optional extras (faster-whisper, openpyxl)"
+            echo "  --skip-llama      Skip automatic llama.cpp (llama-server) provisioning"
+            echo "  --skip-models     Do not automatically run model downloader"
+            echo "  --skip-brew       Skip Homebrew system dependencies installation"
+            echo "  --no-app-bundle   Skip creating ~/Applications/OpenFriday.app launcher"
+            echo "  -h, --help        Show this help message and exit"
             exit 0
             ;;
         *)
@@ -63,10 +84,8 @@ OS_VERSION="$(sw_vers -productVersion 2>/dev/null || echo "Unknown")"
 echo -e "  Architecture:  ${BOLD}${ARCH}${RESET}"
 echo -e "  macOS Version: ${BOLD}${OS_VERSION}${RESET}"
 
-IS_APPLE_SILICON=false
 if [ "$ARCH" = "arm64" ]; then
-    IS_APPLE_SILICON=true
-    echo -e "  Hardware Type: ${GREEN}Apple Silicon (M-Series SoC with Metal hardware acceleration)${RESET}"
+    echo -e "  Hardware Type: ${GREEN}Apple Silicon (M-Series SoC with Metal GPU acceleration)${RESET}"
 else
     echo -e "  Hardware Type: Intel x86_64"
 fi
@@ -79,10 +98,12 @@ echo -e "\n${CYAN}Step 2: Checking Homebrew package manager...${RESET}"
 BREW_BIN=""
 if command -v brew &>/dev/null; then
     BREW_BIN="$(command -v brew)"
-elif [ -f "/opt/homebrew/bin/brew" ]; then
+elif [ "$ARCH" = "arm64" ] && [ -x "/opt/homebrew/bin/brew" ]; then
     BREW_BIN="/opt/homebrew/bin/brew"
-elif [ -f "/usr/local/bin/brew" ]; then
+elif [ -x "/usr/local/bin/brew" ]; then
     BREW_BIN="/usr/local/bin/brew"
+elif [ -x "/opt/homebrew/bin/brew" ]; then
+    BREW_BIN="/opt/homebrew/bin/brew"
 fi
 
 if [ -n "$BREW_BIN" ]; then
@@ -90,16 +111,16 @@ if [ -n "$BREW_BIN" ]; then
     if [ "$SKIP_BREW" = false ]; then
         BREW_PKGS=(portaudio ffmpeg cmake)
         HAS_COMPAT_PY=false
-        for pycand in python3.12 python3.11 python3.10 python3; do
+        for pycand in python3.13 python3.12 python3.11 python3.10 python3; do
             if command -v "$pycand" &>/dev/null && "$pycand" -c "import sys; exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
                 HAS_COMPAT_PY=true
                 break
             fi
         done
         if [ "$HAS_COMPAT_PY" = false ]; then
-            BREW_PKGS+=(python@3.10)
+            BREW_PKGS+=(python@3.11)
         fi
-        echo "  Installing required development dependencies (${BREW_PKGS[*]})..."
+        echo "  Installing required system dependencies (${BREW_PKGS[*]})..."
         "$BREW_BIN" install "${BREW_PKGS[@]}" || {
             echo -e "${YELLOW}  Warning: Homebrew install returned non-zero. Continuing...${RESET}"
         }
@@ -116,16 +137,19 @@ fi
 echo -e "\n${CYAN}Step 3: Verifying Python installation...${RESET}"
 
 PYTHON_BIN=""
-# Check Homebrew Python paths first, then system paths
-BREW_PY310=""
+BREW_PY_CANDIDATES=()
 if [ -n "$BREW_BIN" ]; then
     BREW_PREFIX="$("$BREW_BIN" --prefix 2>/dev/null || true)"
-    if [ -n "$BREW_PREFIX" ] && [ -x "$BREW_PREFIX/opt/python@3.10/bin/python3.10" ]; then
-        BREW_PY310="$BREW_PREFIX/opt/python@3.10/bin/python3.10"
+    if [ -n "$BREW_PREFIX" ]; then
+        BREW_PY_CANDIDATES+=(
+            "$BREW_PREFIX/opt/python@3.12/bin/python3.12"
+            "$BREW_PREFIX/opt/python@3.11/bin/python3.11"
+            "$BREW_PREFIX/opt/python@3.10/bin/python3.10"
+        )
     fi
 fi
 
-for candidate in "$BREW_PY310" python3.12 python3.11 python3.10 python3; do
+for candidate in "${BREW_PY_CANDIDATES[@]}" python3.13 python3.12 python3.11 python3.10 python3; do
     if [ -n "$candidate" ] && command -v "$candidate" &>/dev/null; then
         if "$candidate" -c "import sys; exit(0 if sys.version_info >= (3, 10) else 1)" 2>/dev/null; then
             PYTHON_BIN="$(command -v "$candidate")"
@@ -136,7 +160,7 @@ done
 
 if [ -z "$PYTHON_BIN" ]; then
     echo -e "${RED}${BOLD}Error: Python 3.10 or higher is required but was not found.${RESET}"
-    echo "Please install Python 3.10 via: brew install python@3.10"
+    echo "Please install Python 3.11 via: brew install python@3.11"
     exit 1
 fi
 
@@ -162,50 +186,137 @@ VENV_PY="$VENV_DIR/bin/python3"
 echo "  Upgrading pip, setuptools, and wheel..."
 "$VENV_PY" -m pip install --quiet --upgrade pip setuptools wheel
 
-echo "  Installing OpenFriday dependencies..."
+echo "  Installing OpenFriday core dependencies..."
 if [ -f "$ROOT_DIR/requirements.txt" ]; then
     "$VENV_PY" -m pip install -r "$ROOT_DIR/requirements.txt"
 else
     "$VENV_PY" -m pip install --quiet "PyQt6>=6.5.0" sounddevice numpy pyautogui pyperclip Pillow requests pywinctl
 fi
 
-if ! command -v llama-server &>/dev/null && [ ! -x "$ROOT_DIR/lfm3_inference_engines/bin/llama-server" ]; then
-    echo -e "${YELLOW}  Note: For local llama.cpp Metal GPU inference on macOS, install llama.cpp:${RESET}"
-    echo "    brew install llama.cpp"
+if [ "$WITH_EXTRAS" = true ]; then
+    echo "  Installing optional extras (faster-whisper, openpyxl)..."
+    "$VENV_PY" -m pip install "faster-whisper>=1.0.0" "openpyxl>=3.1.0" || {
+        echo -e "${YELLOW}  Warning: One or more optional extras failed to install. Core features remain available.${RESET}"
+    }
+elif [ "$WITH_VOICE" = true ]; then
+    echo "  Installing optional voice extra (faster-whisper)..."
+    "$VENV_PY" -m pip install "faster-whisper>=1.0.0" || {
+        echo -e "${YELLOW}  Warning: faster-whisper failed to install. Core features remain available.${RESET}"
+    }
 fi
 
-echo -e "${GREEN}[OK] Dependencies installed.${RESET}"
+echo -e "${GREEN}[OK] Python dependencies installed.${RESET}"
 
 # ------------------------------------------------------------------------------
-# 5. Model Weights Downloader Hook
+# 5. llama.cpp (llama-server) Provisioning
+# ------------------------------------------------------------------------------
+if [ "$SKIP_LLAMA" = false ]; then
+    echo -e "\n${CYAN}Step 5: Checking / provisioning llama.cpp (llama-server)...${RESET}"
+    if command -v llama-server &>/dev/null || [ -x "$ROOT_DIR/lfm3_inference_engines/bin/llama-server" ]; then
+        echo -e "${GREEN}[OK] llama-server is already installed.${RESET}"
+    elif [ -n "$BREW_BIN" ] && [ "$SKIP_BREW" = false ]; then
+        echo "  Installing llama.cpp via Homebrew (Metal-accelerated)..."
+        if "$BREW_BIN" install llama.cpp; then
+            echo -e "${GREEN}[OK] llama.cpp installed via Homebrew.${RESET}"
+        elif [ -f "$ROOT_DIR/scripts/install_llama_cpp.py" ]; then
+            echo -e "${YELLOW}  Homebrew install failed; falling back to install_llama_cpp.py...${RESET}"
+            "$VENV_PY" "$ROOT_DIR/scripts/install_llama_cpp.py" || {
+                echo -e "${YELLOW}  Warning: llama-server provisioning did not complete. Run 'brew install llama.cpp' manually.${RESET}"
+            }
+        fi
+    elif [ -f "$ROOT_DIR/scripts/install_llama_cpp.py" ]; then
+        "$VENV_PY" "$ROOT_DIR/scripts/install_llama_cpp.py" || {
+            echo -e "${YELLOW}  Warning: llama-server provisioning did not complete. Run 'brew install llama.cpp' manually.${RESET}"
+        }
+    fi
+else
+    echo -e "\n${YELLOW}Step 5: Skipping llama.cpp provisioning (--skip-llama).${RESET}"
+fi
+
+# ------------------------------------------------------------------------------
+# 6. Clickable ~/Applications/OpenFriday.app Launcher Wrapper (Optional/Non-Fatal)
+# ------------------------------------------------------------------------------
+if [ "$CREATE_APP_LAUNCHER" = true ]; then
+    echo -e "\n${CYAN}Step 6: Creating ~/Applications/OpenFriday.app launcher...${RESET}"
+    APP_DIR="$HOME/Applications/OpenFriday.app"
+    if mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" 2>/dev/null; then
+        cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>OpenFriday</string>
+    <key>CFBundleDisplayName</key>
+    <string>OpenFriday Assistant</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.friday.assistant</string>
+    <key>CFBundleVersion</key>
+    <string>0.2.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.2.0</string>
+    <key>CFBundleExecutable</key>
+    <string>OpenFriday</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>OpenFriday uses the microphone for wake-word detection and voice queries.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>OpenFriday inspects the active screen to assist with visual desktop tasks.</string>
+</dict>
+</plist>
+PLIST
+        cat > "$APP_DIR/Contents/MacOS/OpenFriday" <<LAUNCHER
+#!/usr/bin/env bash
+export PATH="/opt/homebrew/bin:/usr/local/bin:\$PATH"
+exec bash "$ROOT_DIR/scripts/run_macos.sh" "\$@"
+LAUNCHER
+        chmod +x "$APP_DIR/Contents/MacOS/OpenFriday" || true
+        echo -e "${GREEN}[OK] Created clickable launcher: $APP_DIR${RESET}"
+    else
+        echo -e "${YELLOW}  Warning: Could not create $APP_DIR (non-fatal).${RESET}"
+    fi
+fi
+
+# ------------------------------------------------------------------------------
+# 7. Model Weights Downloader Hook
 # ------------------------------------------------------------------------------
 if [ "$SKIP_MODELS" = false ]; then
-    echo -e "\n${CYAN}Step 5: Checking and downloading AI foundation weights...${RESET}"
+    echo -e "\n${CYAN}Step 7: Checking and downloading AI foundation weights...${RESET}"
     "$VENV_PY" "$ROOT_DIR/scripts/download_models.py"
 else
-    echo -e "\n${YELLOW}Step 5: Skipping model download (--skip-models).${RESET}"
+    echo -e "\n${YELLOW}Step 7: Skipping model download (--skip-models).${RESET}"
 fi
 
 # ------------------------------------------------------------------------------
-# 6. macOS Permissions Guidance
+# 8. macOS Permissions Guidance
 # ------------------------------------------------------------------------------
 echo -e "\n${YELLOW}${BOLD}================================================================================"
 echo "                 IMPORTANT: macOS Security & Privacy Permissions                "
 echo "================================================================================${RESET}"
 echo -e "To allow OpenFriday to perform desktop automation, voice listening, and hotkeys:"
 echo -e "  1. Open ${BOLD}System Settings -> Privacy & Security${RESET}"
-echo -e "  2. Select ${BOLD}Accessibility${RESET} and ensure your Terminal / iTerm2 is enabled"
-echo -e "  3. Select ${BOLD}Screen Recording${RESET} and ensure your Terminal / iTerm2 is enabled"
+echo -e "  2. Select ${BOLD}Accessibility${RESET} and enable OpenFriday / Terminal / iTerm2"
+echo -e "  3. Select ${BOLD}Screen Recording${RESET} and enable OpenFriday / Terminal / iTerm2"
 echo -e "  4. Select ${BOLD}Microphone${RESET} and grant access when prompted on initial launch"
 
 # ------------------------------------------------------------------------------
-# 7. Finalize Executable Permissions
+# 9. Finalize Executable Permissions
 # ------------------------------------------------------------------------------
 chmod +x "$ROOT_DIR/scripts/"*.sh "$ROOT_DIR/scripts/"*.py 2>/dev/null || true
+if [ -f "$ROOT_DIR/scripts/check_permissions.py" ]; then
+    "$VENV_PY" "$ROOT_DIR/scripts/check_permissions.py" || true
+fi
 
 echo -e "\n${GREEN}${BOLD}================================================================================"
 echo "                   OpenFriday Installation Completed Successfully!              "
 echo "================================================================================${RESET}"
-echo -e "To start OpenFriday, run:"
-echo -e "    ${BOLD}bash scripts/run_macos.sh${RESET}"
+echo -e "To start OpenFriday:"
+echo -e "  • Double-click:  ${BOLD}~/Applications/OpenFriday.app${RESET}"
+echo -e "  • Desktop UI:    ${BOLD}bash scripts/run_macos.sh${RESET}"
+echo -e "  • Bridge / CLI:  ${BOLD}bash scripts/run_macos.sh --daemon${RESET}"
 echo ""

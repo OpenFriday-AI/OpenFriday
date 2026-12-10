@@ -15,29 +15,68 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-set "NEED_DOWNLOAD=0"
-if not exist "models\LFM3-Omni-2B-GGUF\LFM3-Omni-2B-Q4_K_M.gguf" set "NEED_DOWNLOAD=1"
-if not exist "models\LFM3-Omni-2B-GGUF\mmproj-LFM3-Omni-2B-Q4_K_M.gguf" set "NEED_DOWNLOAD=1"
-if "!NEED_DOWNLOAD!"=="1" (
-    echo [WARNING] Model weights not found in models\LFM3-Omni-2B-GGUF\.
-    echo Running model downloader...
-    ".venv\Scripts\python.exe" scripts\download_models.py
-    if !errorlevel! neq 0 (
-        echo [ERROR] Model download failed!
-        pause
-        exit /b 1
+set "LAUNCH_MODE=ui"
+set "SKIP_MODEL_CHECK=0"
+set "FORWARD_ARGS="
+
+for %%A in (%*) do (
+    if /I "%%~A"=="--daemon" (
+        set "LAUNCH_MODE=bridge"
+    ) else if /I "%%~A"=="--cli" (
+        set "LAUNCH_MODE=bridge"
+    ) else if /I "%%~A"=="--status" (
+        set "LAUNCH_MODE=bridge"
+        set "SKIP_MODEL_CHECK=1"
+        set "FORWARD_ARGS=!FORWARD_ARGS! %%A"
+    ) else if /I "%%~A"=="--prompt" (
+        set "LAUNCH_MODE=bridge"
+        set "FORWARD_ARGS=!FORWARD_ARGS! %%A"
+    ) else if /I "%%~A"=="--help" (
+        set "SKIP_MODEL_CHECK=1"
+        set "FORWARD_ARGS=!FORWARD_ARGS! %%A"
+    ) else if /I "%%~A"=="-h" (
+        set "SKIP_MODEL_CHECK=1"
+        set "FORWARD_ARGS=!FORWARD_ARGS! %%A"
+    ) else (
+        set "FORWARD_ARGS=!FORWARD_ARGS! %%A"
     )
 )
 
-echo Launching OpenFriday Assistant...
-set "PYTHONPATH=%CD%;%PYTHONPATH%"
+if "!SKIP_MODEL_CHECK!"=="0" (
+    set "NEED_DOWNLOAD=0"
+    if not exist "models\LFM3-Omni-2B-GGUF\LFM3-Omni-2B-Q4_K_M.gguf" set "NEED_DOWNLOAD=1"
+    if not exist "models\LFM3-Omni-2B-GGUF\mmproj-LFM3-Omni-2B-Q4_K_M.gguf" set "NEED_DOWNLOAD=1"
+    if "!NEED_DOWNLOAD!"=="1" (
+        echo [WARNING] Model weights not found in models\LFM3-Omni-2B-GGUF\.
+        echo Running model downloader...
+        ".venv\Scripts\python.exe" scripts\download_models.py
+        if !errorlevel! neq 0 (
+            echo [ERROR] Model download failed!
+            pause
+            exit /b 1
+        )
+    )
+)
 
-if exist "bridge.py" (
-    ".venv\Scripts\python.exe" bridge.py %*
+set "PYTHONPATH=%CD%;%CD%\Interface;%PYTHONPATH%"
+
+if /I "!LAUNCH_MODE!"=="bridge" (
+    if exist "bridge.py" (
+        echo Launching OpenFriday Bridge / CLI...
+        ".venv\Scripts\python.exe" bridge.py !FORWARD_ARGS!
+    ) else (
+        echo [ERROR] bridge.py was not found!
+        pause
+        exit /b 1
+    )
 ) else if exist "Interface\interface.py" (
-    ".venv\Scripts\python.exe" Interface\interface.py %*
+    echo Launching OpenFriday Desktop UI...
+    ".venv\Scripts\python.exe" Interface\interface.py !FORWARD_ARGS!
+) else if exist "bridge.py" (
+    echo Launching OpenFriday Bridge...
+    ".venv\Scripts\python.exe" bridge.py !FORWARD_ARGS!
 ) else (
-    echo [ERROR] Neither bridge.py nor Interface\interface.py was found!
+    echo [ERROR] Neither Interface\interface.py nor bridge.py was found!
     pause
     exit /b 1
 )
