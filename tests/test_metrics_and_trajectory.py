@@ -186,7 +186,7 @@ def test_run_metrics_collector_usage_and_flush(tmp_path: Path):
         "output": 65,
         "total": 265,  # 165 + (80+20)
         "ttft_sec": 0.25,
-        "tokens_per_sec": 50.0,
+        "tokens_per_sec": 44.5565,  # token-weighted avg: 65 / (45/42.5 + 20/50.0)
     }
     assert data["tools"] == {
         "computer_use": 1,
@@ -280,3 +280,57 @@ def test_estimate_think_tokens_variants():
 
     # Tiny non-empty reasoning (< 4 chars) still counts as 1 token
     assert _estimate_think_tokens("<think>ok</think>") == 1
+
+    # Prompt-opened <think> truncated before </think> (prefill_think=True)
+    assert _estimate_think_tokens("123456789012", prefill_think=False) == 0
+    assert _estimate_think_tokens("123456789012", prefill_think=True) == 3
+
+
+def test_metrics_extract_usage_clamps_reasoning_and_reads_timings_cache_and_flat_engine():
+    from friday_harness.metrics import (
+        extract_response_usage,
+        normalize_prefilled_assistant_text,
+    )
+
+    collector = RunMetricsCollector(run_id="run_edge_1", enabled=True)
+
+    # 1. Truncated prompt-opened thinking where char/4 heuristic exceeds output tokens -> clamped to output
+    collector.record_usage(
+        {"prompt_tokens": 100, "completion_tokens": 10, "timings": {"cache_n": 42}},
+        assistant_text="A" * 200,  # 200 // 4 = 50, clamped to 10
+        prefill_think=True,
+    )
+    assert collector.tokens["cache"] == 42
+    assert collector.tokens["reasoning"] == 10
+    assert collector.tokens["output"] == 10
+
+    # 2. Flat LlamaCppEngine response (no nested "usage" key)
+    flat_resp = {
+        "text": "<think>12345678</think>Done",
+        "prompt_tokens": 90,
+        "completion_tokens": 15,
+        "total_tokens": 105,
+        "prefill_latency_sec": 0.12,
+        "decode_tokens_per_sec": 60.0,
+    }
+    extracted = extract_response_usage(flat_resp)
+    assert extracted is not None
+    collector.record_usage(extracted, assistant_text=flat_resp["text"])
+    assert collector.tokens["input"] == 190
+    assert collector.tokens["output"] == 25
+    assert collector.tokens["total"] == 215
+    assert collector.tokens["reasoning"] == 12  # 10 + 2
+    assert collector.tokens["ttft_sec"] == 0.12
+    assert collector.tokens["tokens_per_sec"] == 60.0
+
+    # 3. normalize_prefilled_assistant_text handles closed, truncated, already-tagged, and empty
+    assert normalize_prefilled_assistant_text("", prefill_tag="think") == ""
+    assert normalize_prefilled_assistant_text("step 1\n</think>\n<tool_call/>", prefill_tag="think") == (
+        "<think>\nstep 1\n</think>\n<tool_call/>"
+    )
+    assert normalize_prefilled_assistant_text("truncated reasoning", prefill_tag="think") == (
+        "<think>\ntruncated reasoning"
+    )
+    assert normalize_prefilled_assistant_text("<think>already</think>ok", prefill_tag="think") == (
+        "<think>already</think>ok"
+    )

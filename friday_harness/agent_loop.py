@@ -29,9 +29,19 @@ from .metrics import (
     RunMetricsCollector,
     TrajectoryRecorder,
     classify_task_category,
+    extract_response_usage,
+    is_thinking_enabled,
     normalize_failure_reason,
+    normalize_prefilled_assistant_text,
 )
-from .events import AgentEvent, AgentEventEmitter, AgentEventType, AgentPhase
+from .events import (
+    AgentEvent,
+    AgentEventEmitter,
+    AgentEventType,
+    AgentPhase,
+    attach_overlay_metadata,
+    build_overlay_metadata,
+)
 from .planner import PlanStep, PlanStepStatus, TaskPlan, TaskPlanner, _clean_title
 from .subagents import SharedBlackboard, SubAgentRegistry, SubAgentRunner, SubAgentStepResult
 from .verifier import VerificationSubAgent
@@ -123,13 +133,20 @@ class FridayAgentLoop:
         adapter_id = getattr(self.inference, "adapter_id", None) or os.environ.get("FRIDAY_ADAPTER_ID")
         quantization = getattr(self.inference, "quantization", None) or os.environ.get("FRIDAY_QUANTIZATION")
         loop_cd = os.environ.get("FRIDAY_LOOP_CD")
+        raw_loop_depth = os.environ.get("FRIDAY_LOOP_DEPTH")
+        resolved_loop_depth = loop_depth
+        if raw_loop_depth is not None and raw_loop_depth.strip() != "":
+            try:
+                resolved_loop_depth = int(raw_loop_depth.strip())
+            except ValueError:
+                pass
         prompt_hash = hashlib.sha256(str(task_text or "").encode("utf-8")).hexdigest()[:16] if task_text else None
         resolved_category = category or classify_task_category(role=role, task_text=task_text)
         return RunMetricsCollector(
             run_id=run_id,
             model_id=str(model_id) if model_id is not None else None,
             adapter_id=str(adapter_id) if adapter_id is not None else None,
-            loop_depth=loop_depth,
+            loop_depth=resolved_loop_depth,
             quantization=str(quantization) if quantization is not None else None,
             loop_cd=str(loop_cd) if loop_cd is not None else None,
             prompt_hash=prompt_hash,
@@ -553,6 +570,7 @@ class FridayAgentLoop:
                         logger.debug(f"MEA loop screen capture note: {e}")
 
                 # 2. Build Hermes-tiered ChatML prompt
+                thinking_on = is_thinking_enabled()
                 use_prefill = self.use_thought_prefill if prefill_thought is None else bool(prefill_thought)
                 full_prompt = self.prompt_builder.build_chatml_messages(
                     contract=contract,
@@ -560,6 +578,7 @@ class FridayAgentLoop:
                     dialogue_history=dialogue_history,
                     observation=observation_feedback,
                     prefill_thought=use_prefill,
+                    thinking_mode=thinking_on,
                 )
 
                 # 3. Model inference step (Executor)
@@ -568,6 +587,8 @@ class FridayAgentLoop:
                     if max_new_tokens is not None
                     else self.max_new_tokens
                 )
+                if thinking_on:
+                    eff_max_new_tokens = max(eff_max_new_tokens, 512)
                 res = self.inference.generate(
                     prompt=full_prompt,
                     max_new_tokens=eff_max_new_tokens,
@@ -582,10 +603,15 @@ class FridayAgentLoop:
                 final_text = step_raw_text
                 metrics.record_round(1)
                 metrics.record_usage(
-                    res.get("usage") if isinstance(res, dict) else None,
+                    extract_response_usage(res),
                     assistant_text=step_raw_text,
+                    prefill_think=thinking_on,
                 )
-                traj_messages.append({"role": "assistant", "content": step_raw_text})
+                traj_assistant_text = normalize_prefilled_assistant_text(
+                    step_raw_text,
+                    prefill_tag="think" if thinking_on else None,
+                )
+                traj_messages.append({"role": "assistant", "content": traj_assistant_text})
 
                 if abort_event and abort_event.is_set():
                     break
@@ -613,16 +639,30 @@ class FridayAgentLoop:
                             step_raw_text, ActionResult(success=True, actions_executed=[])
                         )
                     if preview_calls:
+                        preview_args = redact_secrets(preview_calls[0].get("args") or {})
+                        tool_started_payload: Dict[str, Any] = {
+                            "tool": preview_calls[0]["name"],
+                            "args": preview_args,
+                        }
+                        attach_overlay_metadata(
+                            tool_started_payload,
+                            build_overlay_metadata(
+                                preview_calls[0]["name"],
+                                preview_args,
+                                canvas_size=getattr(
+                                    getattr(self.computer, "display", None),
+                                    "model_resolution",
+                                    None,
+                                ),
+                            ),
+                        )
                         emitter.emit_event(
                             AgentEventType.TOOL_STARTED,
                             active_task_id,
                             phase=AgentPhase.TOOL_RUNNING,
                             step_id=step_trace_id,
                             trace_id=step_trace_id,
-                            payload={
-                                "tool": preview_calls[0]["name"],
-                                "args": redact_secrets(preview_calls[0].get("args") or {}),
-                            },
+                            payload=tool_started_payload,
                         )
 
                 # 4. Action extraction & execution via ActionParser (with SafetyPolicy + HITL hook)
@@ -686,25 +726,41 @@ class FridayAgentLoop:
                     last_audit = step_audits[0] if step_audits else None
 
                 if emitter is not None and (preview_calls or action_res.actions_executed):
+                    finished_tool = (
+                        preview_calls[0]["name"]
+                        if preview_calls
+                        else (action_res.actions_executed[0].split("(")[0] if action_res.actions_executed else "")
+                    )
+                    finished_args = redact_secrets(preview_calls[0].get("args") or {}) if preview_calls else {}
+                    tool_finished_payload: Dict[str, Any] = {
+                        "tool": finished_tool,
+                        "actions": list(action_res.actions_executed),
+                        "success": bool(action_res.success),
+                        "audit_passed": all(a.passed for a in step_audits) if step_audits else None,
+                        "audit_reason": "; ".join(a.reason for a in step_audits if a.reason),
+                        "duration_s": round(tool_duration_s, 4),
+                        "output": self._format_tool_output(action_res.output, max_chars=400),
+                    }
+                    attach_overlay_metadata(
+                        tool_finished_payload,
+                        build_overlay_metadata(
+                            finished_tool,
+                            finished_args,
+                            canvas_size=getattr(
+                                getattr(self.computer, "display", None),
+                                "model_resolution",
+                                None,
+                            ),
+                            result=action_res.output,
+                        ),
+                    )
                     emitter.emit_event(
                         AgentEventType.TOOL_FINISHED,
                         active_task_id,
                         phase=AgentPhase.TOOL_RUNNING,
                         step_id=step_trace_id,
                         trace_id=step_trace_id,
-                        payload={
-                            "tool": (
-                                preview_calls[0]["name"]
-                                if preview_calls
-                                else (action_res.actions_executed[0].split("(")[0] if action_res.actions_executed else "")
-                            ),
-                            "actions": list(action_res.actions_executed),
-                            "success": bool(action_res.success),
-                            "audit_passed": all(a.passed for a in step_audits) if step_audits else None,
-                            "audit_reason": "; ".join(a.reason for a in step_audits if a.reason),
-                            "duration_s": round(tool_duration_s, 4),
-                            "output": self._format_tool_output(action_res.output, max_chars=400),
-                        },
+                        payload=tool_finished_payload,
                     )
 
                 denial = self._check_policy_denial(action_res)
@@ -1346,6 +1402,23 @@ class FridayAgentLoop:
                 trace_id=trace_id,
                 payload={"phase": AgentPhase.TOOL_RUNNING.value, "tool": parsed_tool},
             )
+            vis_overlay = build_overlay_metadata(
+                parsed_tool,
+                safe_args,
+                subagent_name=step.subagent_name,
+                subagent_role=step.subagent_role,
+                canvas_size=getattr(
+                    getattr(self.computer, "display", None),
+                    "model_resolution",
+                    None,
+                ),
+            )
+            vis_started_payload: Dict[str, Any] = {
+                "tool": parsed_tool,
+                "args": safe_args,
+                "action": action_str,
+            }
+            attach_overlay_metadata(vis_started_payload, vis_overlay)
             emitter.emit_event(
                 AgentEventType.TOOL_STARTED,
                 task_id,
@@ -1354,7 +1427,7 @@ class FridayAgentLoop:
                 subagent_role=step.subagent_role,
                 subagent_name=step.subagent_name,
                 trace_id=trace_id,
-                payload={"tool": parsed_tool, "args": safe_args, "action": action_str},
+                payload=vis_started_payload,
             )
             emitter.emit_event(
                 AgentEventType.PHASE_CHANGED,
@@ -1381,6 +1454,15 @@ class FridayAgentLoop:
                     "verified_facts": {},
                 },
             )
+            vis_finished_payload: Dict[str, Any] = {
+                "tool": parsed_tool,
+                "actions": [action_str],
+                "success": action_ok,
+                "audit_passed": action_ok,
+                "audit_reason": safe_out,
+                "output": safe_out[:300],
+            }
+            attach_overlay_metadata(vis_finished_payload, vis_overlay)
             emitter.emit_event(
                 AgentEventType.TOOL_FINISHED,
                 task_id,
@@ -1389,14 +1471,7 @@ class FridayAgentLoop:
                 subagent_role=step.subagent_role,
                 subagent_name=step.subagent_name,
                 trace_id=trace_id,
-                payload={
-                    "tool": parsed_tool,
-                    "actions": [action_str],
-                    "success": action_ok,
-                    "audit_passed": action_ok,
-                    "audit_reason": safe_out,
-                    "output": safe_out[:300],
-                },
+                payload=vis_finished_payload,
             )
 
             entry = redact_secrets({
@@ -1825,8 +1900,17 @@ class FridayAgentLoop:
         def _drain_planner_usage() -> None:
             recs = getattr(active_planner, "_usage_records", None)
             if isinstance(recs, list) and recs:
-                for u_dict, raw_out in recs:
-                    metrics.record_usage(u_dict, assistant_text=raw_out)
+                for entry in recs:
+                    if isinstance(entry, tuple) and len(entry) >= 3:
+                        u_dict, raw_out, prefill_think = entry[0], entry[1], bool(entry[2])
+                    else:
+                        u_dict, raw_out = entry
+                        prefill_think = False
+                    metrics.record_usage(
+                        u_dict,
+                        assistant_text=raw_out,
+                        prefill_think=prefill_think,
+                    )
                 recs.clear()
 
         try:
@@ -3211,11 +3295,12 @@ class FridayAgentLoop:
     ) -> str:
         """Calls an OpenAI-compatible multimodal chat completions endpoint (e.g. llama-server)."""
         self._last_vision_usage = None
+        eff_max_tokens = max(int(max_tokens), 512) if is_thinking_enabled() else int(max_tokens)
         payload = json.dumps({
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens
+            "max_tokens": eff_max_tokens
         }).encode("utf-8")
         req = urllib.request.Request(
             endpoint_url,
@@ -3225,8 +3310,16 @@ class FridayAgentLoop:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        self._last_vision_usage = data.get("usage") if isinstance(data, dict) else None
-        return data["choices"][0]["message"]["content"].strip()
+        self._last_vision_usage = extract_response_usage(data)
+        choices = data.get("choices") or [] if isinstance(data, dict) else []
+        if not choices:
+            return ""
+        msg = choices[0].get("message") or {}
+        content = str(msg.get("content") or "").strip()
+        reasoning_content = str(msg.get("reasoning_content") or "").strip()
+        if reasoning_content and "<think>" not in content.lower() and "</think>" not in content.lower():
+            return f"<think>\n{reasoning_content}\n</think>\n{content}".strip()
+        return content
 
     def _default_visual_capture(self) -> Tuple[str, str, int, int]:
         """Captures scaled base64 screenshot and active window title from FridayComputer."""

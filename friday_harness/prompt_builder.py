@@ -1777,6 +1777,7 @@ class HermesPromptBuilder:
         include_gui: bool = False,
         coordinate_mode: bool = False,
         stable_system_prefix: bool = True,
+        thinking_mode: Optional[bool] = None,
     ) -> str:
         """
         Formats complete prompt into ChatML standard format:
@@ -1821,7 +1822,15 @@ class HermesPromptBuilder:
             active_window=live_env.active_window if stable_system_prefix else None,
         )
         chatml.append(f"<|im_start|>user\n{volatile_content}<|im_end|>")
-        if prefill_thought:
+        if thinking_mode is None:
+            from .metrics import is_thinking_enabled
+            effective_thinking = is_thinking_enabled()
+        else:
+            effective_thinking = bool(thinking_mode)
+
+        if effective_thinking:
+            chatml.append("<|im_start|>assistant\n<think>\n")
+        elif prefill_thought:
             chatml.append("<|im_start|>assistant\n<thought>\n")
         else:
             chatml.append("<|im_start|>assistant\n")

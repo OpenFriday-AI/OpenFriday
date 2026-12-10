@@ -386,3 +386,187 @@ def test_thinking_mode_opens_think_tag_and_records_reasoning(
     assistant_msgs = [msg["content"] for msg in traj_rec["messages"] if msg.get("role") == "assistant"]
     assert len(assistant_msgs) >= 2
     assert all(msg.startswith("<think>\n") and "</think>" in msg for msg in assistant_msgs[:2])
+
+
+def test_thinking_mode_truncated_reasoning_retry_and_metrics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """When FRIDAY_THINKING=1 and a completion truncates inside <think>, reasoning is still counted and retry history closes <think>."""
+    monkeypatch.delenv("FRIDAY_METRICS", raising=False)
+    monkeypatch.setenv("FRIDAY_SAVE_TRACES", "all")
+    monkeypatch.setenv("FRIDAY_THINKING", "1")
+
+    comp = FridayComputer(headless=True)
+    ws = tmp_path / "ws_trunc"
+    ws.mkdir()
+    run_dir = tmp_path / "run_trunc"
+    target = ws / "out.txt"
+
+    inf = _UsageScriptedInference([
+        {
+            # Truncated inside prompt-opened <think> (no </think>, no <tool_call>)
+            "text": "I am thinking very carefully about which tool to call first and...",
+            "usage": {"prompt_tokens": 100, "completion_tokens": 512, "total_tokens": 612},
+        },
+        {
+            "text": (
+                "Now emit the tool call.\n</think>\n"
+                f'<tool_call><function=create_file><parameter=path>{target}</parameter>'
+                "<parameter=content>ok</parameter></function></tool_call>"
+            ),
+            "usage": {"prompt_tokens": 160, "completion_tokens": 30, "total_tokens": 190},
+        },
+        {
+            "text": "Done.\n</think>\nCreated out.txt.",
+            "usage": {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132},
+        },
+    ])
+
+    loop = FridayAgentLoop(computer=comp, inference=inf, max_steps=6, workspace_root=ws)
+    res = loop.run_planned(
+        user_goal=f"Create a text file at {target} containing ok",
+        llm_planning=False,
+        run_dir=run_dir,
+        workspace_root=ws,
+    )
+    assert res["success"] is True
+
+    # Retry prompt (turn 2) must close the truncated <think> block cleanly, NOT wrap it in <think></think>
+    assert len(inf.prompts) >= 2
+    assert "<think></think>I am thinking very carefully" not in inf.prompts[1]
+    assert "<think>\nI am thinking very carefully about which tool to call first and...\n</think>" in inf.prompts[1]
+
+    m = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    # Turn 1 truncated reasoning (64 chars -> 16 tokens) + Turn 2 + Turn 3
+    assert m["tokens"]["reasoning"] >= 16
+
+    traj_rec = json.loads((run_dir / "trajectory.jsonl").read_text(encoding="utf-8").strip())
+    assistant_msgs = [msg["content"] for msg in traj_rec["messages"] if msg.get("role") == "assistant"]
+    assert assistant_msgs[0].startswith("<think>\nI am thinking very carefully")
+
+
+def test_planner_thinking_mode_disables_json_schema_and_bumps_tokens(monkeypatch: pytest.MonkeyPatch):
+    """TaskPlanner must not pass json_schema when FRIDAY_THINKING=1 (would block <think> reasoning)."""
+    from friday_harness.planner import TaskPlanner
+
+    monkeypatch.setenv("FRIDAY_THINKING", "1")
+    captured_kwargs: List[Dict[str, Any]] = []
+
+    def _fake_infer(prompt: str, **kwargs: Any) -> Dict[str, Any]:
+        captured_kwargs.append({"prompt": prompt, **kwargs})
+        return {
+            "text": 'Let me plan this.\n</think>\n{"steps":[{"title":"Write file","description":"Create /tmp/a.txt","role":"SoftwareEngineer","verification":"File exists"}]}',
+            "prompt_tokens": 80,
+            "completion_tokens": 35,
+            "total_tokens": 115,
+        }
+
+    planner = TaskPlanner()
+    plan = planner.create_plan(
+        "Create /tmp/a.txt and then run pytest on it",
+        task_id="test_plan_think",
+        inference_fn=_fake_infer,
+        use_llm=True,
+        single_pass_fast_path=False,
+    )
+    assert plan is not None
+    assert len(captured_kwargs) == 1
+    assert captured_kwargs[0]["prompt"].rstrip().endswith("<|im_start|>assistant\n<think>")
+    assert captured_kwargs[0].get("json_schema") is None
+    assert captured_kwargs[0]["max_new_tokens"] >= 512
+    assert len(planner._usage_records) == 1
+    usage_dict, _, prefill_flag = planner._usage_records[0]
+    assert usage_dict is not None and usage_dict["prompt_tokens"] == 80
+    assert prefill_flag is True
+
+
+def test_single_agent_loop_thinking_mode_flat_engine_and_loop_depth_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """FridayAgentLoop.run() respects FRIDAY_THINKING, FRIDAY_LOOP_DEPTH, and flat LlamaCppEngine usage."""
+    monkeypatch.delenv("FRIDAY_METRICS", raising=False)
+    monkeypatch.setenv("FRIDAY_SAVE_TRACES", "all")
+    monkeypatch.setenv("FRIDAY_THINKING", "1")
+    monkeypatch.setenv("FRIDAY_LOOP_DEPTH", "3")
+
+    comp = FridayComputer(headless=True)
+    ws = tmp_path / "ws_single_think"
+    ws.mkdir()
+    run_dir = tmp_path / "run_single_think"
+    target = ws / "single.txt"
+
+    seen_max_tokens: List[int] = []
+
+    class _FlatEngineStub:
+        model = "lfm3-omni-2b"
+
+        def __init__(self) -> None:
+            self.prompts: List[str] = []
+            self._replies = [
+                {
+                    "text": (
+                        "Plan: create single.txt.\n</think>\n"
+                        f'<tool_call><function=create_file><parameter=path>{target}</parameter>'
+                        "<parameter=content>hi</parameter></function></tool_call>"
+                    ),
+                    "prompt_tokens": 110,
+                    "completion_tokens": 25,
+                    "total_tokens": 135,
+                    "prefill_latency_sec": 0.15,
+                    "decode_tokens_per_sec": 48.0,
+                },
+                {
+                    "text": "All done.\n</think>\nCreated single.txt.",
+                    "prompt_tokens": 70,
+                    "completion_tokens": 15,
+                    "total_tokens": 85,
+                    "prefill_latency_sec": 0.10,
+                    "decode_tokens_per_sec": 52.0,
+                },
+            ]
+
+        def generate(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
+            self.prompts.append(prompt)
+            seen_max_tokens.append(int(kwargs.get("max_new_tokens", 0)))
+            return dict(self._replies.pop(0))
+
+    inf = _FlatEngineStub()
+    loop = FridayAgentLoop(computer=comp, inference=inf, max_steps=4, workspace_root=ws)
+    res = loop.run(f"Create a text file at {target} containing hi", run_dir=run_dir)
+    assert res["success"] is True
+    assert inf.prompts[0].rstrip().endswith("<|im_start|>assistant\n<think>")
+    assert all(tok >= 512 for tok in seen_max_tokens)
+
+    m = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    assert m["provenance"]["loop_depth"] == 3
+    assert m["tokens"]["input"] == 180
+    assert m["tokens"]["output"] == 40
+    assert m["tokens"]["total"] == 220
+    assert m["tokens"]["reasoning"] > 0
+    assert m["tokens"]["ttft_sec"] == 0.15
+    assert m["tokens"]["tokens_per_sec"] is not None
+
+    traj_rec = json.loads((run_dir / "trajectory.jsonl").read_text(encoding="utf-8").strip())
+    assistant_msgs = [msg["content"] for msg in traj_rec["messages"] if msg.get("role") == "assistant"]
+    assert assistant_msgs[0].startswith("<think>\nPlan: create single.txt.")
+
+
+def test_llama_server_client_timings_cache_and_reasoning_content():
+    scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+    if str(scripts_dir) not in sys.path:
+        sys.path.insert(0, str(scripts_dir))
+    import verify_20_daily_tasks as v20  # type: ignore
+
+    client = v20.LlamaServerClient()
+    usage = client._record_usage({
+        "tokens_evaluated": 120,
+        "tokens_predicted": 30,
+        "timings": {"prompt_n": 120, "predicted_n": 30, "cache_n": 88, "predicted_per_second": 45.0},
+    })
+    assert usage["cache_n"] == 88
+    assert usage["timings"]["cache_n"] == 88
+
+    text = client._extract_chat_message_text([
+        {"message": {"content": "Final answer", "reasoning_content": "Step-by-step reasoning"}}
+    ])
+    assert text == "<think>\nStep-by-step reasoning\n</think>\nFinal answer"

@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .action_parser import ActionParser
+from .metrics import extract_response_usage, is_thinking_enabled
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
 from .role_prompts import load_role_prompt
 from .safety import redact_secrets
@@ -503,7 +504,7 @@ class TaskPlanner:
     ):
         self.registry = registry or SubAgentRegistry()
         self.max_plan_steps = max(1, int(max_plan_steps))
-        self._usage_records: List[Tuple[Optional[Dict[str, Any]], str]] = []
+        self._usage_records: List[Tuple[Optional[Dict[str, Any]], str, bool]] = []
 
     @staticmethod
     def _starts_with_action_or_domain(clause: str) -> bool:
@@ -831,7 +832,7 @@ class TaskPlanner:
         )
         assistant_prefix = (
             "<|im_start|>assistant\n<think>\n"
-            if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+            if is_thinking_enabled()
             else "<|im_start|>assistant\n<think></think>"
         )
         return (
@@ -881,7 +882,7 @@ class TaskPlanner:
         )
         assistant_prefix = (
             "<|im_start|>assistant\n<think>\n"
-            if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+            if is_thinking_enabled()
             else "<|im_start|>assistant\n<think></think>"
         )
         return (
@@ -1612,19 +1613,20 @@ class TaskPlanner:
 
         if use_llm and inference_fn is not None and not (abort_event is not None and abort_event.is_set()):
             try:
+                thinking_on = is_thinking_enabled()
                 planner_prompt = self._build_llm_planner_prompt(clean_goal, env_snapshot=env_snapshot)
                 raw_out, raw_resp = invoke_inference(
                     inference_fn,
                     planner_prompt,
-                    max_new_tokens=384,
+                    max_new_tokens=512 if thinking_on else 384,
                     temperature=0.0,
                     abort_event=abort_event,
-                    json_schema=self._get_planner_json_schema(min_items=1, max_items=self.max_plan_steps),
+                    json_schema=None if thinking_on else self._get_planner_json_schema(min_items=1, max_items=self.max_plan_steps),
                 )
                 if not hasattr(self, "_usage_records"):
                     self._usage_records = []
                 self._usage_records.append(
-                    (raw_resp.get("usage") if isinstance(raw_resp, dict) else None, raw_out)
+                    (extract_response_usage(raw_resp), raw_out, thinking_on)
                 )
                 llm_items = self._parse_steps_json(raw_out)
                 if llm_items:
@@ -1684,18 +1686,19 @@ class TaskPlanner:
 
         if use_llm and inference_fn is not None:
             try:
+                thinking_on = is_thinking_enabled()
                 prompt = self._build_replan_prompt(plan, failed_step, error_reason, blackboard)
                 raw_out, raw_resp = invoke_inference(
                     inference_fn,
                     prompt,
-                    max_new_tokens=256,
+                    max_new_tokens=512 if thinking_on else 256,
                     temperature=0.0,
-                    json_schema=self._get_planner_json_schema(min_items=0, max_items=2),
+                    json_schema=None if thinking_on else self._get_planner_json_schema(min_items=0, max_items=2),
                 )
                 if not hasattr(self, "_usage_records"):
                     self._usage_records = []
                 self._usage_records.append(
-                    (raw_resp.get("usage") if isinstance(raw_resp, dict) else None, raw_out)
+                    (extract_response_usage(raw_resp), raw_out, thinking_on)
                 )
                 parsed = self._parse_steps_json(raw_out)
                 if parsed:

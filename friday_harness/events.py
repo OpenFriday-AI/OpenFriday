@@ -12,7 +12,7 @@ import time
 from dataclasses import asdict, dataclass, field, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from .safety import redact_secrets
 
@@ -166,6 +166,306 @@ def _restore_placeholders(value: Any, lookup: Dict[str, str]) -> Any:
     return value
 
 
+GUI_OVERLAY_ACTIONS: Dict[str, str] = {
+    "click": "click",
+    "left_click": "click",
+    "click_at": "click",
+    "click_element": "click",
+    "double_click": "double_click",
+    "right_click": "right_click",
+    "middle_click": "click",
+    "move": "move",
+    "move_mouse": "move",
+    "mouse_move": "move",
+    "hover": "move",
+    "drag": "drag",
+    "drag_and_drop": "drag",
+    "drag_to": "drag",
+    "scroll": "scroll",
+    "scroll_up": "scroll",
+    "scroll_down": "scroll",
+    "type": "type",
+    "type_text": "type",
+    "write": "type",
+    "press": "hotkey",
+    "press_key": "hotkey",
+    "key": "hotkey",
+    "hotkey": "hotkey",
+    "shortcut": "hotkey",
+    "open": "window",
+    "open_app": "window",
+    "focus_window": "window",
+    "switch_window": "window",
+    "minimize_window": "window",
+    "maximize_window": "window",
+    "close_window": "window",
+    "screenshot": "inspect",
+    "take_screenshot": "inspect",
+    "capture_screen": "inspect",
+    "inspect_screen": "inspect",
+    "handoff_to_gui": "window",
+}
+
+
+def _to_number(value: Any) -> Optional[float]:
+    """Converts a numeric scalar (excluding bool) to int/float, or returns None."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value) if float(value).is_integer() else float(value)
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            f = float(raw)
+            return int(f) if f.is_integer() else f
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_point(source: Mapping[str, Any], keys: Tuple[Tuple[str, str], ...]) -> Optional[Dict[str, Any]]:
+    for kx, ky in keys:
+        if kx in source and ky in source:
+            xv = _to_number(source.get(kx))
+            yv = _to_number(source.get(ky))
+            if xv is not None and yv is not None:
+                return {"x": xv, "y": yv}
+    return None
+
+
+def _extract_point_from_container(value: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(value, Mapping):
+        xv = _to_number(value.get("x"))
+        yv = _to_number(value.get("y"))
+        if xv is not None and yv is not None:
+            return {"x": xv, "y": yv}
+    elif isinstance(value, (list, tuple)) and len(value) == 2:
+        xv = _to_number(value[0])
+        yv = _to_number(value[1])
+        if xv is not None and yv is not None:
+            return {"x": xv, "y": yv}
+    return None
+
+
+def _extract_rect_from_container(value: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(value, Mapping):
+        rx = _to_number(value.get("x", value.get("left", value.get("x1"))))
+        ry = _to_number(value.get("y", value.get("top", value.get("y1"))))
+        rw = _to_number(value.get("width", value.get("w")))
+        rh = _to_number(value.get("height", value.get("h")))
+        if rx is not None and ry is not None and rw is not None and rh is not None and rw > 0 and rh > 0:
+            return {"x": rx, "y": ry, "width": rw, "height": rh}
+        x2 = _to_number(value.get("right", value.get("x2")))
+        y2 = _to_number(value.get("bottom", value.get("y2")))
+        if rx is not None and ry is not None and x2 is not None and y2 is not None and x2 > rx and y2 > ry:
+            return {"x": rx, "y": ry, "width": x2 - rx, "height": y2 - ry}
+    elif isinstance(value, (list, tuple)) and len(value) == 4:
+        v0, v1, v2, v3 = (_to_number(v) for v in value)
+        if v0 is not None and v1 is not None and v2 is not None and v3 is not None and v2 > 0 and v3 > 0:
+            return {"x": v0, "y": v1, "width": v2, "height": v3}
+    return None
+
+
+def _normalize_action_name(tool_name: str) -> str:
+    raw = str(tool_name or "").strip().lower()
+    if "." in raw:
+        raw = raw.rsplit(".", 1)[-1]
+    return raw
+
+
+def _format_overlay_label(
+    *,
+    subagent: Optional[str],
+    action_name: str,
+    args: Mapping[str, Any],
+    target_point: Optional[Dict[str, Any]],
+) -> str:
+    pretty_action = action_name.replace("_", " ").strip().title() or "Action"
+    detail = ""
+    if action_name in ("type", "type_text", "write"):
+        if args.get("sensitive"):
+            detail = "•••"
+        else:
+            txt = str(args.get("text") or args.get("value") or "").strip()
+            if txt:
+                short = txt[:28] + ("..." if len(txt) > 28 else "")
+                detail = f'"{short}"'
+    elif action_name in ("open", "open_app", "focus_window", "switch_window", "handoff_to_gui"):
+        target = str(
+            args.get("app_name")
+            or args.get("app")
+            or args.get("target_window")
+            or args.get("window")
+            or args.get("title")
+            or args.get("name")
+            or ""
+        ).strip()
+        if target:
+            detail = target[:32]
+    elif action_name in ("press", "press_key", "key", "hotkey", "shortcut"):
+        keys = args.get("keys") or args.get("key") or args.get("combo")
+        if isinstance(keys, (list, tuple)):
+            detail = "+".join(str(k) for k in keys if k)[:28]
+        elif keys:
+            detail = str(keys)[:28]
+    elif target_point is not None:
+        detail = f"({target_point['x']}, {target_point['y']})"
+    else:
+        target = str(args.get("target") or args.get("element") or args.get("label") or "").strip()
+        if target:
+            detail = target[:32]
+
+    body = f"{pretty_action} {detail}".strip() if detail else pretty_action
+    return f"{subagent} · {body}" if subagent else body
+
+
+def build_overlay_metadata(
+    tool_name: str,
+    args: Optional[Mapping[str, Any]] = None,
+    *,
+    subagent_name: Optional[str] = None,
+    subagent_role: Optional[str] = None,
+    coordinate_space: Optional[str] = None,
+    canvas_size: Optional[Tuple[int, int]] = None,
+    result: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Extracts structured, optional visual-overlay metadata for GUI/desktop tool events
+    so ActionHudOverlay can render bounding boxes, click ripples, drag trails, and
+    subagent callouts without brittle string parsing.
+
+    Returns None for non-GUI actions that carry no spatial metadata.
+    """
+    action_name = _normalize_action_name(tool_name)
+    args_map: Mapping[str, Any] = args if isinstance(args, Mapping) else {}
+    res_map: Mapping[str, Any] = result if isinstance(result, Mapping) else {}
+
+    target_rect: Optional[Dict[str, Any]] = None
+    for container in (args_map, res_map):
+        for rkey in ("target_rect", "rect", "bbox", "bounds", "region"):
+            if rkey in container:
+                target_rect = _extract_rect_from_container(container.get(rkey))
+                if target_rect is not None:
+                    break
+        if (
+            target_rect is None
+            and ("width" in container or "w" in container or ("x2" in container and action_name not in ("drag", "drag_and_drop", "drag_to")))
+        ):
+            target_rect = _extract_rect_from_container(container)
+        if target_rect is not None:
+            break
+
+    target_point: Optional[Dict[str, Any]] = None
+    for container in (args_map, res_map):
+        if "target_point" in container:
+            target_point = _extract_point_from_container(container.get("target_point"))
+        elif "point" in container:
+            target_point = _extract_point_from_container(container.get("point"))
+        if target_point is None:
+            target_point = _extract_point(
+                container,
+                (("x", "y"), ("target_x", "target_y"), ("start_x", "start_y"), ("from_x", "from_y"), ("x1", "y1")),
+            )
+        if target_point is not None:
+            break
+
+    if target_point is None and target_rect is not None:
+        cx = target_rect["x"] + target_rect["width"] / 2.0
+        cy = target_rect["y"] + target_rect["height"] / 2.0
+        target_point = {
+            "x": int(cx) if float(cx).is_integer() else round(cx, 2),
+            "y": int(cy) if float(cy).is_integer() else round(cy, 2),
+        }
+
+    end_point: Optional[Dict[str, Any]] = None
+    for container in (args_map, res_map):
+        if "end_point" in container:
+            end_point = _extract_point_from_container(container.get("end_point"))
+        if end_point is None:
+            end_point = _extract_point(
+                container,
+                (("end_x", "end_y"), ("to_x", "to_y"), ("dest_x", "dest_y"), ("x2", "y2")),
+            )
+        if end_point is not None:
+            break
+
+    action_kind = GUI_OVERLAY_ACTIONS.get(action_name)
+    if action_kind is None and target_point is None and target_rect is None:
+        return None
+    if action_kind is None:
+        action_kind = "click"
+
+    subagent = (
+        str(subagent_name).strip()
+        if subagent_name
+        else (str(subagent_role).strip() if subagent_role else None)
+    )
+
+    resolved_space: Optional[str] = None
+    if target_point is not None or target_rect is not None or end_point is not None:
+        explicit_space = (
+            coordinate_space
+            or args_map.get("coordinate_space")
+            or res_map.get("coordinate_space")
+        )
+        if isinstance(explicit_space, str) and explicit_space.strip():
+            resolved_space = explicit_space.strip().lower()
+        elif args_map.get("is_model_coords") is False or res_map.get("is_model_coords") is False:
+            resolved_space = "physical"
+        elif (
+            target_point is not None
+            and isinstance(target_point["x"], float)
+            and isinstance(target_point["y"], float)
+            and 0.0 <= target_point["x"] <= 1.0
+            and 0.0 <= target_point["y"] <= 1.0
+        ):
+            resolved_space = "normalized"
+        else:
+            resolved_space = "model"
+
+    overlay: Dict[str, Any] = {
+        "action_name": action_name,
+        "action_kind": action_kind,
+        "label": _format_overlay_label(
+            subagent=subagent,
+            action_name=action_name,
+            args=args_map,
+            target_point=target_point,
+        ),
+    }
+    if subagent:
+        overlay["subagent"] = subagent
+    if target_point is not None:
+        overlay["target_point"] = target_point
+    if end_point is not None:
+        overlay["end_point"] = end_point
+    if target_rect is not None:
+        overlay["target_rect"] = target_rect
+    if resolved_space is not None:
+        overlay["coordinate_space"] = resolved_space
+        if resolved_space == "model":
+            cw, ch = canvas_size if (canvas_size and len(canvas_size) == 2) else (1024, 576)
+            overlay["canvas_size"] = {"width": int(cw), "height": int(ch)}
+
+    return overlay
+
+
+def attach_overlay_metadata(
+    payload: Dict[str, Any],
+    overlay: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Attaches structured overlay metadata to an AgentEvent payload dict in-place."""
+    if not overlay:
+        return payload
+    payload["overlay"] = dict(overlay)
+    for key in ("subagent", "action_name", "target_point", "end_point", "target_rect", "coordinate_space"):
+        if key in overlay and key not in payload:
+            payload[key] = overlay[key]
+    return payload
+
+
 @dataclass
 class AgentEvent:
     """Structured, secret-redacted telemetry event emitted by Friday Harness."""
@@ -179,6 +479,11 @@ class AgentEvent:
     subagent_name: Optional[str] = None
     trace_id: Optional[str] = None
     payload: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def data(self) -> Dict[str, Any]:
+        """Alias for ``payload`` so consumers can access ``event.data`` or ``event.payload``."""
+        return self.payload
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes event to a JSON-safe, secret-redacted dictionary."""

@@ -361,7 +361,14 @@ class TestDaily20SpeakNowAndRunPlannedVerifier(unittest.TestCase):
             ])
 
             class _StubLlamaClient:
-                def __init__(self, base_url: str = "", model: str = ""):
+                def __init__(
+                    self,
+                    base_url: str = "",
+                    model: str = "",
+                    api_key: str = None,
+                    chat_only: bool = False,
+                    **_kw,
+                ):
                     self.calls = 0
 
                 def reset_usage(self):

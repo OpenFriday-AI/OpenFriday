@@ -33,6 +33,8 @@ from friday_harness import (
     FridayComputer,
     HermesPromptBuilder,
     TaskContract,
+    attach_overlay_metadata,
+    build_overlay_metadata,
     get_action_schema,
 )
 from lfm3_inference_engines.engines import llamacpp_engine
@@ -160,6 +162,140 @@ class TestAgentEventBus(unittest.TestCase):
         )
         self.assertEqual(len(received), 1)
         self.assertIs(received[0], emitted)
+
+    def test_overlay_metadata_extraction_and_event_data_alias(self):
+        # 1. Click with model coordinates
+        click_meta = build_overlay_metadata(
+            "computer.click",
+            {"x": 512, "y": 288},
+            subagent_name="GuiAgent",
+            canvas_size=(1024, 576),
+        )
+        self.assertIsNotNone(click_meta)
+        self.assertEqual(click_meta["subagent"], "GuiAgent")
+        self.assertEqual(click_meta["action_name"], "click")
+        self.assertEqual(click_meta["action_kind"], "click")
+        self.assertEqual(click_meta["target_point"], {"x": 512, "y": 288})
+        self.assertEqual(click_meta["coordinate_space"], "model")
+        self.assertEqual(click_meta["canvas_size"], {"width": 1024, "height": 576})
+        self.assertIn("GuiAgent", click_meta["label"])
+
+        # 2. Bounding rect derives center target_point and preserves physical space
+        rect_meta = build_overlay_metadata(
+            "click_element",
+            {"bbox": {"x": 100, "y": 200, "width": 80, "height": 40}, "is_model_coords": False},
+            subagent_role="media",
+        )
+        self.assertIsNotNone(rect_meta)
+        self.assertEqual(rect_meta["target_rect"], {"x": 100, "y": 200, "width": 80, "height": 40})
+        self.assertEqual(rect_meta["target_point"], {"x": 140, "y": 220})
+        self.assertEqual(rect_meta["coordinate_space"], "physical")
+        self.assertEqual(rect_meta["subagent"], "media")
+
+        # 3. Drag produces target_point + end_point without spurious target_rect
+        drag_meta = build_overlay_metadata(
+            "drag",
+            {"x1": 100, "y1": 150, "x2": 400, "y2": 350},
+            subagent_name="ComputerAgent",
+        )
+        self.assertIsNotNone(drag_meta)
+        self.assertEqual(drag_meta["action_kind"], "drag")
+        self.assertEqual(drag_meta["target_point"], {"x": 100, "y": 150})
+        self.assertEqual(drag_meta["end_point"], {"x": 400, "y": 350})
+        self.assertNotIn("target_rect", drag_meta)
+
+        # 4. Normalized coordinates auto-detected
+        norm_meta = build_overlay_metadata("move_mouse", {"x": 0.5, "y": 0.25})
+        self.assertIsNotNone(norm_meta)
+        self.assertEqual(norm_meta["coordinate_space"], "normalized")
+
+        # 5. Sensitive typing masks text in label
+        sec_meta = build_overlay_metadata(
+            "type_text",
+            {"text": "super-secret-pass", "sensitive": True},
+            subagent_name="GuiAgent",
+        )
+        self.assertIsNotNone(sec_meta)
+        self.assertNotIn("super-secret-pass", sec_meta["label"])
+
+        # 6. Non-GUI tool without coordinates returns None
+        self.assertIsNone(build_overlay_metadata("read_file", {"path": "README.md"}))
+
+        # 7. attach_overlay_metadata + AgentEvent.data alias + to_dict()
+        payload = {"tool": "click", "args": {"x": 512, "y": 288}}
+        attach_overlay_metadata(payload, click_meta)
+        ev = AgentEvent(
+            event_type=AgentEventType.TOOL_STARTED,
+            task_id="task-ovl",
+            phase=AgentPhase.TOOL_RUNNING,
+            subagent_name="GuiAgent",
+            payload=payload,
+        )
+        self.assertIs(ev.data, ev.payload)
+        self.assertEqual(ev.data["action_name"], "click")
+        self.assertEqual(ev.data["target_point"], {"x": 512, "y": 288})
+        self.assertEqual(ev.data["coordinate_space"], "model")
+        self.assertEqual(ev.data["subagent"], "GuiAgent")
+        serialized = ev.to_dict()
+        self.assertEqual(serialized["payload"]["overlay"]["target_point"], {"x": 512, "y": 288})
+        self.assertEqual(serialized["payload"]["coordinate_space"], "model")
+
+    def test_subagent_gui_click_emits_structured_overlay_metadata(self):
+        from friday_harness import (
+            DeterministicAuditor,
+            PlanStep,
+            SafetyPolicy,
+            SharedBlackboard,
+            SubAgentRegistry,
+            SubAgentRunner,
+        )
+
+        events = []
+        emitter = AgentEventEmitter(on_event=events.append)
+        with tempfile.TemporaryDirectory() as tmp:
+            computer = FridayComputer(storage_root=tmp, headless=True)
+            runner = SubAgentRunner(
+                computer=computer,
+                parser=ActionParser(computer=computer),
+                auditor=DeterministicAuditor(),
+                prompt_builder=HermesPromptBuilder(),
+                policy=SafetyPolicy(),
+            )
+            registry = SubAgentRegistry()
+            spec = registry.get("gui")
+            step = PlanStep(
+                id="step_gui_1",
+                index=1,
+                title="Click Search button",
+                description="Click the search icon at (420, 180)",
+                subagent_role=spec.role,
+                subagent_name=spec.name,
+                domain="gui",
+                allowed_tools=["click"],
+            )
+
+            def _fake_inf(_prompt, **_kw):
+                return '<tool_call>\n<function=click><parameter=x>420</parameter><parameter=y>180</parameter></function>\n</tool_call>'
+
+            runner.execute_step(
+                step,
+                task_id="task-gui-overlay",
+                blackboard=SharedBlackboard(objective="Click the search icon"),
+                inference_fn=_fake_inf,
+                emitter=emitter,
+            )
+
+        started = [e for e in events if e.event_type == AgentEventType.TOOL_STARTED]
+        finished = [e for e in events if e.event_type == AgentEventType.TOOL_FINISHED]
+        self.assertTrue(started)
+        self.assertTrue(finished)
+        for ev in (started[0], finished[0]):
+            self.assertEqual(ev.data["action_name"], "click")
+            self.assertEqual(ev.data["subagent"], spec.name)
+            self.assertEqual(ev.data["target_point"], {"x": 420, "y": 180})
+            self.assertEqual(ev.data["coordinate_space"], "model")
+            self.assertEqual(ev.data["overlay"]["action_kind"], "click")
+            self.assertIn("canvas_size", ev.data["overlay"])
 
 
 class TestDomainsAndPromptBuilder(unittest.TestCase):

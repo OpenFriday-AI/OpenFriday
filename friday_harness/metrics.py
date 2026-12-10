@@ -188,6 +188,88 @@ def _env_flag_enabled(value: Optional[str], *, default: bool) -> bool:
     return default
 
 
+def is_thinking_enabled() -> bool:
+    """Returns True when FRIDAY_THINKING is enabled in the environment."""
+    return _env_flag_enabled(os.environ.get("FRIDAY_THINKING"), default=False)
+
+
+def normalize_prefilled_assistant_text(
+    text: Optional[str],
+    *,
+    prefill_tag: Optional[str] = None,
+) -> str:
+    """
+    Reconstructs prompt-opened <think>/<thought> tags on assistant completions.
+
+    When `prefill_tag` is `"think"` or `"thought"`, non-empty completions that do
+    not already open with a think/thought tag (including truncated completions
+    that hit `max_new_tokens` before emitting a closing tag) are prefixed with
+    `<{prefill_tag}>\\n`.
+    """
+    raw = str(text or "")
+    if not raw:
+        return ""
+
+    open_match = _OPEN_THINK_TAG_RE.search(raw)
+    close_match = _CLOSE_THINK_TAG_RE.search(raw)
+
+    if prefill_tag in ("think", "thought"):
+        if open_match is not None and (close_match is None or open_match.start() < close_match.start()):
+            return raw
+        return f"<{prefill_tag}>\n{raw}"
+
+    if close_match is not None and (open_match is None or close_match.start() < open_match.start()):
+        tag_name = "thought" if close_match.group(0).lower().startswith("</thought") else "think"
+        return f"<{tag_name}>\n{raw}"
+    return raw
+
+
+def extract_response_usage(response: Any) -> Optional[Dict[str, Any]]:
+    """
+    Extracts a normalized usage dict from either an OpenAI/LlamaServerClient
+    response (`{"usage": {...}}`) or a flat LlamaCppEngine response
+    (`{"prompt_tokens": ..., "completion_tokens": ..., ...}`).
+    """
+    if not isinstance(response, Mapping):
+        return None
+    raw_usage = response.get("usage")
+    usage: Dict[str, Any] = dict(raw_usage) if isinstance(raw_usage, Mapping) else {}
+
+    # Preserve llama.cpp top-level timings / cache_n if present alongside usage
+    if isinstance(response.get("timings"), Mapping) and "timings" not in usage:
+        usage["timings"] = dict(response["timings"])
+    if response.get("cache_n") is not None and "cache_n" not in usage:
+        usage["cache_n"] = response["cache_n"]
+
+    if not usage:
+        # Flat LlamaCppEngine / llama.cpp completion response fallback
+        flat_keys = (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "input",
+            "output",
+            "total",
+            "input_tokens",
+            "output_tokens",
+            "prompt_n",
+            "predicted_n",
+            "cache_n",
+            "cached_tokens",
+            "reasoning_tokens",
+            "decode_tokens_per_sec",
+            "tokens_per_sec",
+            "prefill_latency_sec",
+            "ttft_sec",
+            "timings",
+        )
+        for k in flat_keys:
+            if response.get(k) is not None:
+                usage[k] = response[k]
+
+    return usage if usage else None
+
+
 def classify_tool_bucket(tool_name: str) -> str:
     """Classifies a tool name into 'computer_use', 'coding_terminal', or 'other_tools'."""
     norm = str(tool_name or "").strip().lower()
@@ -286,7 +368,11 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
-def _estimate_think_tokens(assistant_text: Optional[str]) -> int:
+def _estimate_think_tokens(
+    assistant_text: Optional[str],
+    *,
+    prefill_think: bool = False,
+) -> int:
     """Estimates reasoning tokens from <think>/<thought> blocks (closed, prompt-opened, or unclosed)."""
     if not assistant_text:
         return 0
@@ -295,13 +381,17 @@ def _estimate_think_tokens(assistant_text: Optional[str]) -> int:
     total_chars = 0
 
     # 1. Prompt-opened thinking block: text starts directly inside <think> or <thought>
-    #    and closes before any opening tag appears.
+    #    and closes before any opening tag appears, OR was truncated at max_tokens
+    #    before any closing tag when `prefill_think=True`.
     close_match = _CLOSE_THINK_TAG_RE.search(text)
     open_match = _OPEN_THINK_TAG_RE.search(text)
     if close_match is not None and (open_match is None or close_match.start() < open_match.start()):
         prefix = text[: close_match.start()]
         total_chars += len(prefix)
         text = text[close_match.end() :]
+    elif prefill_think and close_match is None and open_match is None:
+        total_chars += len(text)
+        text = ""
 
     # 2. Standard closed <think>...</think> and <thought>...</thought> blocks.
     def _consume_closed(match: re.Match[str]) -> str:
@@ -324,6 +414,8 @@ def _estimate_think_tokens(assistant_text: Optional[str]) -> int:
 def _extract_usage_counts(
     usage_dict: Mapping[str, Any],
     assistant_text: Optional[str] = None,
+    *,
+    prefill_think: bool = False,
 ) -> Tuple[int, int, int, int, int, Optional[float], Optional[float]]:
     """Normalizes OpenAI and llama.cpp usage payloads into unified token/timing metrics."""
     prompt_details = usage_dict.get("prompt_tokens_details")
@@ -341,6 +433,8 @@ def _extract_usage_counts(
         else usage_dict.get("input_tokens")
         if usage_dict.get("input_tokens") is not None
         else usage_dict.get("prompt_n")
+        if usage_dict.get("prompt_n") is not None
+        else timings_map.get("prompt_n")
     )
     cache = _to_int(
         usage_dict.get("cache")
@@ -354,6 +448,8 @@ def _extract_usage_counts(
         else prompt_details_map.get("cached_tokens")
         if prompt_details_map.get("cached_tokens") is not None
         else usage_dict.get("cache_n")
+        if usage_dict.get("cache_n") is not None
+        else timings_map.get("cache_n")
     )
     out = _to_int(
         usage_dict.get("output")
@@ -363,6 +459,8 @@ def _extract_usage_counts(
         else usage_dict.get("output_tokens")
         if usage_dict.get("output_tokens") is not None
         else usage_dict.get("predicted_n")
+        if usage_dict.get("predicted_n") is not None
+        else timings_map.get("predicted_n")
     )
 
     raw_reasoning = (
@@ -375,7 +473,9 @@ def _extract_usage_counts(
     if raw_reasoning is not None:
         reasoning = _to_int(raw_reasoning)
     else:
-        reasoning = _estimate_think_tokens(assistant_text)
+        reasoning = _estimate_think_tokens(assistant_text, prefill_think=prefill_think)
+        if out > 0:
+            reasoning = min(reasoning, out)
 
     raw_total = (
         usage_dict.get("total")
@@ -386,11 +486,15 @@ def _extract_usage_counts(
 
     ttft_sec = _to_float(usage_dict.get("ttft_sec"))
     if ttft_sec is None:
+        ttft_sec = _to_float(usage_dict.get("prefill_latency_sec"))
+    if ttft_sec is None:
         prompt_ms = _to_float(timings_map.get("prompt_ms"))
         if prompt_ms is not None:
             ttft_sec = prompt_ms / 1000.0
 
     tokens_per_sec = _to_float(usage_dict.get("tokens_per_sec"))
+    if tokens_per_sec is None:
+        tokens_per_sec = _to_float(usage_dict.get("decode_tokens_per_sec"))
     if tokens_per_sec is None:
         tokens_per_sec = _to_float(timings_map.get("predicted_per_second"))
     if tokens_per_sec is None:
@@ -453,6 +557,9 @@ class RunMetricsCollector:
             "ttft_sec": None,
             "tokens_per_sec": None,
         }
+        self._decode_tokens_weighted: float = 0.0
+        self._decode_time_sec: float = 0.0
+        self._tps_samples: List[float] = []
         self.tools: Dict[str, int] = {
             "computer_use": 0,
             "coding_terminal": 0,
@@ -469,6 +576,7 @@ class RunMetricsCollector:
         *,
         ttft_sec: Optional[float] = None,
         tokens_per_sec: Optional[float] = None,
+        prefill_think: bool = False,
     ) -> None:
         """Accumulates normalized token usage and optional timing metrics."""
         if not self.enabled:
@@ -477,6 +585,7 @@ class RunMetricsCollector:
         inp, cache, reasoning, out, total, parsed_ttft, parsed_tps = _extract_usage_counts(
             usage,
             assistant_text=assistant_text,
+            prefill_think=prefill_think,
         )
         self.tokens["input"] += inp
         self.tokens["cache"] += cache
@@ -489,8 +598,19 @@ class RunMetricsCollector:
             self.tokens["ttft_sec"] = float(effective_ttft)
 
         effective_tps = tokens_per_sec if tokens_per_sec is not None else parsed_tps
-        if effective_tps is not None:
-            self.tokens["tokens_per_sec"] = float(effective_tps)
+        if effective_tps is not None and effective_tps > 0:
+            if out > 0:
+                self._decode_tokens_weighted += float(out)
+                self._decode_time_sec += float(out) / float(effective_tps)
+                self.tokens["tokens_per_sec"] = round(
+                    self._decode_tokens_weighted / self._decode_time_sec, 4
+                )
+            else:
+                self._tps_samples.append(float(effective_tps))
+                if self._decode_time_sec <= 0:
+                    self.tokens["tokens_per_sec"] = round(
+                        sum(self._tps_samples) / len(self._tps_samples), 4
+                    )
 
     def record_tool_call(
         self,

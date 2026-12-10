@@ -71,10 +71,14 @@ class LlamaServerClient:
         base_url: str = "http://127.0.0.1:18089",
         model: str = "lfm3-omni-2b",
         timeout: float = 180.0,
+        api_key: Optional[str] = None,
+        chat_only: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.api_key = api_key
+        self.chat_only = bool(chat_only or api_key)
         self.reset_usage()
 
     def reset_usage(self) -> None:
@@ -94,45 +98,87 @@ class LlamaServerClient:
     def _record_usage(self, data: Dict[str, Any]) -> Dict[str, Any]:
         raw_usage = data.get("usage")
         usage: Dict[str, Any] = dict(raw_usage) if isinstance(raw_usage, dict) else {}
-        if not usage and ("tokens_evaluated" in data or "tokens_predicted" in data or "timings" in data):
-            timings = data.get("timings") or {}
+        timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
+        if not usage and ("tokens_evaluated" in data or "tokens_predicted" in data or timings):
             pt = int(data.get("tokens_evaluated") or timings.get("prompt_n") or 0)
             ct = int(data.get("tokens_predicted") or timings.get("predicted_n") or 0)
             usage = {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
-        if isinstance(data.get("timings"), dict) and "timings" not in usage:
-            usage["timings"] = dict(data["timings"])
+        if timings and "timings" not in usage:
+            usage["timings"] = dict(timings)
         if "cache_n" in data and "cache_n" not in usage:
             usage["cache_n"] = data["cache_n"]
+        elif timings.get("cache_n") is not None and "cache_n" not in usage:
+            usage["cache_n"] = timings["cache_n"]
         self.calls += 1
         self.prompt_tokens += int(usage.get("prompt_tokens", 0) or 0)
         self.completion_tokens += int(usage.get("completion_tokens", 0) or 0)
         self.total_tokens += int(usage.get("total_tokens", 0) or 0)
         return usage
 
+    @staticmethod
+    def _extract_chat_message_text(choices: Any) -> str:
+        if not choices:
+            return ""
+        msg = choices[0].get("message") or {}
+        content = str(msg.get("content") or "").strip()
+        reasoning_content = str(msg.get("reasoning_content") or msg.get("reasoning") or "").strip()
+        if reasoning_content and "<think>" not in content.lower() and "</think>" not in content.lower():
+            return f"<think>\n{reasoning_content}\n</think>\n{content}".strip()
+        return content
+
+    def _chat_completions_path(self) -> str:
+        if self.base_url.endswith("/v1"):
+            return "/chat/completions"
+        return "/v1/chat/completions"
+
     def _post_json(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        req = urllib.request.Request(
-            f"{self.base_url}{path}",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        body = json.dumps(payload).encode("utf-8")
+        last_exc: Optional[Exception] = None
+        for attempt in range(4):
+            req = urllib.request.Request(
+                f"{self.base_url}{path}",
+                data=body,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
+                    time.sleep(2.0 * (2 ** attempt))
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(2.0 * (2 ** attempt))
+                    continue
+                raise
+        raise last_exc  # type: ignore[misc]
 
     def chat_vision(self, messages: List[Dict[str, Any]], max_tokens: int = 384) -> str:
         self._last_vision_usage = None
+        eff_max_tokens = int(max_tokens)
+        if self.chat_only:
+            eff_max_tokens = max(eff_max_tokens, 2048)
+        elif os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
+            eff_max_tokens = max(eff_max_tokens, 512)
         data = self._post_json(
-            "/v1/chat/completions",
+            self._chat_completions_path(),
             {
                 "model": self.model,
                 "messages": messages,
                 "temperature": 0.0,
-                "max_tokens": max_tokens,
+                "max_tokens": eff_max_tokens,
             },
         )
         self._last_vision_usage = self._record_usage(data)
-        choices = data.get("choices") or []
-        return str(choices[0].get("message", {}).get("content", "") or "").strip() if choices else ""
+        return self._extract_chat_message_text(data.get("choices"))
 
     @staticmethod
     def _chatml_to_messages(prompt: str) -> List[Dict[str, str]]:
@@ -159,12 +205,14 @@ class LlamaServerClient:
 
     def generate(self, prompt: str, **kwargs: Any) -> Dict[str, Any]:
         max_tokens = int(kwargs.get("max_new_tokens", kwargs.get("max_tokens", 320)))
-        if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
+        if self.chat_only:
+            max_tokens = max(max_tokens, 2048)
+        elif os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
             max_tokens = max(max_tokens, 512)
         temperature = float(kwargs.get("temperature", 0.0))
 
         stripped = prompt.rstrip()
-        needs_raw_completion = "<|im_start|>" in prompt and (
+        needs_raw_completion = (not self.chat_only) and "<|im_start|>" in prompt and (
             stripped.endswith("<|im_start|>assistant\n<thought>")
             or stripped.endswith("<|im_start|>assistant\n<think>")
             or stripped.endswith("<|im_start|>assistant\n<think></think>")
@@ -192,20 +240,18 @@ class LlamaServerClient:
                     raise
 
         messages = self._chatml_to_messages(prompt)
-        data = self._post_json(
-            "/v1/chat/completions",
-            {
-                "model": self.model,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "repeat_penalty": 1.1,
-            },
-        )
+        payload: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if not self.chat_only:
+            payload["repeat_penalty"] = 1.1
+        data = self._post_json(self._chat_completions_path(), payload)
         usage = self._record_usage(data)
-        choices = data.get("choices") or []
-        raw_text = str(choices[0].get("message", {}).get("content", "") or "") if choices else ""
-        return {"text": raw_text.strip(), "usage": usage}
+        raw_text = self._extract_chat_message_text(data.get("choices"))
+        return {"text": raw_text, "usage": usage}
 
 
 class _ScriptedInference:
@@ -1082,6 +1128,8 @@ def run_benchmark(
     task_id_filter: Optional[str] = None,
     real_desktop: bool = False,
     suite: str = "baseline",
+    api_key: Optional[str] = None,
+    chat_only: bool = False,
 ) -> Dict[str, Any]:
     tasks: List[Dict[str, Any]] = load_suite_tasks(suite=suite, tasks_path=tasks_path)
     if task_id_filter:
@@ -1091,7 +1139,15 @@ def run_benchmark(
 
     run_session_dir = runs_dir / time.strftime("%Y%m%d_%H%M%S")
     run_session_dir.mkdir(parents=True, exist_ok=True)
-    client = LlamaServerClient(base_url=endpoint_base, model=model)
+    client_kwargs: Dict[str, Any] = {
+        "base_url": endpoint_base,
+        "model": model,
+    }
+    if api_key is not None:
+        client_kwargs["api_key"] = api_key
+    if chat_only:
+        client_kwargs["chat_only"] = True
+    client = LlamaServerClient(**client_kwargs)
     results: List[Dict[str, Any]] = []
     passed_count = 0
 
@@ -1453,6 +1509,27 @@ def main() -> int:
         default=None,
         help="Recurrent loop depth T for provenance metadata (sets FRIDAY_LOOP_DEPTH).",
     )
+    parser.add_argument(
+        "--api-key",
+        default=None,
+        help="Bearer API key for remote OpenAI-compatible endpoints (falls back to OPEN_ROUTER / OPENAI_API_KEY env).",
+    )
+    parser.add_argument(
+        "--chat-only",
+        action="store_true",
+        default=False,
+        help="Always use /chat/completions instead of llama-server /completion.",
+    )
+    parser.add_argument(
+        "--report-path",
+        default=None,
+        help="Optional custom output path for the JSON benchmark report.",
+    )
+    parser.add_argument(
+        "--runs-dir",
+        default=None,
+        help="Optional custom directory for per-task run ledgers.",
+    )
     args = parser.parse_args()
 
     if args.save_chats is not None:
@@ -1479,7 +1556,32 @@ def main() -> int:
             limit=args.limit,
         )
 
+    resolved_api_key = args.api_key
+    if not resolved_api_key and (
+        "openrouter.ai" in args.endpoint.lower()
+        or args.endpoint.startswith("https://")
+    ):
+        resolved_api_key = os.environ.get("OPEN_ROUTER") or os.environ.get("OPENAI_API_KEY")
+        if not resolved_api_key:
+            for env_candidate in (
+                PROJECT_ROOT / ".env",
+                PROJECT_ROOT.parent / "friday-loop-train" / ".env",
+            ):
+                if env_candidate.is_file():
+                    for line in env_candidate.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if not line or line.startswith("#") or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        if k.strip() in ("OPEN_ROUTER", "OPENAI_API_KEY") and v.strip():
+                            resolved_api_key = v.strip().strip('"').strip("'")
+                            break
+                if resolved_api_key:
+                    break
+
     out = run_benchmark(
+        report_path=Path(args.report_path) if args.report_path else (PROJECT_ROOT / "logs" / "daily_20_report.json"),
+        runs_dir=Path(args.runs_dir) if args.runs_dir else (PROJECT_ROOT / "logs" / "daily_20_runs"),
         endpoint_base=args.endpoint,
         model=args.model,
         max_steps=args.max_steps,
@@ -1487,6 +1589,8 @@ def main() -> int:
         task_id_filter=args.task_id,
         real_desktop=args.real_desktop,
         suite=args.suite,
+        api_key=resolved_api_key,
+        chat_only=args.chat_only,
     )
     return 0 if out["passed"] == out["total"] else 1
 

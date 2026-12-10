@@ -38,9 +38,20 @@ from typing import (
 from .action_parser import ActionParser, ActionResult
 from .auditor import AuditReport, DeterministicAuditor
 from .computer import FridayComputer
-from .events import AgentEventEmitter, AgentEventType, AgentPhase
+from .events import (
+    AgentEventEmitter,
+    AgentEventType,
+    AgentPhase,
+    attach_overlay_metadata,
+    build_overlay_metadata,
+)
 from .ledger import RunLedger
-from .metrics import RunMetricsCollector
+from .metrics import (
+    RunMetricsCollector,
+    extract_response_usage,
+    is_thinking_enabled,
+    normalize_prefilled_assistant_text,
+)
 from .prompt import get_action_schema
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
 from .role_prompts import load_role_prompt
@@ -1685,11 +1696,16 @@ class SubAgentRunner:
             r = str(turn.get("role", "user") or "user").strip().lower()
             c = str(turn.get("content", "") or "")
             if r == "assistant":
-                if "</think>" in c and "<think>" not in c:
+                low_c = c.lower()
+                if "</think>" in low_c and "<think>" not in low_c:
                     c = f"<think>\n{c}"
-                elif "</thought>" in c and "<thought>" not in c:
+                elif "</thought>" in low_c and "<thought>" not in low_c:
                     c = f"<thought>\n{c}"
-                elif "</think>" not in c and "</thought>" not in c:
+                elif "<think>" in low_c and "</think>" not in low_c:
+                    c = f"{c}\n</think>"
+                elif "<thought>" in low_c and "</thought>" not in low_c:
+                    c = f"{c}\n</thought>"
+                elif "</think>" not in low_c and "</thought>" not in low_c:
                     c = f"<think></think>{c}"
                 chatml.append(f"<|im_start|>assistant\n{c}<|im_end|>")
             elif r == "tool":
@@ -1716,7 +1732,7 @@ class SubAgentRunner:
             else:
                 chatml.append(f"<|im_start|>tool\n<tool_response>\n{obs_text}\n</tool_response><|im_end|>")
 
-        if os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
+        if is_thinking_enabled():
             chatml.append("<|im_start|>assistant\n<think>\n")
         elif prefill_thought:
             chatml.append("<|im_start|>assistant\n<thought>\n")
@@ -1800,10 +1816,23 @@ class SubAgentRunner:
         ]
         step_metrics = RunMetricsCollector(enabled=True)
 
-        def _rec_usage(usage_dict: Optional[Dict[str, Any]], text: str) -> None:
-            step_metrics.record_usage(usage_dict, assistant_text=text)
+        def _rec_usage(
+            usage_dict: Optional[Dict[str, Any]],
+            text: str,
+            *,
+            prefill_think: bool = False,
+        ) -> None:
+            step_metrics.record_usage(
+                usage_dict,
+                assistant_text=text,
+                prefill_think=prefill_think,
+            )
             if metrics_collector is not None:
-                metrics_collector.record_usage(usage_dict, assistant_text=text)
+                metrics_collector.record_usage(
+                    usage_dict,
+                    assistant_text=text,
+                    prefill_think=prefill_think,
+                )
 
         def _rec_round() -> None:
             step_metrics.record_round(1)
@@ -2041,7 +2070,7 @@ class SubAgentRunner:
             pending_screen_b64 = None
             pending_screen_meta = None
 
-            thinking_on = os.environ.get("FRIDAY_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}
+            thinking_on = is_thinking_enabled()
             step_max_tokens = max(spec.max_new_tokens, 512) if thinking_on else spec.max_new_tokens
 
             raw_text, raw_resp = invoke_inference(
@@ -2055,13 +2084,16 @@ class SubAgentRunner:
                 abort_event=abort_event,
             )
             _rec_round()
-            _rec_usage(raw_resp.get("usage") if isinstance(raw_resp, dict) else None, raw_text)
+            _rec_usage(
+                extract_response_usage(raw_resp),
+                raw_text,
+                prefill_think=thinking_on,
+            )
 
-            traj_assistant_text = raw_text
-            if "</think>" in traj_assistant_text and "<think>" not in traj_assistant_text:
-                traj_assistant_text = f"<think>\n{traj_assistant_text}"
-            elif "</thought>" in traj_assistant_text and "<thought>" not in traj_assistant_text:
-                traj_assistant_text = f"<thought>\n{traj_assistant_text}"
+            traj_assistant_text = normalize_prefilled_assistant_text(
+                raw_text,
+                prefill_tag="think" if thinking_on else None,
+            )
 
             if abort_event is not None and abort_event.is_set():
                 return _finalize(
@@ -2107,7 +2139,7 @@ class SubAgentRunner:
                         f"No tool call detected. You must emit ONE <tool_call> block using an allowed tool "
                         f"({', '.join(step.allowed_tools[:6])}) to complete: '{step.description}'."
                     )
-                    step_dialogue.append({"role": "assistant", "content": raw_text})
+                    step_dialogue.append({"role": "assistant", "content": traj_assistant_text})
                     step_dialogue.append({"role": "user", "content": observation_feedback})
                     step_traj_messages.append({"role": "user", "content": observation_feedback})
                     continue
@@ -2147,6 +2179,19 @@ class SubAgentRunner:
             primary_tool = canonicalize_tool_name(parsed_calls[0]["name"])
             primary_args = redact_secrets(dict(parsed_calls[0].get("args") or {}))
 
+            overlay_canvas = getattr(
+                getattr(self.computer, "display", None),
+                "model_resolution",
+                None,
+            )
+            step_overlay = build_overlay_metadata(
+                primary_tool,
+                primary_args,
+                subagent_name=spec.name,
+                subagent_role=spec.role,
+                canvas_size=overlay_canvas,
+            )
+
             if emitter is not None:
                 emitter.emit_event(
                     AgentEventType.PHASE_CHANGED,
@@ -2158,6 +2203,15 @@ class SubAgentRunner:
                     trace_id=trace_id,
                     payload={"phase": AgentPhase.TOOL_RUNNING.value, "tool": primary_tool},
                 )
+                tool_started_payload: Dict[str, Any] = {
+                    "tool": primary_tool,
+                    "args": primary_args,
+                    "calls": [
+                        {"name": canonicalize_tool_name(c["name"]), "args": redact_secrets(c.get("args") or {})}
+                        for c in parsed_calls
+                    ],
+                }
+                attach_overlay_metadata(tool_started_payload, step_overlay)
                 emitter.emit_event(
                     AgentEventType.TOOL_STARTED,
                     task_id,
@@ -2166,14 +2220,7 @@ class SubAgentRunner:
                     subagent_role=spec.role,
                     subagent_name=spec.name,
                     trace_id=trace_id,
-                    payload={
-                        "tool": primary_tool,
-                        "args": primary_args,
-                        "calls": [
-                            {"name": canonicalize_tool_name(c["name"]), "args": redact_secrets(c.get("args") or {})}
-                            for c in parsed_calls
-                        ],
-                    },
+                    payload=tool_started_payload,
                 )
 
             # Enforce strict specialist tool-scope boundary
@@ -2287,6 +2334,26 @@ class SubAgentRunner:
                             "suggested_recovery": None,
                         },
                     )
+                    handoff_finished_payload: Dict[str, Any] = {
+                        "tool": "handoff_to_gui",
+                        "actions": list(action_res.actions_executed),
+                        "success": True,
+                        "audit_passed": True,
+                        "audit_reason": handoff_summary,
+                        "duration_s": round(tool_dur, 4),
+                        "output": handoff_summary,
+                    }
+                    attach_overlay_metadata(
+                        handoff_finished_payload,
+                        build_overlay_metadata(
+                            "handoff_to_gui",
+                            gui_handoff_payload,
+                            subagent_name=spec.name,
+                            subagent_role=spec.role,
+                            canvas_size=overlay_canvas,
+                            result=handoff_out,
+                        ),
+                    )
                     emitter.emit_event(
                         AgentEventType.TOOL_FINISHED,
                         task_id,
@@ -2295,15 +2362,7 @@ class SubAgentRunner:
                         subagent_role=spec.role,
                         subagent_name=spec.name,
                         trace_id=trace_id,
-                        payload={
-                            "tool": "handoff_to_gui",
-                            "actions": list(action_res.actions_executed),
-                            "success": True,
-                            "audit_passed": True,
-                            "audit_reason": handoff_summary,
-                            "duration_s": round(tool_dur, 4),
-                            "output": handoff_summary,
-                        },
+                        payload=handoff_finished_payload,
                     )
 
                 if on_step is not None:
@@ -2443,6 +2502,26 @@ class SubAgentRunner:
                             "suggested_recovery": rep.suggested_recovery,
                         },
                     )
+                tool_finished_payload: Dict[str, Any] = {
+                    "tool": primary_tool,
+                    "actions": list(action_res.actions_executed),
+                    "success": bool(action_res.success and denial is None),
+                    "audit_passed": all_audits_passed,
+                    "audit_reason": audit_reason_combined,
+                    "duration_s": round(tool_dur, 4),
+                    "output": self._format_output_brief(action_res.output),
+                }
+                attach_overlay_metadata(
+                    tool_finished_payload,
+                    build_overlay_metadata(
+                        primary_tool,
+                        primary_args,
+                        subagent_name=spec.name,
+                        subagent_role=spec.role,
+                        canvas_size=overlay_canvas,
+                        result=action_res.output,
+                    ),
+                )
                 emitter.emit_event(
                     AgentEventType.TOOL_FINISHED,
                     task_id,
@@ -2451,15 +2530,7 @@ class SubAgentRunner:
                     subagent_role=spec.role,
                     subagent_name=spec.name,
                     trace_id=trace_id,
-                    payload={
-                        "tool": primary_tool,
-                        "actions": list(action_res.actions_executed),
-                        "success": bool(action_res.success and denial is None),
-                        "audit_passed": all_audits_passed,
-                        "audit_reason": audit_reason_combined,
-                        "duration_s": round(tool_dur, 4),
-                        "output": self._format_output_brief(action_res.output),
-                    },
+                    payload=tool_finished_payload,
                 )
 
             if on_step is not None:
@@ -2735,7 +2806,7 @@ class SubAgentRunner:
                 f"{win_tail}\n</tool_response>"
             )
 
-            step_dialogue.append({"role": "assistant", "content": raw_text})
+            step_dialogue.append({"role": "assistant", "content": traj_assistant_text})
             step_dialogue.append({"role": "tool", "content": observation_feedback})
             step_traj_messages.append({"role": "tool", "content": observation_feedback})
             if len(step_dialogue) > 4:

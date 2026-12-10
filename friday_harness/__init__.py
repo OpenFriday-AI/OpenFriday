@@ -46,7 +46,15 @@ from .metrics import (
     classify_task_category,
     classify_tool_bucket,
 )
-from .events import AgentPhase, AgentEventType, AgentEvent, AgentEventEmitter
+from .events import (
+    GUI_OVERLAY_ACTIONS,
+    AgentEvent,
+    AgentEventEmitter,
+    AgentEventType,
+    AgentPhase,
+    attach_overlay_metadata,
+    build_overlay_metadata,
+)
 from .planner import PlanStepStatus, PlanStep, TaskPlan, TaskPlanner
 from .subagents import (
     SharedBlackboard,
@@ -100,6 +108,9 @@ __all__ = [
     "AgentEventType",
     "AgentEvent",
     "AgentEventEmitter",
+    "GUI_OVERLAY_ACTIONS",
+    "build_overlay_metadata",
+    "attach_overlay_metadata",
     "PlanStepStatus",
     "PlanStep",
     "TaskPlan",

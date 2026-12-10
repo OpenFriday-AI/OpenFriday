@@ -764,12 +764,24 @@ class LlamaCppInferenceEngine:
             prefill_tps = float(timings.get("prompt_per_second", 0.0) or (prompt_tokens / max(prefill_ms / 1000.0, 1e-6)))
             decode_tps = float(timings.get("predicted_per_second", 0.0) or (completion_tokens / max(decode_ms / 1000.0, 1e-6)))
 
+            usage_payload: Dict[str, Any] = dict(usage) if isinstance(usage, dict) else {}
+            usage_payload.setdefault("prompt_tokens", prompt_tokens)
+            usage_payload.setdefault("completion_tokens", completion_tokens)
+            usage_payload.setdefault("total_tokens", prompt_tokens + completion_tokens)
+            if timings and "timings" not in usage_payload:
+                usage_payload["timings"] = dict(timings)
+            if timings.get("cache_n") is not None and "cache_n" not in usage_payload:
+                usage_payload["cache_n"] = timings["cache_n"]
+            usage_payload.setdefault("ttft_sec", round(prefill_ms / 1000.0, 4))
+            usage_payload.setdefault("tokens_per_sec", round(decode_tps, 2))
+
             return {
                 "text": full_text,
                 "prompt": prompt_summary,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": prompt_tokens + completion_tokens,
+                "usage": usage_payload,
                 "prefill_tokens_per_sec": round(prefill_tps, 2),
                 "decode_tokens_per_sec": round(decode_tps, 2),
                 "prefill_latency_sec": round(prefill_ms / 1000.0, 4),
@@ -846,6 +858,7 @@ class LlamaCppInferenceEngine:
             first_token_time: Optional[float] = None
             chunks: List[str] = []
             timings: Dict[str, Any] = {}
+            cache_n: Optional[int] = None
             abort_event = kwargs.get("abort_event")
             aborted = False
 
@@ -869,7 +882,12 @@ class LlamaCppInferenceEngine:
                         if on_token:
                             on_token(tok)
                     if chunk.get("stop"):
-                        timings = chunk.get("timings", {})
+                        timings = chunk.get("timings", {}) or {}
+                        raw_cache = chunk.get("cache_n")
+                        if raw_cache is None and isinstance(timings, dict):
+                            raw_cache = timings.get("cache_n")
+                        if raw_cache is not None:
+                            cache_n = int(raw_cache)
                         break
 
             t_end = time.perf_counter()
@@ -883,12 +901,25 @@ class LlamaCppInferenceEngine:
             prefill_tps = float(timings.get("prompt_per_second", 0.0) or (prompt_tokens / max(prefill_ms / 1000.0, 1e-6)))
             decode_tps = float(timings.get("predicted_per_second", 0.0) or (completion_tokens / max(decode_ms / 1000.0, 1e-6)))
 
+            usage_payload: Dict[str, Any] = {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+                "ttft_sec": round(prefill_ms / 1000.0, 4),
+                "tokens_per_sec": round(decode_tps, 2),
+            }
+            if timings:
+                usage_payload["timings"] = dict(timings)
+            if cache_n is not None:
+                usage_payload["cache_n"] = cache_n
+
             return {
                 "text": full_text,
                 "prompt": effective_prompt,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": prompt_tokens + completion_tokens,
+                "usage": usage_payload,
                 "prefill_tokens_per_sec": round(prefill_tps, 2),
                 "decode_tokens_per_sec": round(decode_tps, 2),
                 "prefill_latency_sec": round(prefill_ms / 1000.0, 4),
