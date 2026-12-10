@@ -1,56 +1,104 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <!-- Background Card Gradient -->
-    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#2a262a" />
-      <stop offset="100%" stop-color="#181618" />
+    <!-- OLED Obsidian Squircle Surface -->
+    <linearGradient id="bgSurface" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#17171B" />
+      <stop offset="55%" stop-color="#0E0E11" />
+      <stop offset="100%" stop-color="#08080A" />
     </linearGradient>
 
-    <!-- Magenta Lobe Gradient -->
-    <linearGradient id="magentaGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ff1a75" stop-opacity="0" />
-      <stop offset="40%" stop-color="#ff2d75" stop-opacity="0.9" />
-      <stop offset="85%" stop-color="#ff80ea" stop-opacity="0.95" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.8" />
+    <!-- Subtle Crisp Border Sheen -->
+    <linearGradient id="borderSheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.30" />
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06" />
     </linearGradient>
 
-    <!-- Cyan Lobe Gradient -->
-    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.8" />
-      <stop offset="35%" stop-color="#00e5ff" stop-opacity="0.95" />
-      <stop offset="80%" stop-color="#007aff" stop-opacity="0.85" />
-      <stop offset="100%" stop-color="#0055ff" stop-opacity="0" />
-    </linearGradient>
-
-    <!-- Core Glow Flare -->
-    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
-      <stop offset="45%" stop-color="#f5e6ff" stop-opacity="0.6" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    <!-- Subtle Ambient Core Glow -->
+    <radialGradient id="ambientGlow" cx="50%" cy="50%" r="46%">
+      <stop offset="0%" stop-color="#DCE8FF" stop-opacity="0.16" />
+      <stop offset="60%" stop-color="#89AAFF" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#0B0B0D" stop-opacity="0" />
     </radialGradient>
+
+    <!-- Luminous Monochrome Center Bar Gradient -->
+    <linearGradient id="barPrimary" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#F5F7FA" />
+      <stop offset="100%" stop-color="#DCE2EC" />
+    </linearGradient>
+
+    <!-- Secondary Harmonic Bar Gradient -->
+    <linearGradient id="barSecondary" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F2F4F8" />
+      <stop offset="100%" stop-color="#C4CCD8" />
+    </linearGradient>
+
+    <!-- Outer Harmonic Bar Gradient -->
+    <linearGradient id="barOuter" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#D4D9E2" />
+      <stop offset="100%" stop-color="#949CA8" />
+    </linearGradient>
+
+    <!-- Horizontal Horizon Line Gradient -->
+    <linearGradient id="horizonLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0" />
+      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.24" />
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.48" />
+      <stop offset="82%" stop-color="#FFFFFF" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
   </defs>
 
-  <!-- Squircle / Rounded Card Background -->
-  <rect x="8" y="24" width="112" height="80" rx="20" fill="url(#cardGrad)" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1.5" />
+  <!-- Deep OLED Squircle Container -->
+  <rect
+    x="6"
+    y="6"
+    width="116"
+    height="116"
+    rx="28"
+    fill="url(#bgSurface)"
+    stroke="url(#borderSheen)"
+    stroke-width="2"
+  />
 
-  <!-- Close Button Indicator -->
-  <circle cx="22" cy="38" r="4.5" fill="#504b50" stroke="#a09ba0" stroke-width="0.8" />
-  <line x1="20.5" y1="36.5" x2="23.5" y2="39.5" stroke="#ffffff" stroke-width="0.9" stroke-linecap="round" />
-  <line x1="23.5" y1="36.5" x2="20.5" y2="39.5" stroke="#ffffff" stroke-width="0.9" stroke-linecap="round" />
+  <!-- Soft Internal Ambient Halo -->
+  <circle cx="64" cy="64" r="48" fill="url(#ambientGlow)" />
 
-  <!-- Horizontal Baseline -->
-  <line x1="20" y1="74" x2="108" y2="74" stroke="#ffffff" stroke-opacity="0.25" stroke-width="1" />
+  <!-- Geometric Orbital Frame -->
+  <circle
+    cx="64"
+    cy="64"
+    r="47"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-opacity="0.14"
+    stroke-width="1.8"
+  />
 
-  <!-- Waveform Ribbons -->
-  <!-- Left Magenta / Pink Lobe -->
-  <path d="M 34 74 Q 48 54 58 74 Q 48 84 34 74 Z" fill="url(#magentaGrad)" />
-  <path d="M 34 74 Q 48 54 58 74" fill="none" stroke="#ff4081" stroke-width="1.5" stroke-linecap="round" />
+  <!-- Subtle Horizontal Synth-Wave Baseline -->
+  <line
+    x1="18"
+    y1="64"
+    x2="110"
+    y2="64"
+    stroke="url(#horizonLine)"
+    stroke-width="1.6"
+    stroke-linecap="round"
+  />
 
-  <!-- Right Cyan / Blue Lobe -->
-  <path d="M 54 74 Q 72 90 88 74 Q 72 62 54 74 Z" fill="url(#cyanGrad)" />
-  <path d="M 54 74 Q 72 90 88 74" fill="none" stroke="#00e5ff" stroke-width="1.5" stroke-linecap="round" />
+  <!-- Symmetric 5-Bar Monochrome Synth-Wave Emblem (boldly proportioned for 16px-128px+) -->
+  <!-- Far Left Bar -->
+  <rect x="20" y="50" width="10" height="28" rx="5" fill="url(#barOuter)" />
+  <!-- Mid Left Bar -->
+  <rect x="38" y="40" width="11" height="48" rx="5.5" fill="url(#barSecondary)" />
+  <!-- Center Peak Bar -->
+  <rect x="58" y="28" width="12" height="72" rx="6" fill="url(#barPrimary)" />
+  <!-- Mid Right Bar -->
+  <rect x="79" y="40" width="11" height="48" rx="5.5" fill="url(#barSecondary)" />
+  <!-- Far Right Bar -->
+  <rect x="98" y="50" width="10" height="28" rx="5" fill="url(#barOuter)" />
 
-  <!-- Brilliant Center Core Flare -->
-  <ellipse cx="60" cy="74" rx="14" ry="4" fill="url(#coreGlow)" />
-  <line x1="52" y1="74" x2="68" y2="74" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" />
+  <!-- Subtle Luminous Center Accent Dot -->
+  <circle cx="64" cy="64" r="2.6" fill="#89AAFF" fill-opacity="0.90" />
 </svg>

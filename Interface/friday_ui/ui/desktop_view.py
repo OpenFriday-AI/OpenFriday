@@ -256,7 +256,7 @@ class DesktopView(QWidget):
     def _build_titlebar(self) -> QWidget:
         title = QWidget()
         title.setObjectName("titleBar")
-        layout = row(title, (23, 16, 24, 9), 12)
+        layout = row(title, (20, 12, 20, 8), 10)
         headings = QWidget()
         heading_layout = column(headings, (0, 0, 0, 0), 2)
         self._page_title = ElidedLabel(size=14, weight=600)
@@ -335,13 +335,13 @@ class DesktopView(QWidget):
     def _build_timeline(self) -> _DesktopScroll:
         page = QWidget()
         page.setObjectName("desktopPage")
-        layout = column(page, (23, 12, 23, 28))
+        layout = column(page, (20, 10, 20, 20))
         self._date = label(size=11, tone="faint")
         self._date.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._date)
-        layout.addSpacing(21)
+        layout.addSpacing(14)
         timeline = QWidget()
-        self._timeline_layout = column(timeline, (0, 0, 0, 0), 23)
+        self._timeline_layout = column(timeline, (0, 0, 0, 0), 18)
         layout.addWidget(timeline)
         self._timeline_layout.addWidget(self._standalone_task)
         layout.addStretch(1)
@@ -371,7 +371,7 @@ class DesktopView(QWidget):
         footer.setObjectName("desktopFooter")
         footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         footer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        layout = column(footer, (15, 13, 15, 12), 7)
+        layout = column(footer, (14, 10, 14, 10), 6)
         self._composer = QFrame()
         self._composer.setObjectName("composer")
         composer_layout = column(self._composer, (13, 10, 10, 9))
@@ -836,6 +836,11 @@ class DesktopView(QWidget):
         self._toast.raise_()
         self._position_popovers()
         self._toast_timer.start(2800)
+
+    def hideEvent(self, event) -> None:
+        self._toast_timer.stop()
+        self._toast.hide()
+        super().hideEvent(event)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

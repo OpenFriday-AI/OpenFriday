@@ -37,8 +37,8 @@ _ACTIVE_SPEEDS = (1.25, 1.30, 0.55, 1.15)
 _STATE_ACTIVITY = {
     AssistantState.IDLE: 0.0,
     AssistantState.THINKING: 0.5,
+    AssistantState.SPEAKING: 0.78,
     AssistantState.LISTENING: 1.0,
-    AssistantState.SPEAKING: 1.0,
 }
 
 
@@ -93,9 +93,11 @@ def _closed_path(points: Iterable[tuple[float, float]]) -> QPainterPath:
 
 
 def _radial(inner: float, outer: float, stops: tuple[tuple[float, QColor], ...]) -> QBrush:
-    gradient = QRadialGradient(0.0, 0.0, outer)
+    safe_outer = max(1e-3, outer)
+    gradient = QRadialGradient(0.0, 0.0, safe_outer)
+    inner_ratio = max(0.0, min(1.0, inner / safe_outer))
     for fraction, shade in stops:
-        gradient.setColorAt(_lerp(inner / outer, 1.0, fraction), shade)
+        gradient.setColorAt(_lerp(inner_ratio, 1.0, fraction), shade)
     return QBrush(gradient)
 
 
@@ -113,6 +115,7 @@ class AcousticWave:
         self.style = WaveStyle(style)
         self.state = AssistantState.IDLE
         self.audio_level = 0.0
+        self._smoothed_audio = 0.0
         self.energy_pulse = 0.0
         self.activity = 0.0
         self.time = 0.0
@@ -132,21 +135,41 @@ class AcousticWave:
             self.audio_level = 0.0
 
     def set_audio_level(self, level: float) -> None:
-        self.audio_level = max(0.0, min(1.0, level))
+        if not math.isfinite(level):
+            level = 0.0
+        self.audio_level = max(0.0, min(1.0, float(level)))
 
     def pulse_energy(self, amount: float = 2.4) -> None:
-        self.energy_pulse = min(self.energy_pulse + amount, 4.5)
+        if not math.isfinite(amount) or amount <= 0.0:
+            return
+        self.energy_pulse = min(self.energy_pulse + float(amount), 4.5)
 
     def set_pointer(self, angle: float, _distance: float, is_hovering: bool) -> None:
-        self._pointer_angle = angle if is_hovering else None
+        self._pointer_angle = angle if (is_hovering and math.isfinite(angle)) else None
 
     def update(self, dt: float) -> None:
+        if not math.isfinite(dt):
+            dt = 0.0
         dt = max(0.0, min(dt, 0.05))
-        self.activity = _lerp(self.activity, _STATE_ACTIVITY[self.state], 1 - math.exp(-dt * 4.5))
+        target_activity = _STATE_ACTIVITY.get(self.state, 0.0)
+        self.activity = _lerp(self.activity, target_activity, 1.0 - math.exp(-dt * 4.5))
+        if abs(self.activity - target_activity) < 1e-4:
+            self.activity = target_activity
+
+        audio_rate = 18.0 if self.audio_level > self._smoothed_audio else 7.0
+        self._smoothed_audio = _lerp(self._smoothed_audio, self.audio_level, 1.0 - math.exp(-dt * audio_rate))
+        if self._smoothed_audio < 1e-4 and self.audio_level == 0.0:
+            self._smoothed_audio = 0.0
+
         index = self.style - 1
         speed = _lerp(_IDLE_SPEEDS[index], _ACTIVE_SPEEDS[index], self.activity)
         self.time += dt * speed
-        self.energy_pulse *= 0.94 ** (dt * 60)
+        if self.time > 1_000_000.0:
+            self.time = math.fmod(self.time, math.tau * 1000.0)
+
+        self.energy_pulse *= 0.94 ** (dt * 60.0)
+        if self.energy_pulse < 1e-4:
+            self.energy_pulse = 0.0
 
     def render_in_rect(
         self, painter: QPainter, rect: QRectF, hero_mode: bool = False, *,
@@ -155,8 +178,9 @@ class AcousticWave:
         scale = min(rect.width(), rect.height()) / _REFERENCE_SIZE
         if scale <= 0.0:
             return
-        activity = _STATE_ACTIVITY[self.state] if reduced_motion else self.activity
-        energy = self.audio_level * 0.16 + self.energy_pulse * 0.025
+        activity = _STATE_ACTIVITY.get(self.state, 0.0) if reduced_motion else self.activity
+        effective_audio = max(self._smoothed_audio, self.audio_level * 0.5)
+        energy = effective_audio * 0.16 + self.energy_pulse * 0.025
         amplitude_scale = 1.0 if reduced_motion else 1.0 + min(0.24, energy)
         min_width = 0.55 / scale
         phase = 0.0 if reduced_motion else self.time

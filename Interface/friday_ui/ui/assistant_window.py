@@ -205,6 +205,11 @@ class AssistantWindow(QWidget):
         self._collapsed: bool = False
         self._geom_anim: Optional[QPropertyAnimation] = None
         self._expanded_rect: Optional[QRect] = None
+        self._floating_rect: Optional[QRect] = None
+        self._tracked_screen = None
+        self._connected_window_handle = None
+        self._app_screen_signals_connected: bool = False
+        self._shutting_down: bool = False
         self._is_dragging: bool = False
         self._drag_moved: bool = False
         self._drag_pos: QPoint = QPoint()
@@ -266,6 +271,7 @@ class AssistantWindow(QWidget):
         self._sync_task_views()
         self._layout_header_rects()
         self._restore_initial_geometry()
+        self._sync_screen_watchers()
 
         # 60 FPS animation loop
         self.last_frame_time = time.perf_counter()
@@ -381,6 +387,17 @@ class AssistantWindow(QWidget):
         screen = None
         if self.isVisible():
             screen = QGuiApplication.screenAt(self.frameGeometry().center())
+            if screen is None:
+                screen = QGuiApplication.screenAt(self.geometry().center())
+        if screen is None:
+            handle = self.windowHandle()
+            if handle is not None:
+                screen = handle.screen()
+        if screen is None and hasattr(self, "screen"):
+            try:
+                screen = self.screen()
+            except Exception:
+                screen = None
         if screen is None:
             screen = QGuiApplication.primaryScreen()
         return screen
@@ -392,19 +409,135 @@ class AssistantWindow(QWidget):
         avail = screen.availableGeometry()
         return avail if not avail.isEmpty() else screen.geometry()
 
+    def _sync_screen_watchers(self) -> None:
+        if self._shutting_down:
+            return
+        app = QGuiApplication.instance()
+        if app is not None and not self._app_screen_signals_connected:
+            for sig_name in ("screenRemoved", "primaryScreenChanged"):
+                sig = getattr(app, sig_name, None)
+                if sig is not None:
+                    try:
+                        sig.connect(self._on_screen_geometry_changed)
+                    except Exception:
+                        pass
+            self._app_screen_signals_connected = True
+
+        handle = self.windowHandle()
+        if handle is not self._connected_window_handle:
+            if self._connected_window_handle is not None:
+                try:
+                    self._connected_window_handle.screenChanged.disconnect(self._on_window_screen_changed)
+                except (RuntimeError, TypeError):
+                    pass
+            self._connected_window_handle = handle
+            if handle is not None:
+                try:
+                    handle.screenChanged.connect(self._on_window_screen_changed)
+                except (RuntimeError, TypeError):
+                    pass
+
+        screen = self._target_screen()
+        if screen is not self._tracked_screen:
+            if self._tracked_screen is not None:
+                for sig_name in ("geometryChanged", "availableGeometryChanged"):
+                    sig = getattr(self._tracked_screen, sig_name, None)
+                    if sig is not None:
+                        try:
+                            sig.disconnect(self._on_screen_geometry_changed)
+                        except (RuntimeError, TypeError):
+                            pass
+            self._tracked_screen = screen
+            if screen is not None:
+                for sig_name in ("geometryChanged", "availableGeometryChanged"):
+                    sig = getattr(screen, sig_name, None)
+                    if sig is not None:
+                        try:
+                            sig.connect(self._on_screen_geometry_changed)
+                        except (RuntimeError, TypeError):
+                            pass
+
+    def _disconnect_screen_watchers(self) -> None:
+        if self._connected_window_handle is not None:
+            try:
+                self._connected_window_handle.screenChanged.disconnect(self._on_window_screen_changed)
+            except (RuntimeError, TypeError):
+                pass
+            self._connected_window_handle = None
+        if self._tracked_screen is not None:
+            for sig_name in ("geometryChanged", "availableGeometryChanged"):
+                sig = getattr(self._tracked_screen, sig_name, None)
+                if sig is not None:
+                    try:
+                        sig.disconnect(self._on_screen_geometry_changed)
+                    except (RuntimeError, TypeError):
+                        pass
+            self._tracked_screen = None
+        if self._app_screen_signals_connected:
+            app = QGuiApplication.instance()
+            if app is not None:
+                for sig_name in ("screenRemoved", "primaryScreenChanged"):
+                    sig = getattr(app, sig_name, None)
+                    if sig is not None:
+                        try:
+                            sig.disconnect(self._on_screen_geometry_changed)
+                        except (RuntimeError, TypeError):
+                            pass
+            self._app_screen_signals_connected = False
+
+    def _on_window_screen_changed(self, _screen=None) -> None:
+        if self._shutting_down:
+            return
+        self._sync_screen_watchers()
+        self._on_screen_geometry_changed()
+
+    def _on_screen_geometry_changed(self, *_args) -> None:
+        if self._shutting_down or self._geom_anim is not None:
+            return
+        self._sync_screen_watchers()
+        if self.config.dock_mode == "right":
+            self.snap_to_right(persist=False)
+            return
+        avail = self._available_screen_rect()
+        if avail.isEmpty():
+            return
+        current = self.geometry()
+        clamped = self._clamp_floating_rect(current, avail)
+        if clamped != current:
+            self.setGeometry(clamped)
+            if not self._collapsed:
+                self._floating_rect = QRect(clamped)
+                self._expanded_rect = QRect(clamped)
+            self._layout_header_rects()
+            self.update()
+
+    @staticmethod
+    def _clamp_floating_rect(rect: QRect, avail: QRect) -> QRect:
+        if avail.isEmpty():
+            return QRect(rect)
+        w = max(1, min(avail.width(), rect.width()))
+        h = max(1, min(avail.height(), rect.height()))
+        max_x = avail.x() + avail.width() - w
+        max_y = avail.y() + avail.height() - h
+        x = max(avail.x(), min(max_x, rect.x()))
+        y = max(avail.y(), min(max_y, rect.y()))
+        return QRect(x, y, w, h)
+
     def _compute_sidebar_width(self) -> int:
         avail = self._available_screen_rect()
         if avail.width() >= 1200:
-            return max(380, min(520, int(avail.width() * 0.24)))
-        return self.SIDEBAR_WIDTH
+            width = max(380, min(520, int(avail.width() * 0.24)))
+        else:
+            width = self.SIDEBAR_WIDTH
+        return min(width, max(1, avail.width()))
 
     def _compute_expanded_height(self) -> int:
         avail = self._available_screen_rect()
         if avail.isEmpty():
             return 740
         if self.config.dock_mode == "right":
-            return max(580, avail.height())
-        return min(920, max(580, int(avail.height() * 0.86)))
+            return max(1, avail.height())
+        return min(avail.height(), min(920, max(360, int(avail.height() * 0.86))))
 
     def _is_point_on_any_screen(self, x: int, y: int) -> bool:
         screens = QGuiApplication.screens()
@@ -413,6 +546,8 @@ class AssistantWindow(QWidget):
         probe = QRect(x, y, self._compute_sidebar_width(), 120)
         for scr in screens:
             avail = scr.availableGeometry()
+            if avail.isEmpty():
+                avail = scr.geometry()
             if avail.intersects(probe):
                 return True
         return False
@@ -426,6 +561,11 @@ class AssistantWindow(QWidget):
             and self._is_point_on_any_screen(cfg.floating_x, cfg.floating_y)
         ):
             self.move(cfg.floating_x, cfg.floating_y)
+            avail = self._available_screen_rect()
+            clamped = self._clamp_floating_rect(self.geometry(), avail)
+            self.setGeometry(clamped)
+            self._floating_rect = QRect(clamped)
+            self._expanded_rect = QRect(clamped)
         else:
             self.snap_to_right(persist=False)
 
@@ -434,26 +574,29 @@ class AssistantWindow(QWidget):
 
     def snap_to_right(self, persist: bool = True) -> None:
         """Dock the sidebar flush along the right edge of the active screen."""
+        if not self._collapsed and self.config.dock_mode == "floating" and self.width() > 0 and self.height() > 0:
+            self._floating_rect = QRect(self.geometry())
         if persist and self.config.dock_mode != "right":
             self.config_manager.update(dock_mode="right")
         avail = self._available_screen_rect()
         if self._collapsed:
-            w, h = self.COLLAPSED_WIDTH, self.COLLAPSED_HEIGHT
-            x = avail.x() + avail.width() - w - self.PILL_EDGE_MARGIN
-            y = avail.y() + (avail.height() - h) // 2
-            x = max(avail.x() + 8, x)
-            y = max(avail.y() + 8, min(avail.y() + avail.height() - h - 8, y))
+            w = min(self.COLLAPSED_WIDTH, max(1, avail.width()))
+            h = min(self.COLLAPSED_HEIGHT, max(1, avail.height()))
+            margin_x = min(self.PILL_EDGE_MARGIN, max(0, avail.width() - w))
+            x = max(avail.x(), avail.x() + avail.width() - w - margin_x)
+            y = avail.y() + max(0, (avail.height() - h) // 2)
+            y = max(avail.y(), min(avail.y() + avail.height() - h, y))
+            self.setGeometry(x, y, w, h)
         else:
             w = self._compute_sidebar_width()
             h = self._compute_expanded_height()
-            if self.size() != QSize(w, h):
-                self.resize(w, h)
+            if self.minimumWidth() > w:
+                self.setMinimumWidth(w)
+            if self.minimumHeight() > h:
+                self.setMinimumHeight(h)
             x = max(avail.x(), avail.x() + avail.width() - w)
             y = avail.y()
-
-        self.move(x, y)
-
-        if not self._collapsed:
+            self.setGeometry(x, y, w, h)
             self._expanded_rect = QRect(x, y, w, h)
 
         self._sync_root_margins()
@@ -487,48 +630,45 @@ class AssistantWindow(QWidget):
 
         if target_state:
             self._expanded_rect = QRect(self.geometry())
+            if self.config.dock_mode == "floating":
+                self._floating_rect = QRect(self._expanded_rect)
             self._collapsed = True
             self._top_spacer.hide()
             self._body_widget.hide()
             self._sync_root_margins()
 
-            pill_x = max(
-                avail.x() + 8,
-                avail.x() + avail.width() - self.COLLAPSED_WIDTH - self.PILL_EDGE_MARGIN,
-            )
+            pill_w = min(self.COLLAPSED_WIDTH, max(1, avail.width()))
+            pill_h = min(self.COLLAPSED_HEIGHT, max(1, avail.height()))
+            margin_x = min(self.PILL_EDGE_MARGIN, max(0, avail.width() - pill_w))
+            pill_x = max(avail.x(), avail.x() + avail.width() - pill_w - margin_x)
             center_y = self._expanded_rect.center().y()
+            margin_y = min(12, max(0, (avail.height() - pill_h) // 2))
             pill_y = max(
-                avail.y() + 12,
+                avail.y() + margin_y,
                 min(
-                    avail.y() + avail.height() - self.COLLAPSED_HEIGHT - 12,
-                    center_y - self.COLLAPSED_HEIGHT // 2,
+                    avail.y() + avail.height() - pill_h - margin_y,
+                    center_y - pill_h // 2,
                 ),
             )
-            target_rect = QRect(pill_x, pill_y, self.COLLAPSED_WIDTH, self.COLLAPSED_HEIGHT)
+            target_rect = QRect(pill_x, pill_y, pill_w, pill_h)
         else:
             self._collapsed = False
             exp_w = self._compute_sidebar_width()
             exp_h = self._compute_expanded_height()
 
-            if self.config.dock_mode == "floating" and self._expanded_rect is not None:
-                exp_w = min(avail.width(), self._expanded_rect.width())
-                exp_h = min(avail.height(), self._expanded_rect.height())
-                x_margin = min(8, (avail.width() - exp_w) // 2)
-                y_margin = min(8, (avail.height() - exp_h) // 2)
-                exp_x = max(
-                    avail.x() + x_margin,
-                    min(avail.x() + avail.width() - exp_w - x_margin, self._expanded_rect.x()),
-                )
-                exp_y = max(
-                    avail.y() + y_margin,
-                    min(avail.y() + avail.height() - exp_h - y_margin, self._expanded_rect.y()),
-                )
+            source_rect = self._floating_rect if self._floating_rect is not None else self._expanded_rect
+            if self.config.dock_mode == "floating" and source_rect is not None and not source_rect.isEmpty():
+                target_rect = self._clamp_floating_rect(source_rect, avail)
             else:
                 exp_x = max(avail.x(), avail.x() + avail.width() - exp_w)
                 exp_y = avail.y()
+                target_rect = QRect(exp_x, exp_y, exp_w, exp_h)
 
+            if self.minimumWidth() > target_rect.width():
+                self.setMinimumWidth(target_rect.width())
+            if self.minimumHeight() > target_rect.height():
+                self.setMinimumHeight(target_rect.height())
             self._sync_root_margins()
-            target_rect = QRect(exp_x, exp_y, exp_w, exp_h)
 
         if not animate or not self.isVisible():
             self.setGeometry(target_rect)
@@ -1001,6 +1141,20 @@ class AssistantWindow(QWidget):
             if self.wave.state != AssistantState.THINKING:
                 self.set_state(AssistantState.THINKING)
             self.input_bar.set_busy(True)
+            if ev_type == "tool_started" and (
+                isinstance(payload.get("overlay"), dict)
+                or payload.get("target_point") is not None
+                or payload.get("target_rect") is not None
+            ):
+                if hasattr(self.action_hud, "handle_agent_event"):
+                    self.action_hud.handle_agent_event(event_dict)
+            elif ev_type == "audit_result" and hasattr(self.action_hud, "handle_agent_event"):
+                if self.action_hud.isVisible() or getattr(self.action_hud, "canvas_overlay", None) and self.action_hud.canvas_overlay.isVisible():
+                    self.action_hud.handle_agent_event(event_dict)
+        elif ev_type == "tool_finished":
+            if hasattr(self.action_hud, "handle_agent_event"):
+                if self.action_hud.isVisible() or getattr(self.action_hud, "canvas_overlay", None) and self.action_hud.canvas_overlay.isVisible():
+                    self.action_hud.handle_agent_event(event_dict)
         elif ev_type == "token_delta":
             if task.transcript:
                 self.transcript_card.set_transcript(task.transcript, speaker="Friday")
@@ -1274,7 +1428,7 @@ class AssistantWindow(QWidget):
 
     def _dispatch_harness_event(self, thread: QThread, handler: Callable, args: tuple) -> None:
         """Deliver on the GUI thread and ignore results from superseded runs."""
-        if self._harness_thread is thread:
+        if not self._shutting_down and self._harness_thread is thread:
             handler(*args)
             return
         for item in args:
@@ -1362,11 +1516,18 @@ class AssistantWindow(QWidget):
         self._harness_worker = None
         self._harness_thread = None
 
-        if old_thread is not None and old_thread.isRunning():
-            self._retiring_runs.append((old_thread, old_worker))
+        if old_thread is not None:
+            if not any(pair[0] is old_thread for pair in self._retiring_runs):
+                self._retiring_runs.append((old_thread, old_worker))
             if old_worker is not None:
-                old_worker.cancel()
-            old_thread.quit()
+                try:
+                    old_worker.cancel()
+                except Exception:
+                    pass
+            try:
+                old_thread.quit()
+            except RuntimeError:
+                pass
 
     def _on_harness_thread_finished(
         self,
@@ -1378,6 +1539,16 @@ class AssistantWindow(QWidget):
             self._harness_thread = None
         if getattr(self, "_harness_worker", None) is worker:
             self._harness_worker = None
+        try:
+            if thread.isRunning():
+                if not thread.wait(500):
+                    if not any(pair[0] is thread for pair in self._retiring_runs):
+                        self._retiring_runs.append((thread, worker))
+                    if not self._shutting_down:
+                        QTimer.singleShot(50, lambda t=thread, w=worker: self._on_harness_thread_finished(t, w))
+                    return
+        except RuntimeError:
+            pass
         self._retiring_runs = [
             pair for pair in self._retiring_runs if pair[0] is not thread
         ]
@@ -1390,15 +1561,34 @@ class AssistantWindow(QWidget):
 
     def shutdown_workers(self, timeout_ms: int = 1500) -> None:
         """Cancel and wait for active/retiring harness threads before application exit."""
+        self._shutting_down = True
         self._stealth_hidden = False
         self._stealth_was_visible = False
+        self._idle_reset_timer.stop()
+        self.anim_timer.stop()
+        if self._geom_anim is not None:
+            self._geom_anim.stop()
+            self._geom_anim.deleteLater()
+            self._geom_anim = None
+        self._disconnect_screen_watchers()
         self.cancel_pending_approval()
         self._retire_active_worker()
-        for thread, _worker in self._retiring_runs:
-            if not thread.wait(timeout_ms):
-                # Explicit application exit must not destroy a still-running QThread.
-                thread.wait()
+        runs = list(self._retiring_runs)
         self._retiring_runs.clear()
+        for thread, worker in runs:
+            if worker is not None:
+                try:
+                    worker.cancel()
+                except Exception:
+                    pass
+            try:
+                thread.quit()
+                if not thread.wait(timeout_ms):
+                    # Explicit application exit must not destroy a still-running QThread.
+                    thread.wait()
+                thread.deleteLater()
+            except RuntimeError:
+                pass
 
     def _on_worker_agent_event(self, event_dict: Dict[str, Any]) -> None:
         self._worker_emitted_agent_events = True
@@ -1578,10 +1768,17 @@ class AssistantWindow(QWidget):
         self._apply_localization()
 
     def _on_dock_mode_selected(self, mode: str) -> None:
-        self.config_manager.update(dock_mode=mode)
         if mode == "right":
+            if not self._collapsed and self.config.dock_mode == "floating" and self.width() > 0 and self.height() > 0:
+                self._floating_rect = QRect(self.geometry())
+            self.config_manager.update(dock_mode="right")
             self.snap_to_right(persist=False)
         else:
+            self.config_manager.update(dock_mode=mode)
+            if not self._collapsed and self._floating_rect is not None and not self._floating_rect.isEmpty():
+                target = self._clamp_floating_rect(self._floating_rect, self._available_screen_rect())
+                self.setGeometry(target)
+                self._expanded_rect = QRect(target)
             self._sync_root_margins()
             self._layout_header_rects()
             self.update()
@@ -1693,8 +1890,14 @@ class AssistantWindow(QWidget):
     # Mouse, Keyboard, Context Menu & Lifecycle Events
     # ------------------------------------------------------------------
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_screen_watchers()
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        if not self._collapsed and self.config.dock_mode == "floating" and self._geom_anim is None:
+            self._floating_rect = QRect(self.geometry())
         self._layout_header_rects()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -1813,6 +2016,7 @@ class AssistantWindow(QWidget):
 
         if was_dragging and moved:
             self._expanded_rect = QRect(self.geometry())
+            self._floating_rect = QRect(self._expanded_rect)
             self.config_manager.update(
                 dock_mode="floating",
                 floating_x=self.x(),

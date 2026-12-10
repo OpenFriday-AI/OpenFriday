@@ -465,7 +465,7 @@ class HarnessExecutionWorker(QObject):
                 ev, box = entry
                 if ev.is_set():
                     return
-                box[0] = bool(approved)
+                box[0] = bool(approved) and not self._control.cancelled
                 ev.set()
 
     def _has_approval_listener(self) -> bool:
@@ -492,7 +492,10 @@ class HarnessExecutionWorker(QObject):
         # Avoid deadlocking if called synchronously on the Qt main thread (e.g., unit tests).
         if app is not None and QThread.currentThread() == app.thread():
             return
-        deadline = time.monotonic() + max(0.1, float(timeout_s))
+        effective_timeout = max(0.1, float(timeout_s))
+        if not hidden and self._control.cancelled:
+            effective_timeout = min(effective_timeout, 0.15)
+        deadline = time.monotonic() + effective_timeout
         while not ack.is_set():
             if hidden and self._control.cancelled:
                 break

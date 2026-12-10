@@ -24,7 +24,7 @@ class ExecutionControl:
     def is_set(self) -> bool:
         """Event-compatible worker checkpoint used by the harness and model."""
         with self._changed:
-            self._changed.wait_for(lambda: not self._paused)
+            self._changed.wait_for(lambda: not self._paused or self._cancelled or self._finished)
             return self._cancelled
 
     def pause(self) -> bool:
@@ -44,7 +44,7 @@ class ExecutionControl:
 
     def begin_approval(self) -> bool:
         with self._changed:
-            if self._cancelled:
+            if self._cancelled or self._finished:
                 return False
             # A prompt can race with a pause request. Confirmation is the next checkpoint.
             self._awaiting_approval = True
@@ -66,6 +66,7 @@ class ExecutionControl:
         with self._changed:
             self._finished = True
             self._paused = False
+            self._awaiting_approval = False
             self._changed.notify_all()
 
 

@@ -386,6 +386,9 @@ class VoiceOrb(QPushButton):
             self._animation.start()
 
     def _tick(self) -> None:
+        if self._reduced_motion or not self.isVisible():
+            self._animation.stop()
+            return
         self._wave.update(self._frame_clock.restart() / 1000)
         self.update()
 
@@ -397,6 +400,11 @@ class VoiceOrb(QPushButton):
         self._animation.stop()
         self._wave.set_pointer(0.0, 0.0, False)
         super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self._animation.stop()
+        self._wave.set_pointer(0.0, 0.0, False)
+        super().closeEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
         position = event.position() - QRectF(self.rect()).center()

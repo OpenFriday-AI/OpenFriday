@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from PyQt6.QtCore import QEvent, QLocale, Qt, QTimer, pyqtSignal, pyqtSlot
+    from PyQt6.QtCore import QEvent, QLocale, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
     from PyQt6.QtWidgets import QFileDialog, QMenu, QSizeGrip, QWidget
 except ImportError:
-    from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, Signal as pyqtSignal, Slot as pyqtSlot
+    from PySide6.QtCore import QEvent, QLocale, QRect, Qt, QTimer, Signal as pyqtSignal, Slot as pyqtSlot
     from PySide6.QtWidgets import QFileDialog, QMenu, QSizeGrip, QWidget
 
 from ..core.config import ConfigManager
@@ -170,6 +170,10 @@ class DesktopAssistantWindow(AssistantWindow):
         self._position_save_timer.setSingleShot(True)
         self._position_save_timer.setInterval(350)
         self._position_save_timer.timeout.connect(self._save_window_position)
+        self._probe_timer = QTimer(self)
+        self._probe_timer.setSingleShot(True)
+        self._probe_timer.setInterval(250)
+        self._probe_timer.timeout.connect(lambda: self._verify_screen_permission_async(silent_on_ok=True))
 
         # Keep the old controls for legacy controller methods and IPC, off the
         # native layout and out of the focus chain.
@@ -198,7 +202,7 @@ class DesktopAssistantWindow(AssistantWindow):
         self._sync_desktop_preferences()
         if self.config.screen_context_always_on and self._screen_context_available:
             self._set_screen_sharing(True)
-            QTimer.singleShot(250, lambda: self._verify_screen_permission_async(silent_on_ok=True))
+            self._probe_timer.start()
         self._render_conversation()
         self._update_pill_animation()
 
@@ -233,7 +237,7 @@ class DesktopAssistantWindow(AssistantWindow):
     def _compute_expanded_height(self) -> int:
         available = self._available_screen_rect().height()
         if self.config.dock_mode == "floating":
-            return min(available, max(480, int(available * 0.86)))
+            return min(available, max(360, int(available * 0.86)))
         return max(1, available)
 
     def paintEvent(self, event) -> None:
@@ -264,6 +268,8 @@ class DesktopAssistantWindow(AssistantWindow):
     def moveEvent(self, event) -> None:
         super().moveEvent(event)
         if self.desktop is not None and self.config.dock_mode == "floating" and not self.is_collapsed:
+            if self._geom_anim is None:
+                self._floating_rect = QRect(self.geometry())
             self._position_save_timer.start()
 
     def resizeEvent(self, event) -> None:
@@ -762,9 +768,11 @@ class DesktopAssistantWindow(AssistantWindow):
         if self._harness_worker is not None:
             self._stopped_task = getattr(self, "_active_worker_task_id", None)
         super().cancel_active_task()
+        self._refresh_tasks()
 
     def _on_harness_thread_finished(self, thread, worker) -> None:
         super()._on_harness_thread_finished(thread, worker)
+        self._refresh_tasks()
         self._sync_submission_state()
         self._sync_task_views()
 
@@ -1132,6 +1140,8 @@ class DesktopAssistantWindow(AssistantWindow):
             self._save_timer.start()
 
     def _persist_history(self) -> None:
+        if self._shutting_down:
+            return
         if self._write_future is not None and not self._write_future.done():
             self._schedule_history_save()
             return
@@ -1144,7 +1154,9 @@ class DesktopAssistantWindow(AssistantWindow):
         self._shutting_down = True
         self._save_timer.stop()
         self._render_timer.stop()
+        self._approval_timeout.stop()
         self._position_save_timer.stop()
+        self._probe_timer.stop()
         self._stop_speech()
         super().shutdown_workers(timeout_ms)
         self._refresh_tasks()
