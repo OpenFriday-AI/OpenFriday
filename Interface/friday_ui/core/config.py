@@ -80,6 +80,11 @@ class FridayConfig:
     voice_replies: bool = False
     screen_context_always_on: bool = False
     ui_zoom: float = 1.0
+    telemetry_endpoint: str = ""
+    telemetry_share_crashes: bool = False
+    telemetry_share_usage: bool = False
+    telemetry_share_conversations: bool = False
+    telemetry_install_id: str = ""
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -111,6 +116,15 @@ class FridayConfig:
             self.ui_zoom = round(max(0.75, min(1.75, float(self.ui_zoom))), 2)
         except (TypeError, ValueError):
             self.ui_zoom = 1.0
+        self.telemetry_endpoint = (
+            str(self.telemetry_endpoint).strip() if self.telemetry_endpoint is not None else ""
+        )
+        self.telemetry_share_crashes = bool(self.telemetry_share_crashes)
+        self.telemetry_share_usage = bool(self.telemetry_share_usage)
+        self.telemetry_share_conversations = bool(self.telemetry_share_conversations)
+        self.telemetry_install_id = (
+            str(self.telemetry_install_id).strip() if self.telemetry_install_id is not None else ""
+        )
 
 
 class ConfigManager(QObject):
