@@ -206,7 +206,7 @@ class TestOsControllerCleanupAndHeadless(unittest.TestCase):
                      patch("shutil.which", return_value="/usr/bin/vlc"):
                     r_loc = mc.play_local_media("track", media_dir=str(music_dir))
                     self.assertTrue(r_loc["success"])
-                    self.assertEqual(mock_popen.call_count, 1)
+                    self.assertEqual(mock_popen.call_count, 0)
 
             mock_os.open_folder.assert_not_called()
             mock_os.open_file.assert_not_called()

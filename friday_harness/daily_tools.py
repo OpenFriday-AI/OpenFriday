@@ -1095,6 +1095,7 @@ class DailyToolsController:
             exe_path = shutil.which(target)
 
         if exe_path:
+            proc = None
             if not OsController.is_headless():
                 proc = subprocess.Popen(
                     [exe_path, *extra_args],
@@ -1115,7 +1116,7 @@ class DailyToolsController:
                 "action": "launch_game",
                 "game": target,
                 "executable": exe_path,
-                "pid": proc.pid,
+                "pid": proc.pid if proc is not None else None,
                 "window_focused": focused,
                 "launched": True,
             }

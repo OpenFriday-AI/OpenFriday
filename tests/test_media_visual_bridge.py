@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -88,7 +89,8 @@ class TestOsControlDetachedAndInspection(unittest.TestCase):
             sample_txt = Path(tmp) / "notes.txt"
             sample_txt.write_text("hello", encoding="utf-8")
 
-            with patch("shutil.which", side_effect=lambda cmd: f"/usr/bin/{cmd}" if cmd in ("firefox", "dolphin", "kate", "spotify") else None), \
+            with patch.dict(os.environ, {"FRIDAY_HEADLESS": "0"}), \
+                 patch("shutil.which", side_effect=lambda cmd: f"/usr/bin/{cmd}" if cmd in ("firefox", "dolphin", "kate", "spotify") else None), \
                  patch("subprocess.Popen") as mock_popen, \
                  patch.object(ctrl, "focus_window", return_value=True), \
                  patch.object(ctrl, "is_app_running", return_value=False), \

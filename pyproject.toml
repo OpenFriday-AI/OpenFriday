@@ -55,6 +55,7 @@ include = ["friday_bridge*", "friday_harness*", "Interface*", "lfm3_inference_en
 friday_harness = ["roles/*.md"]
 
 [tool.pytest.ini_options]
+pythonpath = [".", "Interface"]
 testpaths = ["tests"]
 markers = [
     "core: Core Release harness, ToolRegistry, MCP, safety, and v2 benchmark tests",

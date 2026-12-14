@@ -10,6 +10,7 @@ Tests:
 5. FridayAgentLoop MEA execution cycle
 """
 
+import os
 import sys
 import tempfile
 import unittest
@@ -1016,7 +1017,8 @@ class TestDailyWorkflow7PlayingMedia(unittest.TestCase):
         track_file = music_dir / "ambient_focus.mp3"
         track_file.write_text("mock mp3 audio")
 
-        with patch("subprocess.Popen") as mock_popen, \
+        with patch.dict(os.environ, {"FRIDAY_HEADLESS": "0"}), \
+             patch("subprocess.Popen") as mock_popen, \
              patch("shutil.which", return_value="/usr/bin/vlc"), \
              patch.object(self.computer.os, "focus_window", return_value=True):
             local_res = self.computer.play_local_media(file_or_query="ambient_focus", media_dir=str(music_dir))
@@ -1307,7 +1309,8 @@ class TestHarnessCrossLearningsUpgrades(unittest.TestCase):
             self.assertTrue((rep.verified_facts or {}).get("audio_corked"))
 
     def test_os_control_dolphin_tab_reuse_and_clock_alias(self):
-        with patch.object(self.computer.os, "is_app_running", return_value=True), \
+        with patch.dict(os.environ, {"FRIDAY_HEADLESS": "0"}), \
+             patch.object(self.computer.os, "is_app_running", return_value=True), \
              patch("shutil.which", side_effect=lambda cmd: "/usr/bin/dolphin" if cmd == "dolphin" else None), \
              patch("subprocess.Popen") as mock_popen, \
              patch.object(self.computer.os, "focus_window", return_value=True):
@@ -1317,7 +1320,8 @@ class TestHarnessCrossLearningsUpgrades(unittest.TestCase):
             launched_cmd = mock_popen.call_args[0][0]
             self.assertIn("--new-tab", launched_cmd)
 
-        with patch("shutil.which", side_effect=lambda cmd: "/usr/bin/kclock" if cmd == "kclock" else None), \
+        with patch.dict(os.environ, {"FRIDAY_HEADLESS": "0"}), \
+             patch("shutil.which", side_effect=lambda cmd: "/usr/bin/kclock" if cmd == "kclock" else None), \
              patch("subprocess.Popen") as mock_popen, \
              patch.object(self.computer.os, "focus_window", return_value=True):
             self.computer.os.system = "Linux"

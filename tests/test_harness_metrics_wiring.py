@@ -54,7 +54,7 @@ def test_agent_loop_run_metrics_and_trajectory_modes(monkeypatch: pytest.MonkeyP
             "usage": {"prompt_tokens": 60, "completion_tokens": 12, "total_tokens": 72},
         },
     ])
-    loop1 = FridayAgentLoop(computer=comp, inference=inf1, max_steps=4, workspace_root=ws1)
+    loop1 = FridayAgentLoop(computer=comp, inference=inf1, max_steps=4, workspace_root=ws1, use_thought_prefill=False)
     res1 = loop1.run(f"Create a text file at {target1} containing hello world", run_dir=run1_dir)
     assert res1["success"] is True
 
