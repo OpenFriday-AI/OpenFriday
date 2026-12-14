@@ -81,7 +81,7 @@ python3 scripts/download_models.py
 | `models/` | GGUF | Local model storage with read-only (`0444`) protection; excluded from Git. |
 | `scripts/` | Bash, PowerShell, Batch, Python | Cross-platform installers/runners, model downloader, and 20-task benchmark harness. |
 | `docs/` | Markdown | Benchmark notes and calibration reference (`docs/BENCHMARKS.md`). |
-| `tests/` | Pytest / unittest | Deterministic headless test suite (`QT_QPA_PLATFORM=offscreen`). |
+| `tests/` | Pytest / unittest | Deterministic headless test suite (`FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen`). |
 
 ---
 
@@ -92,25 +92,35 @@ python3 scripts/download_models.py
 
 ### Pre-Pull Request Verification Checklist
 
+CI runs on Ubuntu, macOS, and Windows (Python 3.10 & 3.11) with `FRIDAY_HEADLESS=1` and `QT_QPA_PLATFORM=offscreen`. Verify locally before opening a PR:
+
 - [ ] **Python Syntax Validation:**
   ```bash
   python3 -m py_compile bridge.py interactive.py
   python3 -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for d in ['friday_bridge', 'friday_harness', 'Interface', 'lfm3_inference_engines', 'scripts', 'tests'] for p in pathlib.Path(d).rglob('*.py') if 'bin' not in p.parts]"
   ```
-- [ ] **Critical Lint Check (`flake8`):**
+- [ ] **Lint Check (`flake8`):**
   ```bash
   flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+  flake8 . --max-line-length=127 --extend-ignore=E203,W503 --count --statistics --exit-zero
   ```
-- [ ] **Unit & Integration Tests (Headless Mode):**
+- [ ] **Unit & Integration Tests (CI Headless Mode):**
   ```bash
-  QT_QPA_PLATFORM=offscreen pytest -v tests/
+  FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen pytest -v tests/
   ```
-- [ ] **Model Downloader Dry-Run:**
+  > **Note (Linux Qt & OCR tests):** On Ubuntu/Debian, install `libegl1`, `libxcb-cursor0`, `tesseract-ocr`, and `fonts-dejavu-core` (plus `pip install pytesseract`) so Qt offscreen and OCR grounding tests run instead of skipping.
+- [ ] **Model Downloader Validation:**
   ```bash
+  python3 scripts/download_models.py --help
   python3 scripts/download_models.py --dry-run
   ```
+- [ ] **Cross-Platform Test Hygiene:**
+  - Compare paths with `Path(...).resolve()` (handles macOS `/var` → `/private/var` symlinks).
+  - Use `os.devnull` and `sys.executable` instead of `/dev/null` and `python3`.
+  - Serialize interpolated paths with `json.dumps(...)` (prevents Windows backslash escape corruption).
+  - Skip POSIX-only tests (`AF_UNIX`, `os.getuid`, `bash -n`, `rm -f`, `stat.S_IXUSR`) on `sys.platform == "win32"`.
 - [ ] **No Weights, Crash Dumps, Logs, or Secrets Staged:**
-  Verify `git status` contains zero `models/`, `.venv/`, `logs/`, `core.*`, or personal filesystem paths.
+  Verify `git status` contains zero `models/`, `.venv/`, `logs/`, `.env*`, `core.*`, or personal filesystem paths.
 
 ---
 
