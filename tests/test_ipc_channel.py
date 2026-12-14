@@ -48,6 +48,7 @@ from friday_bridge.ipc_channel import (
 from friday_bridge.interface_client import InterfaceClient
 
 
+@unittest.skipIf(sys.platform == "win32", "POSIX AF_UNIX socket backend")
 class TestUnixSocketBackend(unittest.TestCase):
     """Test UnixSocketBackend candidate resolution, availability, and socket communication."""
 

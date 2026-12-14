@@ -11,6 +11,7 @@ Comprehensive unit & integration tests for Milestone 2:
 """
 
 import json
+import sys
 import tempfile
 import threading
 import unittest
@@ -642,6 +643,7 @@ class TestPlannedSubAgentExecution(unittest.TestCase):
         # Discovered file artifact was handed off on SharedBlackboard to step_1_r2
         self.assertIn(str(actual_file), res["blackboard"]["artifacts"])
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX rm -f shell command")
     def test_hitl_blocking_and_approval_events(self):
         target_file = self.root / "deleteme.txt"
         target_file.write_text("temp", encoding="utf-8")

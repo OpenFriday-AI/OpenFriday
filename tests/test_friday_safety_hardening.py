@@ -7,6 +7,7 @@ FileController, KeyboardController, and ActionParser/AgentProxy hardening.
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -213,8 +214,9 @@ class TestHardenedControllers(unittest.TestCase):
     def test_terminal_sanitizes_env_blocks_catastrophic_and_kills_process_group(self):
         term = TerminalController(default_timeout_sec=1.0)
 
+        py_exe = f'"{sys.executable}"'
         with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret1234567890", "SAFE_TEST_VAR": "visible"}):
-            res_env = term.run("python3 -c \"import os; print(os.environ.get('OPENAI_API_KEY', 'MISSING'), os.environ.get('SAFE_TEST_VAR', ''))\"")
+            res_env = term.run(f"{py_exe} -c \"import os; print(os.environ.get('OPENAI_API_KEY', 'MISSING'), os.environ.get('SAFE_TEST_VAR', ''))\"")
             self.assertTrue(res_env["success"])
             self.assertIn("MISSING visible", res_env["stdout"])
 
@@ -225,11 +227,11 @@ class TestHardenedControllers(unittest.TestCase):
         # Timeout kills child process group
         with tempfile.TemporaryDirectory() as tmp:
             pid_file = Path(tmp) / "child.pid"
-            cmd = f"python3 -c \"import time, os; open('{pid_file}', 'w').write(str(os.getpid())); time.sleep(30)\""
+            cmd = f"{py_exe} -c \"import time, os; open('{pid_file.as_posix()}', 'w').write(str(os.getpid())); time.sleep(30)\""
             res_to = term.run(cmd, timeout=0.3)
             self.assertFalse(res_to["success"])
             self.assertIn("timed out", res_to["stderr"].lower())
-            if pid_file.exists():
+            if sys.platform != "win32" and pid_file.exists():
                 child_pid = int(pid_file.read_text().strip())
                 with self.assertRaises(ProcessLookupError):
                     os.kill(child_pid, 0)

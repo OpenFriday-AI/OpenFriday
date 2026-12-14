@@ -180,6 +180,7 @@ class TestXDGPaths(unittest.TestCase):
                         self.assertEqual(target, expected)
                         self.assertTrue(target.exists())
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX os.getuid() fallback")
     def test_runtime_dir_posix_uid_fallback(self):
         """Verify POSIX fallback uses uid when os.getuid is present."""
         fake_tmp = self.base_path / "tmp_posix"

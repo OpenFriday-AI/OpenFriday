@@ -743,7 +743,7 @@ class TaskPlanner:
     def _extract_expected_artifacts(text: str) -> List[str]:
         found: List[str] = []
         for m in re.finditer(
-            r"([/~][a-zA-Z0-9_.\-/]+|[a-zA-Z0-9_\-]+\.(?:txt|md|html|csv|tsv|xlsx|pptx|pdf|py|png|jpg|jpeg|tar\.gz|tgz|zip))",
+            r"((?<!\w)(?:/|~/)[a-zA-Z0-9_.\-/]+|[A-Za-z]:\\[^\s'\"`,;]+|[a-zA-Z0-9_\-]+\.(?:txt|md|html|csv|tsv|xlsx|pptx|pdf|py|png|jpg|jpeg|tar\.gz|tgz|zip))",
             text or "",
             re.IGNORECASE,
         ):
@@ -1059,7 +1059,7 @@ class TaskPlanner:
                 literals.append(val)
 
         for m in re.finditer(
-            r"([/~][a-zA-Z0-9_.\-/]+|\b[a-zA-Z0-9_\-]+\.(?:txt|md|html|csv|tsv|xlsx|pptx|pdf|py|png|jpg|jpeg|json|yaml|yml|tar\.gz|tgz|zip|eml|ics)\b)",
+            r"((?<!\w)(?:/|~/)[a-zA-Z0-9_.\-/]+|[A-Za-z]:\\[^\s'\"`,;]+|\b[a-zA-Z0-9_\-]+\.(?:txt|md|html|csv|tsv|xlsx|pptx|pdf|py|png|jpg|jpeg|json|yaml|yml|tar\.gz|tgz|zip|eml|ics)\b)",
             clean,
             re.IGNORECASE,
         ):

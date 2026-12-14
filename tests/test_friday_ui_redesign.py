@@ -581,6 +581,7 @@ def test_assistant_window_apply_hud_update_json(isolated_window: AssistantWindow
 # ----------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX AF_UNIX IPC backend")
 def test_qlocalserver_ipc_channel_task_update_and_hud_roundtrip(
     isolated_window: AssistantWindow, qapp: QApplication
 ) -> None:

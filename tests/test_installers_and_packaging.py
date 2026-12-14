@@ -107,10 +107,12 @@ def test_install_llama_cpp_existing_binary_and_dry_run(tmp_path: Path):
     empty_dir.mkdir()
     assert mod.find_existing_llama_server(target_dir=empty_dir, os_name="linux", search_path="") is None
 
-    fake_bin = empty_dir / "llama-server"
+    host_os = "windows" if sys.platform == "win32" else ("darwin" if sys.platform == "darwin" else "linux")
+    fake_name = "llama-server.exe" if host_os == "windows" else "llama-server"
+    fake_bin = empty_dir / fake_name
     fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     fake_bin.chmod(0o755)
-    found = mod.find_existing_llama_server(target_dir=empty_dir, os_name="linux", search_path="")
+    found = mod.find_existing_llama_server(target_dir=empty_dir, os_name=host_os, search_path="")
     assert found == fake_bin.resolve()
 
     # CLI --dry-run --json should exit 0 and report already_installed
@@ -141,7 +143,8 @@ def test_install_llama_cpp_archive_extraction_and_path_traversal(tmp_path: Path)
     installed = mod.extract_and_install_archive(tar_path, out_linux, os_name="linux")
     assert installed.name == "llama-server"
     assert installed.exists()
-    assert bool(installed.stat().st_mode & stat.S_IXUSR)
+    if sys.platform != "win32":
+        assert bool(installed.stat().st_mode & stat.S_IXUSR)
     assert (out_linux / "libggml.so").exists()
 
     # 2. Valid .zip archive (Windows)
@@ -176,6 +179,7 @@ def test_install_llama_cpp_fallback_guidance():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="bash -n requires POSIX bash, not WSL stub")
 @pytest.mark.parametrize(
     "rel_path",
     [

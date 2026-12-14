@@ -1044,14 +1044,14 @@ class VerificationSubAgent:
 
         # 4. Explicit paths or filenames in objective
         for m in re.finditer(
-            r"([/~][a-zA-Z0-9_.\-/]+|\b[a-zA-Z0-9_\-]+\.(?:txt|md|html|csv|tsv|xlsx|pptx|pdf|py|png|jpg|jpeg|webp|json|tar\.gz|tgz|zip|eml|ics)\b)",
+            r"((?<!\w)(?:/|~/)[a-zA-Z0-9_.\-/]+|[A-Za-z]:\\[^\s'\"`,;]+|\b[a-zA-Z0-9_\-]+\.(?:txt|md|html|csv|tsv|xlsx|pptx|pdf|py|png|jpg|jpeg|webp|json|tar\.gz|tgz|zip|eml|ics)\b)",
             objective or "",
             re.IGNORECASE,
         ):
             raw_tok = m.group(1).strip()
             if not raw_tok:
                 continue
-            is_bare_filename = ("/" not in raw_tok and "~" not in raw_tok)
+            is_bare_filename = ("/" not in raw_tok and "\\" not in raw_tok and "~" not in raw_tok)
             if is_bare_filename:
                 # Never resolve a bare filename (e.g. 'invoice_2026.pdf') to workspace_root/name
                 # as a false-missing file when a matching filename already exists at a verified

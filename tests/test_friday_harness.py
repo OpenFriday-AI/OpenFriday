@@ -825,7 +825,7 @@ class TestDailyWorkflow3DocumentsNotesReportsSpreadsheets(unittest.TestCase):
         doc_file.write_text("mock pptx content")
         find_res = self.computer.find_documents(doc_type="presentation", base_dir=self.tmp_dir.name)
         self.assertTrue(find_res["success"])
-        self.assertIn(str(doc_file), find_res["files"])
+        self.assertIn(str(doc_file.resolve()), [str(Path(p).resolve()) for p in find_res["files"]])
 
 
 class TestDailyWorkflow4MessagingAndCommunication(unittest.TestCase):

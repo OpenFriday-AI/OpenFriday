@@ -301,6 +301,9 @@ class TestAgentLoopInvariants(unittest.TestCase):
         self.assertTrue((run_dir / "rounds.jsonl").is_file())
         self.assertTrue((run_dir / "report.json").is_file())
 
+        if sys.platform == "win32":
+            return
+
         # Same command succeeds when human_hook approves
         target_file = Path(self.tmp_dir.name) / "to_delete.txt"
         target_file.write_text("temp", encoding="utf-8")

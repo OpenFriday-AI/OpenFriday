@@ -698,6 +698,7 @@ def test_path_b_worker_interactive_hitl_approval(
 # ----------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX AF_UNIX IPC backend")
 def test_path_a_ipc_agent_event_confirm_request_and_cancel(
     isolated_window: AssistantWindow, qapp: QApplication
 ) -> None:
