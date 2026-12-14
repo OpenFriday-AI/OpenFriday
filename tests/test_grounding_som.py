@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import io
+import shutil
 import sys
 import types
 from types import SimpleNamespace
@@ -153,6 +154,7 @@ def _make_fake_pyatspi(desktop_apps: List[_FakeAccessible]) -> types.ModuleType:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract binary not installed")
 def test_ocr_grounding_three_buttons_som_and_centers():
     raw_img, raw_b64, buttons = _make_three_button_png(width=1024, height=576)
     raw_bytes_before = raw_img.tobytes()
@@ -357,6 +359,7 @@ def test_clean_element_name_strips_emojis_redacts_secrets_and_truncates():
     assert cleaned.endswith("...")
 
 
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract binary not installed")
 def test_capture_and_ground_with_mock_computer(monkeypatch):
     monkeypatch.setenv("FRIDAY_HEADLESS", "1")
     _, raw_b64, _ = _make_three_button_png(width=1024, height=576)

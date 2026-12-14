@@ -115,6 +115,8 @@ class TaskContract:
         low = (goal or "").strip().lower()
         if not low:
             return ["general"]
+        # Avoid false-positive "folder" matches from macOS system temp paths (/private/var/folders/...).
+        low = re.sub(r"(?:/private)?/var/folders/", "/tmp/", low)
         matched: List[str] = []
         for dom, kws in _DOMAIN_KEYWORDS:
             if any(kw in low for kw in kws):

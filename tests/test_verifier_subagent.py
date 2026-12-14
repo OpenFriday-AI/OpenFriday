@@ -156,7 +156,7 @@ class TestVerifierExportsAndCore(unittest.TestCase):
         rep_path = run_dir / "verification_report.json"
         self.assertTrue(shot_path.is_file())
         self.assertTrue(rep_path.is_file())
-        self.assertIn(str(shot_path), report.screenshot_paths)
+        self.assertIn(str(shot_path.resolve()), [str(Path(p).resolve()) for p in report.screenshot_paths])
 
         saved_json = json.loads(rep_path.read_text(encoding="utf-8"))
         self.assertTrue(saved_json["passed"])

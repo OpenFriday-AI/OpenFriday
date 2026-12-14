@@ -530,7 +530,7 @@ class TestPlannedSubAgentExecution(unittest.TestCase):
         self.assertTrue((run_dir / "events.jsonl").is_file())
         self.assertTrue((run_dir / "rounds.jsonl").is_file())
         self.assertTrue((run_dir / "report.json").is_file())
-        self.assertEqual(res["ledger_path"], str(run_dir / "report.json"))
+        self.assertEqual(Path(res["ledger_path"]).resolve(), (run_dir / "report.json").resolve())
         report_data = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(report_data["status"], "complete")
 
