@@ -214,7 +214,7 @@ class TestHardenedControllers(unittest.TestCase):
     def test_terminal_sanitizes_env_blocks_catastrophic_and_kills_process_group(self):
         term = TerminalController(default_timeout_sec=1.0)
 
-        py_exe = f'"{sys.executable}"'
+        py_exe = f"& '{sys.executable}'" if sys.platform == "win32" else f'"{sys.executable}"'
         with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-secret1234567890", "SAFE_TEST_VAR": "visible"}):
             res_env = term.run(f"{py_exe} -c \"import os; print(os.environ.get('OPENAI_API_KEY', 'MISSING'), os.environ.get('SAFE_TEST_VAR', ''))\"")
             self.assertTrue(res_env["success"])

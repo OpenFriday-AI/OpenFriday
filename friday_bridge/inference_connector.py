@@ -6,6 +6,7 @@ Connects the Desktop Interface and Wake Word trigger to local Foundation Models:
 - Real-time token streaming with zero memory allocations in the GUI thread
 """
 
+import json
 import os
 import re
 import time
@@ -293,11 +294,13 @@ class InferenceConnector:
         if low.startswith(("what is ", "how much is ", "calculate ")):
             return f'quick_answer(question="{st.strip()}")'
 
+        _path_re = r"(?:[A-Za-z]:\\[^\s'\"`,;]+|(?<!\w)(?:/|~/)[a-zA-Z0-9_\-\/\.]+)"
+
         # 3. Documents, Notes, Reports, Spreadsheets
         if "spreadsheet" in low or ".csv" in low or ".xlsx" in low:
-            p_m = re.search(r"([a-zA-Z0-9_\-\/\.]+(?:\.csv|\.tsv|\.xlsx))", st, re.IGNORECASE)
+            p_m = re.search(r"([A-Za-z]:\\[^\s'\"`,;]+(?:\.csv|\.tsv|\.xlsx)|[a-zA-Z0-9_\-\/\.]+(?:\.csv|\.tsv|\.xlsx))", st, re.IGNORECASE)
             if p_m:
-                return f'create_spreadsheet(path="{p_m.group(1)}")'
+                return f'create_spreadsheet(path={json.dumps(p_m.group(1))})'
         if "note" in low and ("take" in low or "save" in low or "write" in low or "create" in low):
             t_m = re.search(r"(?:titled|called|named)\s+['\"]([^'\"]+)['\"]", st, re.IGNORECASE)
             c_m = re.search(r"(?:content|saying|with|about|:)\s+['\"]?([^'\"]+)['\"]?$", st, re.IGNORECASE)
@@ -311,9 +314,9 @@ class InferenceConnector:
                 content_v = c_m.group(1).strip() if c_m else ""
                 return f'draft_report(title="{title_v}", content="{content_v}")'
         if ("review" in low or "inspect" in low) and ("document" in low or "report" in low or "file" in low):
-            p_m = re.search(r"([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.(?:md|txt|csv|html|docx|odt))", st)
+            p_m = re.search(rf"({_path_re}|[a-zA-Z0-9_\-]+\.(?:md|txt|csv|html|docx|odt))", st)
             if p_m:
-                return f'review_document(path="{p_m.group(1)}")'
+                return f'review_document(path={json.dumps(p_m.group(1))})'
 
         # 4. Messaging
         for plat in ("discord", "teams", "whatsapp", "slack"):
@@ -322,20 +325,20 @@ class InferenceConnector:
 
         # 5. Files
         if "organize" in low and "download" in low:
-            p_m = re.search(r"([\/~][a-zA-Z0-9_\-\/\.]+)", st)
-            return f'organize_downloads(downloads_dir="{p_m.group(1)}")' if p_m else "organize_downloads"
+            p_m = re.search(rf"({_path_re})", st)
+            return f'organize_downloads(downloads_dir={json.dumps(p_m.group(1))})' if p_m else "organize_downloads"
         if "rename" in low:
-            paths = re.findall(r"['\"]([^'\"]+)['\"]|([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
+            paths = re.findall(rf"['\"]([^'\"]+)['\"]|({_path_re}|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
             flat = [a or b for a, b in paths if (a or b)]
             if len(flat) >= 2:
-                return f'rename_file(path="{flat[0]}", new_name="{flat[1]}")'
+                return f'rename_file(path={json.dumps(flat[0])}, new_name={json.dumps(flat[1])})'
         if "empty" in low and "trash" in low:
-            p_m = re.search(r"([\/~][a-zA-Z0-9_\-\/\.]+)", st)
-            return f'empty_trash(trash_dir="{p_m.group(1)}")' if p_m else "empty_trash"
-        if "move" in low and ("file" in low or "directory" in low or "folder" in low or "/" in low):
-            paths = re.findall(r"([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
+            p_m = re.search(rf"({_path_re})", st)
+            return f'empty_trash(trash_dir={json.dumps(p_m.group(1))})' if p_m else "empty_trash"
+        if "move" in low and ("file" in low or "directory" in low or "folder" in low or "/" in low or "\\" in low):
+            paths = re.findall(rf"({_path_re}|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
             if len(paths) >= 2:
-                return f'move_file(src_path="{paths[0].rstrip(".")}", dest_dir="{paths[1].rstrip(".")}")'
+                return f'move_file(src_path={json.dumps(paths[0].rstrip("."))}, dest_dir={json.dumps(paths[1].rstrip("."))})'
 
         # 6. Calendar & Todos
         if ("complete" in low or "tick" in low) and ("todo" in low or "to-do" in low or "task" in low):
@@ -366,8 +369,8 @@ class InferenceConnector:
             plat = "spotify" if "spotify" in low else "youtube"
             return f'play_ambient_sound(sound_type="{s_type}", platform="{plat}")'
         if "local media" in low or "local music" in low:
-            p_m = re.search(r"([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.(?:mp3|wav|flac|ogg|mp4|mkv))", st)
-            return f'play_local_media(file_or_query="{p_m.group(1) if p_m else ""}")'
+            p_m = re.search(rf"({_path_re}|[a-zA-Z0-9_\-]+\.(?:mp3|wav|flac|ogg|mp4|mkv))", st)
+            return f'play_local_media(file_or_query={json.dumps(p_m.group(1) if p_m else "")})'
         return None
 
     def _synthesize_action_response(

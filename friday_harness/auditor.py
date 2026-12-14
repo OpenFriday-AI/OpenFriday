@@ -1501,7 +1501,8 @@ class DeterministicAuditor:
         LongHorizon-Harness milestone verification:
         Determines whether the given milestone is backed by real environment facts.
         """
-        m_low = milestone.lower().strip()
+        # Avoid false-positive "folder" matches from macOS system temp paths (/private/var/folders/...).
+        m_low = re.sub(r"(?:/private)?/var/folders/", "/tmp/", milestone.lower().strip())
 
         # 0. Semantic element-mode visual milestones (must run before generic keyword shortcuts)
         if m_low == "open spotify":

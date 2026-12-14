@@ -153,16 +153,18 @@ class TerminalController:
                 }
 
         t = timeout if timeout is not None else self.default_timeout_sec
-        shell_cmd = command
+        shell_cmd: Any = command
         executable = None
+        use_shell = True
 
         if self.system == "Windows":
-            shell_cmd = f"powershell.exe -NoProfile -NonInteractive -Command {command}"
+            shell_cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
+            use_shell = False
         else:
             executable = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
         popen_kwargs: Dict[str, Any] = {
-            "shell": True,
+            "shell": use_shell,
             "executable": executable,
             "cwd": cwd,
             "stdout": subprocess.PIPE,

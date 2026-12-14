@@ -600,7 +600,8 @@ class TaskContract:
     def _parse_action_hint_and_missing(subtask: str) -> Tuple[Optional[str], List[str]]:
         """Detects missing required user inputs and returns a high-level domain hint (never exact kwargs)."""
         st = subtask.strip()
-        low = st.lower()
+        # Avoid false-positive "folder" matches from macOS system temp paths (/private/var/folders/...).
+        low = re.sub(r"(?:/private)?/var/folders/", "/tmp/", st.lower())
         if not st or "all milestones completed" in low:
             return "No tool call needed. Summarize the verified outcome for the user.", []
 
@@ -785,9 +786,10 @@ class TaskContract:
             return "Ask user for missing inputs: communication_platform", ["communication_platform"]
 
         # --- 6. Files & Folders ---
+        _win_or_posix_path = r"(?:[A-Za-z]:\\[^\s'\"`,;]+|(?<!\w)(?:/|~/)[a-zA-Z0-9_\-\/\.]+)"
         if "create" in low and ("folder" in low or "directory" in low):
             p_m = re.search(
-                r"(?:named|called|at|path)\s+['\"]?([/~a-zA-Z0-9_\-\/\.]+)['\"]?|(?:folder|directory)\s+['\"]?([/~][a-zA-Z0-9_\-\/\.]+)['\"]?",
+                rf"(?:named|called|at|path)\s+['\"]?({_win_or_posix_path}|[a-zA-Z0-9_\-\/\.]+)['\"]?|(?:folder|directory)\s+['\"]?({_win_or_posix_path})['\"]?",
                 st,
                 re.IGNORECASE,
             )
@@ -798,7 +800,7 @@ class TaskContract:
         if "organize" in low and "download" in low:
             return "Organize files in the Downloads folder by category.", []
         if "rename" in low:
-            paths = re.findall(r"['\"]([^'\"]+)['\"]|([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
+            paths = re.findall(rf"['\"]([^'\"]+)['\"]|({_win_or_posix_path}|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
             flat = [a or b for a, b in paths if (a or b)]
             if len(flat) >= 2:
                 return "Rename the specified file to its new name.", []
@@ -806,12 +808,12 @@ class TaskContract:
         if "empty" in low and "trash" in low:
             return "Empty the Trash directory using empty_trash.", []
         if "trash" in low and ("move" in low or "delete" in low):
-            p_m = re.search(r"([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
+            p_m = re.search(rf"({_win_or_posix_path}|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
             if p_m:
                 return "Move the specified file to Trash.", []
             return "Ask user for missing inputs: file_path", ["file_path"]
-        if "move" in low and ("file" in low or "directory" in low or "folder" in low or "/" in low) and "cursor" not in low and "mouse" not in low:
-            paths = re.findall(r"([\/~][a-zA-Z0-9_\-\/\.]+|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
+        if "move" in low and ("file" in low or "directory" in low or "folder" in low or "/" in low or "\\" in low) and "cursor" not in low and "mouse" not in low:
+            paths = re.findall(rf"({_win_or_posix_path}|[a-zA-Z0-9_\-]+\.[a-zA-Z0-9]+)", st)
             if len(paths) >= 2:
                 return "Move the file to the destination directory.", []
             return "Ask user for missing inputs: src_path, dest_dir", ["src_path", "dest_dir"]

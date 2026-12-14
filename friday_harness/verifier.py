@@ -177,7 +177,7 @@ _VENV_DIR_MARKERS: Tuple[str, ...] = (
 )
 
 _BINARY_NAME_RE = re.compile(
-    r"^(?:python(?:\d+(?:\.\d+)*)?|pytest|pip(?:\d+(?:\.\d+)*)?|bash|sh|zsh|dash|env|git)$",
+    r"^(?:python(?:\d+(?:\.\d+)*)?|pytest|pip(?:\d+(?:\.\d+)*)?|bash|sh|zsh|dash|env|git)(?:\.exe)?$",
     re.IGNORECASE,
 )
 
@@ -363,13 +363,21 @@ def _is_excluded_system_or_binary_path(
             in_workspace = False
 
     if not in_workspace:
+        p_norm = p_str.replace("\\", "/")
+        raw_norm = raw_s.replace("\\", "/")
         for pref in _SYSTEM_BINARY_PREFIXES:
-            if p_str.startswith(pref) or raw_s.startswith(pref):
+            if p_norm.startswith(pref) or raw_norm.startswith(pref):
                 return True
         for marker in _VENV_DIR_MARKERS:
-            if marker in raw_s or marker in p_str:
+            if marker in raw_norm or marker in p_norm:
                 return True
-        if ("/bin/" in raw_s or "/bin/" in p_str) and _BINARY_NAME_RE.match(p.name):
+        if _BINARY_NAME_RE.match(p.name) and (
+            "/bin/" in raw_norm
+            or "/bin/" in p_norm
+            or "/scripts/" in raw_norm.lower()
+            or "/scripts/" in p_norm.lower()
+            or p.suffix.lower() == ".exe"
+        ):
             return True
     return False
 
