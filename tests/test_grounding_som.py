@@ -6,6 +6,7 @@ Executed inside the Docker GUI sandbox.
 from __future__ import annotations
 
 import base64
+import importlib.util
 import io
 import shutil
 import sys
@@ -25,11 +26,18 @@ from friday_harness.grounding import (
 )
 
 
+_HAS_OCR = bool(shutil.which("tesseract")) and importlib.util.find_spec("pytesseract") is not None
+
+
 def _load_test_font(size: int = 28):
     for path in (
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/arial.ttf",
     ):
         try:
             return ImageFont.truetype(path, size)
@@ -154,7 +162,7 @@ def _make_fake_pyatspi(desktop_apps: List[_FakeAccessible]) -> types.ModuleType:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract binary not installed")
+@pytest.mark.skipif(not _HAS_OCR, reason="tesseract binary and pytesseract package required")
 def test_ocr_grounding_three_buttons_som_and_centers():
     raw_img, raw_b64, buttons = _make_three_button_png(width=1024, height=576)
     raw_bytes_before = raw_img.tobytes()
@@ -359,7 +367,7 @@ def test_clean_element_name_strips_emojis_redacts_secrets_and_truncates():
     assert cleaned.endswith("...")
 
 
-@pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract binary not installed")
+@pytest.mark.skipif(not _HAS_OCR, reason="tesseract binary and pytesseract package required")
 def test_capture_and_ground_with_mock_computer(monkeypatch):
     monkeypatch.setenv("FRIDAY_HEADLESS", "1")
     _, raw_b64, _ = _make_three_button_png(width=1024, height=576)
