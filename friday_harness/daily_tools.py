@@ -1095,14 +1095,15 @@ class DailyToolsController:
             exe_path = shutil.which(target)
 
         if exe_path:
-            proc = subprocess.Popen(
-                [exe_path, *extra_args],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            if self.os and hasattr(self.os, "_track_process"):
-                self.os._track_process(proc)
+            if not OsController.is_headless():
+                proc = subprocess.Popen(
+                    [exe_path, *extra_args],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                if self.os and hasattr(self.os, "_track_process"):
+                    self.os._track_process(proc)
             focused = bool(
                 self.os
                 and not OsController.is_headless()

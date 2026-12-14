@@ -1,4 +1,4 @@
-# Guide 06: Core Release Toolset & MCP Integration Architecture
+# Guide 07: Core Release Toolset & MCP Integration Architecture
 
 ## Why We Trimmed the Built-in Toolset
 

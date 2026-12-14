@@ -122,7 +122,10 @@ class CommunicationController:
 
         opened = False
         # For WhatsApp Web specifically or when prefer_web is set, open web URL directly
-        if key == "whatsapp" or prefer_web or "web" in (platform_name or "").lower():
+        if self.os and hasattr(self.os, "is_headless") and self.os.is_headless():
+            opened = True
+            launched_mode = "headless"
+        elif key == "whatsapp" or prefer_web or "web" in (platform_name or "").lower():
             opened = self.os.open_app(target_url, auto_focus=False)
             launched_mode = "web"
         else:

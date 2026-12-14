@@ -6,7 +6,7 @@ Use `assistant_prefix` in `friday_harness/role_prompts.py` for raw ChatML. The n
 
 `FRIDAY_CORE` supplies the common assistant instructions. The compact bridge fallback preserves its tool inventory as signatures with one XML example. Preformatted ChatML passes through the bridge unchanged. Scoped Hermes calls use the selected tools. Specialist calls use `specialist_system` and the sorted native tools block shared with the offline assistant data builder. Keep user data and live observations out of the static identity. Keep JSON-only planning and verification separate from executor and GUI output grammars.
 
-The shared identity measures 44 tokens. The fallback measured 264 tokens versus 1,090 previously. This measures prompt length only. Benchmark effects remain untested. For the trimmed 24-tool Core Release surface and MCP integration contract, see [Guide 06: Core Release Toolset & MCP Architecture](06_core_toolset_and_mcp_architecture.md). The following design notes describe the earlier motivation.
+The shared identity measures 44 tokens. The fallback measured 264 tokens versus 1,090 previously. This measures prompt length only. Benchmark effects remain untested. For the trimmed 24-tool Core Release surface and MCP integration contract, see [Guide 07: Core Release Toolset & MCP Architecture](07_core_toolset_and_mcp_architecture.md). The following design notes describe the earlier motivation.
 
 ### Role handoff checks
 

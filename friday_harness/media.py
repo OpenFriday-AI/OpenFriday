@@ -628,7 +628,9 @@ class MediaController:
         env = self.os._ensure_desktop_env() if hasattr(self.os, "_ensure_desktop_env") else None
 
         try:
-            if matched_file:
+            if OsController.is_headless():
+                launched = True
+            elif matched_file:
                 if self.os and not OsController.is_headless() and hasattr(self.os, "open_folder"):
                     self.os.open_folder(str(matched_file.parent), select_file=str(matched_file), auto_focus=False)
                 if chosen_player:

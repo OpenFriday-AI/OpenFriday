@@ -170,6 +170,8 @@ class OsController:
         target = os.path.expanduser(folder_path.strip()) if folder_path else ""
         if not target:
             return False
+        if self.is_headless():
+            return True
 
         opened = False
         fm_name = "dolphin"
@@ -240,6 +242,8 @@ class OsController:
         target = os.path.expanduser(file_path.strip()) if file_path else ""
         if not target or not os.path.exists(target):
             return False
+        if self.is_headless():
+            return True
 
         ext = os.path.splitext(target)[1].lower()
         opened = False
@@ -328,6 +332,8 @@ class OsController:
 
     def _open_url_linux(self, url: str) -> bool:
         """Opens a URL on Linux using the installed desktop browser directly or xdg-open."""
+        if self.is_headless():
+            return True
         env = self._ensure_desktop_env()
         for browser in ("firefox", "google-chrome", "chromium", "brave-browser", "epiphany"):
             b_bin = shutil.which(browser)
@@ -360,6 +366,8 @@ class OsController:
         app = app_name.strip()
         if not app:
             return False
+        if self.is_headless():
+            return True
 
         opened = False
         try:

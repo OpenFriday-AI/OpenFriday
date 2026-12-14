@@ -139,3 +139,22 @@ def test_mcp_registration_safety_gating_and_dispatch():
     # Unregister removes all tools for that server
     assert reg.unregister_mcp_server("Google-Calendar") == 2
     assert list_name not in reg and create_name not in reg
+
+
+def test_headless_mode_never_spawns_host_browser_or_apps(monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("FRIDAY_HEADLESS", "1")
+
+    def _forbid_popen(*args, **kwargs):
+        raise AssertionError(f"subprocess.Popen must not be called in headless mode: {args}")
+
+    monkeypatch.setattr(subprocess, "Popen", _forbid_popen)
+
+    comp = FridayComputer(headless=True)
+    assert comp.os.open_app("https://app.slack.com/client") is True
+    assert comp.os.open_app("spotify") is True
+    assert comp.os.open_folder("/tmp") is True
+    res = comp.dispatch_tool("open_slack")
+    assert res["success"] is True
+    assert comp.os._spawned_processes == []

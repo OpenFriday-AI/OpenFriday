@@ -267,8 +267,9 @@ def verify_v2_task(
         repo = workspace / "repo_calc"
         env = dict(os.environ)
         env["PYTHONPATH"] = str(repo)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-c", "/dev/null", str(repo / "test_calc.py")],
+            [sys.executable, "-B", "-m", "pytest", "-q", "-c", "/dev/null", str(repo / "test_calc.py")],
             cwd=repo,
             env=env,
             capture_output=True,
