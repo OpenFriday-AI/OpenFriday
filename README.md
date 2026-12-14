@@ -1,229 +1,208 @@
-# OpenFriday — On-Device Multimodal Desktop Assistant
+<div align="center">
+
+# OpenFriday
+
+**A private, offline-first AI desktop assistant that sees, listens, and acts on your computer — 100% on-device.**
 
 [![CI](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml)
-[![Python: >=3.10](https://img.shields.io/badge/Python-%3E%3D%203.10-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-2f81f7)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-informational.svg)]()
-[![Offline-First](https://img.shields.io/badge/Privacy-100%25%20Offline%20First-success.svg)]()
-[![Inference: llama.cpp](https://img.shields.io/badge/Inference-llama.cpp-green.svg)](https://github.com/ggerganov/llama.cpp)
-[![Model: LFM3-Omni-2B](https://img.shields.io/badge/Model-LFM3--Omni--2B%20GGUF-orange.svg)](https://huggingface.co/LiquidAI/LFM3-Omni-2B)
-[![GUI: PyQt6 / PySide6](https://img.shields.io/badge/GUI-PyQt6%20%7C%20PySide6%20(60%20FPS)-blueviolet.svg)]()
 
-> **OpenFriday** is an offline-first, strictly private, cross-platform desktop AI assistant.
-> Speak *"Hey Friday"* or press `Meta+Space`, and OpenFriday slides into view as an OLED monochrome docked workspace with a 60 FPS circular acoustic wave core and autonomous local computer-use execution—with zero telemetry and zero cloud dependencies.
+[Quick Start](#quick-start) · [What It Can Do](#what-can-it-do) · [CLI Usage](#cli--headless-usage) · [How It Works](#how-it-works) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing--testing)
+
+</div>
 
 ---
 
-## Highlights
-
-- **OLED Monochrome Docked Sidebar (`Interface/`)**: High-contrast `#0D0D0D` / `#141414` PyQt6/PySide6 desktop workspace with 4 interactive circular Siri synth wave logos (`Whisper`, `Chromatic`, `Harmonic`, `Braided`), live task telemetry, execution sub-task checklist, response stream, and command composer, plus a compact collapse-to-orb pill mode.
-- **Instant Summoning**: Voice-activated via *"Hey Friday"* or triggered via `Meta+Space` global hotkey.
-- **Multimodal by Design**: Powered by LiquidAI's `LFM3-Omni-2B` foundation model (`GGUF` + `mmproj`) supporting text, synchronized audio, and desktop screen capture.
-- **Cross-Platform IPC & Compositor Support**: Unified IPC layer supporting POSIX UNIX Domain Sockets, Freedesktop D-Bus on Linux, and `QLocalServer`/`QLocalSocket` / Windows Named Pipes, with native Wayland `startSystemMove()` and client-side drag fallback.
-- **Minimal Resource Footprint**: Operates with a dual GGUF pair consuming only **~1.29 GB on disk** (`LFM3-Omni-2B-Q4_K_M.gguf` + `mmproj-LFM3-Omni-2B-Q4_K_M.gguf`).
-- **Plan-and-Execute Specialist Subagents (15 Role Prompts) & Safety Policy**: Decomposes single- and multi-domain requests into structured plans executed sequentially by specialist subagents backed by 15 modular role prompts in `friday_harness/roles/` (`Orchestrator`, `WorkspaceAgent`, `SoftwareEngineer`, `EmailAgent`, `CalendarOps`, `DocWriter`, `WebAgent`, `WebResearch`, `MediaAgent`, `CommsAgent`, `DailyOps`, `SystemOps`, `ComputerAgent`, `PersonalAgent`, `Helper`) using native `LFM3-Omni-2B` `<tools>` prompting, a shared blackboard, deterministic auditing, and fail-closed `SafetyPolicy` + inline UI `ApprovalCard` gating (see [`friday_harness/README.md`](friday_harness/README.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)).
-- **Live Interface Reflection, Visual Overlay & Stop Control**: Typed `AgentEvent` telemetry—including structured overlay metadata (`subagent`, `action_name`, `target_point`, `target_rect`, `coordinate_space`)—drives real-time phase badges (`PLANNING`, `SUBAGENT`, `AUDITING`, `APPROVAL REQUIRED`), per-step specialist tags and timers, click-through `ActionHudOverlay` highlights/callouts, interactive Approve/Deny confirmation cards, and a one-click `Stop` cancel button across both IPC (`bridge.py`) and in-process UI runs.
-- **Metrics, Trajectory Recording & Thinking Mode**: Built-in `RunMetricsCollector` and `TrajectoryRecorder` emit per-run `metrics.json` (input/cache/reasoning/output tokens, TTFT, token-weighted decode TPS, tool buckets, provenance) and `trajectory.jsonl` logs, with optional `FRIDAY_THINKING=1` reasoning prefill and `scripts/summarize_metrics.py` / `scripts/verify_20_daily_tasks.py` evaluation tooling.
-- **Zero Cloud Dependencies**: 100% on-device inference via `llama.cpp` across GPU backends (Vulkan / Metal / Direct3D) and multi-threaded CPUs (AVX2 / AVX-VNNI / NEON).
+OpenFriday runs entirely on your machine using a compact **~1.3 GB** local multimodal model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). Summon it by voice (*"Hey Friday"*) or keyboard shortcut to open a sleek dark sidebar, give a command by speech or text, and watch it plan, execute, and verify desktop tasks — with **zero cloud AI APIs** and **zero telemetry**.
 
 ---
 
-## System Topology
+## Why OpenFriday?
 
-```mermaid
-flowchart TD
-    subgraph TriggerLayer ["Triggers & Input Events"]
-        HW["Wake Word ('Hey Friday')"] --> IPC
-        HK["Global Hotkey (Meta+Space)"] --> IPC
-        CLI["CLI / Tray Event"] --> IPC
-        IPC["Universal IPC Channel\n(UNIX Sockets / D-Bus / Windows Named Pipes)"]
-    end
-
-    subgraph DesktopLayer ["Desktop Interface Layer (Interface/friday_ui)"]
-        IPC --> UI["AssistantWindow (OLED Monochrome Sidebar)"]
-        UI --> WV["AcousticWave (4 Circular Synth Wave Modalities)"]
-        UI --> HC["CurrentTaskCard, HarnessCard & ApprovalCard"]
-        UI --> TI["TranscriptCard & BottomInputBar (Send / Stop)"]
-    end
-
-    subgraph WorkerLayer ["Asynchronous Background Workers (QThread)"]
-        UI <-->|16 kHz Audio Stream| ACW["AudioCaptureWorker (sounddevice + Faster-Whisper)"]
-        UI <-->|AgentEvent & HITL| IW["HarnessExecutionWorker (TaskPlanner + 1-by-1 Subagents)"]
-    end
-
-    subgraph EngineLayer ["Local Inference Engine (lfm3_inference_engines/)"]
-        IW <--> LCPP["llama.cpp / GGML Inference Core"]
-        LCPP -->|Vulkan / Metal / CUDA| GPU["Local GPU Offload"]
-        LCPP -->|AVX2 / AVX-VNNI / NEON| CPU["Multi-threaded CPU"]
-    end
-
-    subgraph ModelLayer ["Dual GGUF Pair (models/LFM3-Omni-2B-GGUF/)"]
-        LCPP --- GGUF["LFM3-Omni-2B-Q4_K_M.gguf (~1.02 GB)"]
-        LCPP --- MMPROJ["mmproj-LFM3-Omni-2B-Q4_K_M.gguf (~0.27 GB)"]
-    end
-```
+- **100% Local & Private** — Inference, wake-word detection, Whisper speech-to-text, and tool execution stay on your hardware. No API keys, no subscriptions, no data leaving your machine.
+- **Lightweight (~1.3 GB Model)** — Runs smoothly on everyday laptops and desktops using **CUDA**, **Vulkan**, **Apple Metal**, or multi-threaded **CPU** (AVX2 / NEON).
+- **Safe by Default** — Risky or destructive actions (deleting files, emptying trash, sending messages, running sensitive shell commands) pause and ask for your explicit **Approve / Deny** confirmation. A one-click **Stop** button cancels any run immediately.
+- **Transparent Execution** — Watch the live step-by-step plan, active phase, and on-screen action highlights as tasks execute and verify results.
 
 ---
 
-## Hardware Execution Targets
+## What Can It Do?
 
-OpenFriday uses `llama.cpp` for local hardware-accelerated inference:
+| Category | Example Prompts |
+| :--- | :--- |
+| **Files & Folders** | *"Organize my Downloads folder by file type"*, *"Rename draft.txt to final.txt and move it to Archive"* |
+| **Email & Messaging** | *"Check my unread emails and clear spam"*, *"Draft a reply to Sarah about the Q3 slides"* *(drafts only — never sends without approval)* |
+| **Notes & Documents** | *"Draft a summary report from notes.md"*, *"Create a budget spreadsheet at ~/Documents/q4.csv"* |
+| **Calendar & Todos** | *"Check my schedule for today"*, *"Schedule a meeting 'Design Sync' at 15:00"*, *"Set a reminder to review PRs at 16:30"* |
+| **Media & Web** | *"Play ambient rain on YouTube"*, *"Play local music from ~/Music"*, *"Look up Python asyncio documentation"* |
+| **Code & Terminal** | *"Fix the bug in calc.py and run pytest"*, *"Check git status and summarize uncommitted changes"* |
 
-| Execution Target | Acceleration Engine | Precision | Notes |
-| :--- | :--- | :---: | :--- |
-| **Linux GPU** | Mesa / Vendor Vulkan | `Q4_K_M` | Offloaded layers (`-ngl 99`) |
-| **Apple Silicon (M1-M4)** | Apple Metal Framework | `Q4_K_M` | Unified memory offload |
-| **Windows GPU** | Vulkan / Direct3D | `Q4_K_M` | Offloaded GPU layers |
-| **Desktop / Laptop CPU** | Vectorized AVX2 / AVX-VNNI / NEON | `Q4_K_M` | Multi-threaded CPU execution |
-
----
-
-## One-Click Quickstart & Native Packages (v0.2)
-
-### Prerequisites: `llama.cpp` Runtime
-
-To run local GGUF inference (beyond `simulation` mode), OpenFriday auto-provisions `llama-server` during installation via `scripts/install_llama_cpp.py` (auto-detecting OS, architecture, and Vulkan / Metal / CUDA / CPU backends):
-```bash
-# Check detected platform/backend without downloading
-python3 scripts/install_llama_cpp.py --dry-run
-```
-You can also install `llama.cpp` manually (e.g., `brew install llama.cpp` on macOS, your Linux distro package manager, or placing `llama-server` in `lfm3_inference_engines/bin/`).
-
-### Linux (Debian, Ubuntu, Fedora, Arch)
-
-1. **Install system dependencies, virtual environment, `llama-server` & models:**
-   ```bash
-   bash scripts/install_linux.sh
-   ```
-2. **Launch OpenFriday (unified desktop UI by default):**
-   ```bash
-   bash scripts/run_linux.sh
-   # Or run the background bridge daemon / CLI directly:
-   bash scripts/run_linux.sh --daemon
-   bash scripts/run_linux.sh --cli --status
-   ```
-3. **Native OS Packages**: Pre-built `.deb` (Debian/Ubuntu), `.rpm` (Fedora), and Arch `PKGBUILD` recipes are available under `packaging/` and published on GitHub Releases (`.github/workflows/release.yml`).
-
-### macOS (Apple Silicon M1-M4 & Intel x86_64)
-
-1. **Install dependencies, `llama.cpp` & download models:**
-   ```bash
-   bash scripts/install_macos.sh
-   ```
-2. **Launch OpenFriday (unified desktop UI by default):**
-   ```bash
-   bash scripts/run_macos.sh
-   # Optional daemon / CLI mode:
-   bash scripts/run_macos.sh --daemon
-   ```
-   *Native `.app` / `.dmg` bundles are built via `packaging/macos/build_dmg.sh` and published on GitHub Releases. Ensure OpenFriday (or Terminal/iTerm) is granted Accessibility, Screen Recording, and Microphone permissions in System Settings -> Privacy & Security.*
-
-### Windows (Windows 10 / 11)
-
-1. **Install Python environment, `llama-server` & models (PowerShell):**
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
-   ```
-2. **Launch OpenFriday (unified desktop UI by default):**
-   Double-click `scripts\run_windows.bat` or run:
-   ```cmd
-   scripts\run_windows.bat
-   REM Optional daemon / CLI mode:
-   scripts\run_windows.bat --daemon
-   ```
-   *Native Windows Inno Setup `.exe` installers are defined in `packaging/windows/openfriday.iss` and published on GitHub Releases.*
+> *Email, calendar, todos, and notes work against local storage/connectors or via GUI automation of your installed desktop apps — no cloud AI backend required.*
 
 ---
 
-## CLI, Interactive Chat & Bridge Modes
+## Quick Start
+
+**Requirements:** Python 3.10+, 4–8 GB RAM, ~3 GB free disk space (for `.venv`, `llama-server`, and the ~1.3 GB model). Optional NVIDIA (CUDA), AMD/Intel (Vulkan), or Apple Silicon (Metal) GPU for faster inference.
+
+### 1. Clone the repository
 
 ```bash
-# Start the voice/automation daemon
+git clone https://github.com/OpenFriday-AI/OpenFriday.git
+cd OpenFriday
+```
+
+### 2. Install & run
+
+Each installer creates a `.venv`, provisions `llama-server` for your hardware, and downloads the local model automatically.
+
+#### Linux (Ubuntu, Debian, Fedora, Arch)
+```bash
+bash scripts/install_linux.sh
+bash scripts/run_linux.sh
+```
+
+#### macOS (Apple Silicon & Intel)
+```bash
+bash scripts/install_macos.sh
+bash scripts/run_macos.sh
+```
+> **macOS Permissions:** Grant OpenFriday (or your terminal app) **Accessibility**, **Screen Recording**, and **Microphone** access under *System Settings → Privacy & Security*.
+
+#### Windows (10 / 11 PowerShell)
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1
+scripts\run_windows.bat
+```
+
+> **Native Packages:** Pre-built `.deb`, `.rpm`, Arch `PKGBUILD`, macOS `.dmg`, and Windows `.exe` installers are defined in `packaging/` and published on [GitHub Releases](https://github.com/OpenFriday-AI/OpenFriday/releases).
+
+---
+
+## CLI & Headless Usage
+
+Activate the virtual environment first (`source .venv/bin/activate` on Linux/macOS, `.venv\Scripts\activate` on Windows), or use the OS runner scripts (`bash scripts/run_linux.sh --daemon` / `--cli --status`):
+
+```bash
+# Start the background voice & automation daemon
 python3 bridge.py
 
-# Check system, UI, and inference engine connectivity
+# Check UI, audio, and local inference connectivity
 python3 bridge.py --status
 
-# Submit a direct prompt
+# Test your microphone or enroll a custom wake-word profile
+python3 bridge.py --test-mic
+python3 bridge.py --enroll "Hey Friday"
+
+# Run a single command directly from the terminal
 python3 bridge.py --prompt "Organize my Downloads folder by file type"
 
-# Launch interactive terminal chat against local llama-server
-python3 interactive.py --system "You are Friday, a concise assistant"
+# Start an interactive terminal chat against local llama-server
+python3 interactive.py
 ```
 
----
+<details>
+<summary><strong>Model Downloader & llama.cpp Options</strong></summary>
 
-## Model Downloader (`scripts/download_models.py`)
-
-`scripts/download_models.py` uses Python's standard library only (zero external dependencies) with HTTP Range resume, SHA-256 verification, read-only (`0444`) weight protection, and disk space pre-flight checks:
+Both helpers support `--dry-run` so you can inspect detected hardware and disk space before downloading anything:
 
 ```bash
-# Check model status and disk space without downloading
+# Inspect detected OS/GPU backend (CUDA / Vulkan / Metal / CPU) for llama-server
+python3 scripts/install_llama_cpp.py --dry-run
+
+# Check model status & disk space (stdlib-only, SHA-256 verified, resumable)
 python3 scripts/download_models.py --dry-run
 
-# Download or resume both backbone and multimodal projector
+# Download or resume both model files (~1.02 GB backbone + ~0.27 GB multimodal projector)
 python3 scripts/download_models.py
-
-# Download only the language/audio backbone
-python3 scripts/download_models.py --model-only backbone
 ```
+
+</details>
 
 ---
 
-## Repository Structure
+## How It Works
+
+```text
+Voice / Hotkey / CLI  ──►  Planner  ──►  Specialist Agent  ──►  Safety Approval Gate  ──►  Disk / UI Verifier
+```
+
+1. **Plan** — Breaks your request into clear steps and routes each step to a specialist role (files, email, calendar, code, media, web, or GUI control).
+2. **Execute with Guardrails** — Runs typed local tools or screen-aware UI actions, pausing on risky operations for your **Approve / Deny** decision.
+3. **Verify** — Checks real outputs (files on disk, exit codes, or screen state) before reporting completion.
+
+<details>
+<summary><strong>Hardware Support & Repository Layout</strong></summary>
+
+### Supported Hardware Backends (`llama.cpp` · `Q4_K_M`)
+
+| Target | Acceleration |
+| :--- | :--- |
+| **Linux / Windows (NVIDIA)** | CUDA (`-ngl 99`) |
+| **Linux / Windows (AMD / Intel)** | Vulkan (`-ngl 99`) |
+| **Apple Silicon (M1–M4)** | Metal (unified memory) |
+| **CPU (all OSes)** | AVX2 / AVX-VNNI / NEON |
+
+### Project Layout
 
 ```text
 OpenFriday/
-├── .github/                     # GitHub Actions CI & multi-OS Release workflows
-├── Interface/                   # PyQt6/PySide6 OLED monochrome desktop sidebar, ActionHudOverlay & D-Bus service
-│   ├── friday_ui/               # Core config, XDG paths, i18n, task model, UI widgets & waves
-│   ├── data/                    # Freedesktop .desktop, D-Bus .service, AppStream & SVG icon
-│   ├── interface.py             # Unified desktop UI entrypoint
-│   └── run.sh                   # Cross-venv Python Qt launcher
-├── friday_bridge/               # Cross-platform IPC layer, wake-word DSP, Whisper STT & orchestrator
-├── friday_harness/              # TaskPlanner, 15 role prompts, specialist subagents, AgentEvent bus, metrics/trajectory & SafetyPolicy
-├── lfm3_inference_engines/      # llama.cpp GGUF inference engine & benchmark runner
-├── packaging/                   # Native OS packaging (.deb, .rpm, Arch PKGBUILD, macOS .dmg, Windows Inno Setup)
-├── models/                      # Local GGUF weights directory (gitignored)
-├── scripts/                     # OS installers/runners, llama.cpp & model downloaders, metrics summary & 20-task verifier
-├── tests/                       # Headless pytest unit, security & integration test suite
-├── docs/                        # Benchmark notes and calibration documentation
-├── bridge.py                    # Root bridge daemon CLI entrypoint
-├── interactive.py               # Interactive terminal chat CLI
-├── pyproject.toml               # Unified project metadata & dependency specification
-├── requirements.txt             # Core Python runtime dependencies
-├── AGENTS.md                    # Development & UI design guidelines
-├── CONTRIBUTING.md              # Contributor setup & PR verification checklist
-├── pending.md                   # Roadmap & pending next steps
-└── LICENSE                      # MIT License
+├── Interface/               # PyQt6/PySide6 dark sidebar UI, acoustic wave orb & HUD overlay
+├── friday_bridge/           # Cross-platform IPC, wake-word detection, Whisper STT & orchestrator
+├── friday_harness/          # Planner, role prompts, specialist agents, safety policy & verifier
+├── lfm3_inference_engines/  # Local llama.cpp GGUF inference runner
+├── scripts/                 # OS installers, runners, model/llama.cpp downloaders & eval scripts
+├── packaging/               # .deb, .rpm, Arch PKGBUILD, macOS .dmg & Windows Inno Setup
+├── docs/                    # Benchmarks and harness engineering guides
+└── tests/                   # Cross-platform headless pytest suite
 ```
 
----
+For deep architecture notes and benchmark results, see [`friday_harness/README.md`](friday_harness/README.md), [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and [`docs/harness_guides/README.md`](docs/harness_guides/README.md).
 
-## Desktop Controls & Keyboard Shortcuts
-
-| Shortcut / Trigger | Action | Mechanism |
-| :--- | :--- | :--- |
-| **`Meta+Space`** | Summon / Toggle OpenFriday | Universal IPC (`Toggle` command) |
-| **Click Header / Drag** | Move sidebar window | Wayland `startSystemMove()` with mouse drag fallback |
-| **`1` - `4` / `W` / Right-Click** | Switch wave logo (`Whisper`, `Chromatic`, `Harmonic`, `Braided`) | Updates `WaveStyle` & persists via `ConfigManager` |
-| **Click Mic / `Space`** | Toggle Microphone | Transitions between `Idle` and `Listening` |
-| **Composer Input (`Enter`)** | Submit text command | Dispatches to `HarnessExecutionWorker` |
-| **Settings Cog** | Preferences & Collapse Pill | Language, opacity, wave style, or compact orb pill |
-| **`Esc` or Close** | Dismiss to Tray | Hides sidebar while keeping tray/daemon resident |
+</details>
 
 ---
 
-## Contributing & Verification
+## Controls & Shortcuts
 
-Please review [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) before submitting changes. Core checks:
+| Trigger | Action |
+| :--- | :--- |
+| **"Hey Friday"** or **`Meta+Space`** *(Linux default)* | Show / hide OpenFriday *(use tray or custom hotkey on macOS/Windows)* |
+| **`Space`** or **Mic button** | Start / stop listening |
+| **`T`** | Focus the text input bar |
+| **`Enter`** | Send typed command |
+| **`1`–`4`** or **`W`** | Switch acoustic orb wave style |
+| **`Ctrl+,`** or **Settings icon** | Open preferences & compact orb mode |
+| **`Esc`** | Minimize to system tray |
+
+---
+
+## Troubleshooting
+
+<details>
+<summary><strong>Common Setup Issues (Mic, Permissions, Downloads)</strong></summary>
+
+- **Microphone not detected / wake word not firing:** Run `python3 bridge.py --test-mic` to verify audio input devices, or re-enroll with `python3 bridge.py --enroll "Hey Friday"`.
+- **macOS GUI automation or screen capture blocked:** Enable **Accessibility**, **Screen Recording**, and **Microphone** for OpenFriday (or your terminal) in *System Settings → Privacy & Security*.
+- **Linux Wayland input permissions:** GUI input automation on Wayland may require membership in the `input` group (or `ydotool` / `/dev/uinput` access).
+- **Interrupted model or `llama-server` download:** Both `scripts/download_models.py` and `scripts/install_llama_cpp.py` are idempotent and resumable — run with `--dry-run` first to inspect state, then re-run to resume.
+
+</details>
+
+---
+
+## Contributing & Testing
+
+Contributions are welcome! See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`AGENTS.md`](AGENTS.md) for setup, coding standards, and cross-platform CI rules.
 
 ```bash
-python3 -m py_compile bridge.py interactive.py
+# Run the full cross-platform test suite locally (matches CI)
+FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen pytest -v tests/
 flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-QT_QPA_PLATFORM=offscreen pytest -v tests/
 ```
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE). Model weights are subject to the [LiquidAI Community License](https://huggingface.co/LiquidAI/LFM3-Omni-2B).
+Licensed under the [MIT License](LICENSE). Model weights follow the [LiquidAI Community License](https://huggingface.co/LiquidAI/LFM3-Omni-2B).
