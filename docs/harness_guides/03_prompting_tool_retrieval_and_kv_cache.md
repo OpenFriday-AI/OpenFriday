@@ -1,6 +1,23 @@
 # Guide 03: Prompting for a 2B Model — Dynamic Top-K Tool Retrieval, 1-Shot Micro-Examples, Unified XML Syntax & KV-Cache Stability
 
-> **Priority:** High (Directly improves tool selection accuracy and cuts token latency by 40–60%).
+## Current LFM3 prompt contract
+
+Use `assistant_prefix` in `friday_harness/role_prompts.py` for raw ChatML. The native open and close tokens are `<think>` (124901) and `</think>` (124902). An empty pair starts a direct answer. Either the thinking flag or an explicit reasoning prefill can open the block. Existing `prefill_thought` argument names remain compatible. The parser accepts old transcripts, while new grammar and prompts use native tags.
+
+`FRIDAY_CORE` supplies the common assistant instructions. The compact bridge fallback preserves its tool inventory as signatures with one XML example. Preformatted ChatML passes through the bridge unchanged. Scoped Hermes calls use the selected tools. Specialist calls use `specialist_system` and the sorted native tools block shared with the offline assistant data builder. Keep user data and live observations out of the static identity. Keep JSON-only planning and verification separate from executor and GUI output grammars.
+
+The shared identity measures 44 tokens. The fallback measured 264 tokens versus 1,090 previously. This measures prompt length only. Benchmark effects remain untested. For the trimmed 24-tool Core Release surface and MCP integration contract, see [Guide 06: Core Release Toolset & MCP Architecture](06_core_toolset_and_mcp_architecture.md). The following design notes describe the earlier motivation.
+
+### Role handoff checks
+
+The planner assigns each step to one role. The runner passes completed summaries, artifacts and verified facts to later specialists through the bounded, redacted shared blackboard. The next specialist receives its step and relevant prior context. It does not receive an unrestricted transcript of other roles.
+
+The planned runner uses the same GUI availability decision for advertising and executing a visual handoff. It adds `handoff_to_gui` to eligible tool steps when enabled and a visual path is present. The GUI role and visual steps cannot hand off to themselves. Retrieval can still prune ordinary tools without removing them from the execution allowlist. Explicitly scoped tool lists stay intact. Direct runner users without a capability flag must supply the handoff explicitly.
+
+Run the offline routing checks with `python -m pytest -q tests/test_native_prompts.py tests/test_role_profiles.py tests/test_guide01_planner_routing.py tests/test_planner_subagents.py tests/test_subagent_kv_and_state_delta.py`. The scripted media-to-GUI test checks that the original specialist actually saw the handoff schema. The multi-step email and document tests check that earlier verified results reach the next role. These use simulated model responses.
+
+## Earlier design notes
+
 > **Primary Files:**
 > - `friday_harness/prompt_builder.py`
 > - `friday_harness/subagents.py`

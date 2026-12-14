@@ -2,7 +2,7 @@
 Friday Harness - Hermes-Inspired Tiered Prompt Builder
 ======================================================
 Implements a 3-tier prompt architecture adapted from NousResearch/hermes-agent:
-- Stable Tier: Invariant identity, XML tool schema, <thought> instructions. Cachable in llama.cpp / Vulkan.
+- Stable Tier: Invariant identity, XML tool schema, <think> instructions. Cachable in llama.cpp / Vulkan.
 - Context Tier: Live desktop environment snapshot (OS, resolution, user, active window).
 - Volatile Tier: Active task objective, verified facts from MEA auditor, and tool observations.
 """
@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .role_prompts import load_role_prompt
+from .prompt import FRIDAY_CORE
+from .role_prompts import assistant_history, assistant_prefix, load_role_prompt
 
 
 @dataclass
@@ -915,22 +916,10 @@ class HermesPromptBuilder:
     Constructs model-native prompt tiers for LiquidAI LFM3-Omni-2B.
     """
 
-    STABLE_IDENTITY = (
-        "You are Friday, an autonomous multimodal AI desktop assistant.\n"
-        "Respond with <thought>...</thought> followed by ONE <tool_call> block using exact parameter names.\n"
-        "Examples:\n"
-        "<thought>Read the local notes file.</thought>\n"
-        "<tool_call>\n"
-        "<function=read_file>\n"
-        "<parameter=path>/tmp/notes.txt</parameter>\n"
-        "</function>\n"
-        "</tool_call>\n"
-        "<thought>Look up the requested quick fact.</thought>\n"
-        "<tool_call>\n"
-        "<function=quick_answer>\n"
-        "<parameter=question>boiling point of water</parameter>\n"
-        "</function>\n"
-        "</tool_call>\n"
+    STABLE_IDENTITY = FRIDAY_CORE + (
+        "\nUse native <think> tags for optional reasoning. For an action, emit one XML call. Example:\n"
+        "<tool_call>\n<function=read_file>\n<parameter=path>/tmp/notes.txt</parameter>\n"
+        "</function>\n</tool_call>\n"
     )
 
     _CORE_TOOL_SPECS = (
@@ -944,14 +933,10 @@ class HermesPromptBuilder:
     )
 
     _RULES_BLOCK = (
-        "Rules:\n"
-        "1. Execute Current Subtask using real values from Goal; ask user if Missing Inputs are listed. "
-        "Use update_spreadsheet (not create_spreadsheet) to append or total existing sheets.\n"
-        "2. NEVER send emails; only use draft_email. Always emit the <tool_call> for the requested tool "
-        "(never narrate or ask in plain text); the system safety gate handles confirmation automatically. "
-        "Only reply in plain text without <tool_call> if Missing Inputs are listed.\n"
-        "3. Emit ONE <tool_call> block per step. Do NOT stop until all milestones pass.\n"
-        "4. Never use emojis in responses or thoughts."
+        "Use exact values from Goal. Ask for Missing Inputs before acting. "
+        "Use update_spreadsheet to change existing sheets. Draft emails only. Never send. "
+        "For each pending subtask emit one allowed tool call and wait for its result. "
+        "Respect the confirmation gate. Summarize only after all milestones pass."
     )
 
     _GUI_CAPABLE_DOMAINS = frozenset({
@@ -1606,7 +1591,7 @@ class HermesPromptBuilder:
         """Returns Tier 1: Fixed system identity & tool grammar (full, domain-filtered, multi-domain, or tool-scoped)."""
         if allowed_tools is not None:
             tools_block = self._build_scoped_tool_specs(allowed_tools)
-            return f"{self.STABLE_IDENTITY}\n{tools_block}\n\n{self._RULES_BLOCK}".strip()
+            return f"{FRIDAY_CORE}\n{tools_block}\n\n{self._RULES_BLOCK}".strip()
 
         merged_domains: List[str] = []
         if domain is not None:
@@ -1814,6 +1799,8 @@ class HermesPromptBuilder:
             for turn in dialogue_history:
                 role = turn.get("role", "user")
                 content = turn.get("content", "")
+                if role == "assistant":
+                    content = assistant_history(content)
                 chatml.append(f"<|im_start|>{role}\n{content}<|im_end|>")
 
         volatile_content = self.build_volatile_tier(
@@ -1828,12 +1815,7 @@ class HermesPromptBuilder:
         else:
             effective_thinking = bool(thinking_mode)
 
-        if effective_thinking:
-            chatml.append("<|im_start|>assistant\n<think>\n")
-        elif prefill_thought:
-            chatml.append("<|im_start|>assistant\n<thought>\n")
-        else:
-            chatml.append("<|im_start|>assistant\n")
+        chatml.append(assistant_prefix(effective_thinking or prefill_thought))
 
         return "\n".join(chatml)
 
@@ -1898,7 +1880,7 @@ class HermesPromptBuilder:
 
             sys_prompt = (
                 f"{load_role_prompt('ComputerAgent')}\n"
-                f"Screen: {screen_width}x{screen_height}. Keep <thought> to ONE short sentence, then output ONLY ONE <tool_call> XML block.\n"
+                f"Screen: {screen_width}x{screen_height}. Output ONLY ONE <tool_call> XML block.\n"
                 "Actions:\n"
                 "- <tool_call><function=open_app><parameter=app_name>Spotify</parameter></function></tool_call>\n"
                 + xml_click_lines +
@@ -1917,7 +1899,7 @@ class HermesPromptBuilder:
                 "5. Check [Saved File] / [Status] / [Page] in the screenshot: NEVER re-type already entered text; click Save / Start / Play, or call done once complete.\n"
                 "6. Emit ONLY ONE <tool_call> block per turn. Never use emojis."
             )
-            action_prompt_tail = "Output one brief <thought> sentence and ONE <tool_call> XML block:"
+            action_prompt_tail = "Output ONE <tool_call> XML block:"
         else:
             if grounding_mode == "element":
                 click_line = (
@@ -1945,7 +1927,7 @@ class HermesPromptBuilder:
 
             sys_prompt = (
                 f"{load_role_prompt('ComputerAgent')}\n"
-                f"Screen: {screen_width}x{screen_height}. Keep <thought> to ONE short sentence, then output ONLY ONE Python line inside ```python ... ```.\n"
+                f"Screen: {screen_width}x{screen_height}. Output ONLY ONE Python line inside ```python ... ```.\n"
                 "Actions:\n"
                 "- agent.open(app_name)  # e.g. 'Spotify', 'Browser', 'Presentation', 'Calendar', 'Text Editor', 'Mail', 'Files', 'Clock', 'Game'\n"
                 + click_line +
@@ -1963,7 +1945,7 @@ class HermesPromptBuilder:
                 "5. Check [Saved File] / [Status] / [Page] in the screenshot: NEVER re-type already entered text; click Save / Start / Play, or call agent.done() once complete.\n"
                 "6. Output ONLY ONE single-line call per turn (NEVER multi-line scripts). For forms with multiple fields, click each empty [Field Input] on one turn, then type its value on the next turn."
             )
-            action_prompt_tail = "Output one brief <thought> sentence and ONE ```python``` action line:"
+            action_prompt_tail = "Output ONE ```python``` action line:"
 
         messages: List[Dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
 
@@ -1987,6 +1969,9 @@ class HermesPromptBuilder:
 
             compact_asst = h.get("compact_action") or h.get("assistant_text", "")
             if compact_asst:
+                compact_str = str(compact_asst)
+                if re.search(r"^\s*(?:<think></think>\s*)?<thought>|</thought>", compact_str, re.IGNORECASE):
+                    compact_asst = assistant_history(compact_str)
                 messages.append({"role": "assistant", "content": compact_asst})
 
         step_num = len(hist) + 1

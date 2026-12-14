@@ -351,6 +351,7 @@ class SafetyPolicy:
         "check_email", "email.check", "list_emails", "get_emails", "check_inbox", "check_mail",
         "read_email", "email.read", "open_email_message", "view_email",
         "list_files", "list_dir", "ls", "find_files", "search_files", "find_file",
+        "search_text", "grep", "web_search",
         "find_documents", "search_documents", "documents.find",
         "list_notes", "read_notes", "get_notes", "documents.list_notes",
         "read_spreadsheet", "view_spreadsheet", "documents.read_spreadsheet",
@@ -1173,6 +1174,15 @@ class SafetyPolicy:
 
         if norm in self._EXTERNAL_TOOL_REASONS:
             return RiskTier.EXTERNAL_OR_HIGH_RISK, self._EXTERNAL_TOOL_REASONS[norm]
+
+        if norm.startswith("mcp__"):
+            declared_tier = ctx.get("tool_risk_tier")
+            if isinstance(declared_tier, RiskTier):
+                return declared_tier, f"MCP tool '{norm}' classified as {declared_tier.value}"
+            return (
+                RiskTier.EXTERNAL_OR_HIGH_RISK,
+                f"External MCP tool '{norm}' requires explicit confirmation",
+            )
 
         if norm in ("click", "double_click"):
             target_text = " ".join(

@@ -247,7 +247,7 @@ class TestPromptBuilderInvariants(unittest.TestCase):
         stable = builder.build_stable_tier()
         self.assertIn("<tool_call>", stable)
         self.assertIn("</tool_call>", stable)
-        self.assertIn("<thought>", stable)
+        self.assertIn("<think>", stable)
         # Rough upper bound ensuring <1000 tokens for 2B models
         self.assertLess(len(stable.split()), 650)
 
@@ -908,10 +908,10 @@ class TestAgentLoopInvariants(unittest.TestCase):
             self.assertIn(expected_tool, tier)
             self.assertIn("<function=read_file>", tier)
             self.assertIn("<parameter=path>/tmp/notes.txt</parameter>", tier)
-            self.assertIn("<function=quick_answer>", tier)
+            self.assertNotIn("<thought>", tier)
             self.assertNotIn("TOOL_NAME", tier)
             self.assertNotIn("<parameter=ARG>", tier)
-            self.assertIn("Always emit the <tool_call>", tier)
+            self.assertIn("emit one allowed tool call", tier)
             self.assertLess(len(tier.split()), 260)
 
         for hitl_subtask in (
@@ -942,9 +942,9 @@ class TestAgentLoopInvariants(unittest.TestCase):
         self.assertGreaterEqual(len(inf_loop.prompts), 2)
         self.assertNotIn("No action loop token", inf_loop.prompts[1])
         self.assertIn("Task is not finished yet", inf_loop.prompts[1])
-        # Step 3 (summary prompt after step 2 valid tool call) must have balanced <thought>\n before step 2 assistant reply
+        # Step 3 (summary prompt after step 2 valid tool call) must have balanced <think>\n before step 2 assistant reply
         if len(inf_loop.prompts) >= 3:
-            self.assertIn("<|im_start|>assistant\n<thought>\nCreate the requested file.", inf_loop.prompts[2])
+            self.assertIn("<|im_start|>assistant\n<think>\nCreate the requested file.", inf_loop.prompts[2])
 
         # 3. _validate_visual_action allows agent.type(text) after a new Focused ... outcome
         retype_after_focus = FridayAgentLoop._validate_visual_action(
@@ -1191,7 +1191,7 @@ class TestAgentLoopInvariants(unittest.TestCase):
         loop_6a = FridayAgentLoop(computer=self.computer, inference=inf_6a, auditor=self.auditor, max_steps=4)
         res_6a = loop_6a.run(f"Create file {note_target}", prefill_thought=False)
         self.assertTrue(res_6a["success"])
-        self.assertTrue(inf_6a.prompts[0].endswith("<|im_start|>assistant\n"))
+        self.assertTrue(inf_6a.prompts[0].endswith("<|im_start|>assistant\n<think></think>"))
         self.assertNotIn("<function=...>", inf_6a.prompts[1])
         self.assertIn("Emit ONE <tool_call> block with the tool name and parameters for:", inf_6a.prompts[1])
 

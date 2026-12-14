@@ -14,6 +14,7 @@ import tempfile
 from typing import Optional, Callable, Dict, Any, Generator
 from pathlib import Path
 
+from friday_harness.role_prompts import assistant_prefix
 from friday_harness.prompt import LFM3_COMPACT_SYSTEM_PROMPT, get_compact_system_prompt
 
 logger = logging.getLogger("FridayInferenceConnector")
@@ -118,7 +119,7 @@ class InferenceConnector:
         return (
             f"<|im_start|>system\n{sys_text}<|im_end|>\n"
             f"<|im_start|>user\n{prompt}<|im_end|>\n"
-            f"<|im_start|>assistant\n<thought>\n"
+            f"{assistant_prefix(True)}"
         )
 
     def warmup(self) -> None:
@@ -390,7 +391,7 @@ class InferenceConnector:
                 if "all milestones completed" in last_user.lower() or "all milestones are completed" in last_user.lower():
                     return (
                         "All milestones have been verified and completed.\n"
-                        "</thought>\n"
+                        "</think>\n"
                         "I have completed your request and verified the result."
                     )
                 if (
@@ -420,7 +421,7 @@ class InferenceConnector:
                 if "verify active audio playback" in req_line:
                     return (
                         "Verifying active audio playback.\n"
-                        "</thought>\n"
+                        "</think>\n"
                         "<tool_call>\n<function=verify_audio_playback>\n</function>\n</tool_call>"
                     )
                 step_obj_match = re.search(r"Step (?:Instruction|Objective):\s*([^\n]+)", last_user)

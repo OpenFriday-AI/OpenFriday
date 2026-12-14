@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from .action_parser import ActionParser
 from .metrics import extract_response_usage, is_thinking_enabled
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
-from .role_prompts import load_role_prompt
+from .role_prompts import assistant_prefix, load_role_prompt
 from .safety import redact_secrets
 from .subagents import SharedBlackboard, SubAgentRegistry, SubAgentSpec, canonicalize_tool_name, invoke_inference
 
@@ -830,15 +830,10 @@ class TaskPlanner:
             "(never write vague phrases like 'at the specified path' or 'with the requested content').\n"
             f"- Environment: OS={env.os_name}, User={env.username}, WorkDir={env.work_dir}, Window={env.active_window}."
         )
-        assistant_prefix = (
-            "<|im_start|>assistant\n<think>\n"
-            if is_thinking_enabled()
-            else "<|im_start|>assistant\n<think></think>"
-        )
         return (
             f"<|im_start|>system\n{system_msg}<|im_end|>\n"
             f"<|im_start|>user\nPlan this task:\n{user_goal}<|im_end|>\n"
-            f"{assistant_prefix}"
+            f"{assistant_prefix(is_thinking_enabled())}"
         )
 
     def _build_replan_prompt(
@@ -880,15 +875,10 @@ class TaskPlanner:
             + (f"Shared Blackboard:\n{bb_text}\n" if bb_text else "")
             + "Provide 1-2 concrete recovery steps in JSON:"
         )
-        assistant_prefix = (
-            "<|im_start|>assistant\n<think>\n"
-            if is_thinking_enabled()
-            else "<|im_start|>assistant\n<think></think>"
-        )
         return (
             f"<|im_start|>system\n{system_msg}<|im_end|>\n"
             f"<|im_start|>user\n{user_msg}<|im_end|>\n"
-            f"{assistant_prefix}"
+            f"{assistant_prefix(is_thinking_enabled())}"
         )
 
     @staticmethod

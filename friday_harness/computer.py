@@ -84,10 +84,12 @@ class FridayComputer:
         safety_policy: Optional[SafetyPolicy] = None,
         human_hook: Optional[Any] = None,
         headless: Optional[bool] = None,
+        tool_registry: Optional[Any] = None,
     ):
         self.safety_policy = safety_policy
         self.human_hook = human_hook
         self.headless = headless
+        self.tool_registry = tool_registry
         self.enable_scaling = bool(enable_scaling)
         self._active_elements: Dict[int, Any] = {}
         self._policy_tls = threading.local()
@@ -501,6 +503,90 @@ class FridayComputer:
     def append_file(self, path: str, content: str) -> Dict[str, Any]:
         """Appends text to a file."""
         return self.files.append(path=path, content=content)
+
+    def attach_tool_registry(self, tool_registry: Any) -> None:
+        """Attaches a ToolRegistry (for core profile validation and MCP tool dispatch)."""
+        self.tool_registry = tool_registry
+
+    def search_text(
+        self,
+        query: str,
+        path: str = ".",
+        file_pattern: str = "*",
+        regex: bool = False,
+        case_sensitive: bool = False,
+        max_results: int = 25,
+    ) -> Dict[str, Any]:
+        """Searches text or regex matches across files safely and cross-platform."""
+        import fnmatch
+        import re as _re
+        from pathlib import Path
+
+        if not query:
+            return {"success": False, "action": "search_text", "error": "query must not be empty"}
+
+        skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache"}
+        root = Path(path or ".").expanduser().resolve()
+        if not root.exists():
+            return {"success": False, "action": "search_text", "error": f"Path not found: {root}"}
+
+        flags = 0 if case_sensitive else _re.IGNORECASE
+        try:
+            matcher = _re.compile(query if regex else _re.escape(query), flags)
+        except _re.error as exc:
+            return {"success": False, "action": "search_text", "error": f"Invalid regex: {exc}"}
+
+        limit = max(1, min(int(max_results or 25), 200))
+        matches: List[Dict[str, Any]] = []
+        truncated = False
+
+        def _scan_file(fpath: Path) -> None:
+            nonlocal truncated
+            if truncated:
+                return
+            try:
+                if fpath.stat().st_size > 2 * 1024 * 1024:
+                    return
+                raw = fpath.read_bytes()
+                if b"\x00" in raw[:4096]:
+                    return
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                return
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if matcher.search(line):
+                    matches.append({
+                        "path": str(fpath),
+                        "line": lineno,
+                        "text": line[:240],
+                    })
+                    if len(matches) >= limit:
+                        truncated = True
+                        return
+
+        if root.is_file():
+            _scan_file(root)
+        else:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
+                for fname in sorted(filenames):
+                    if file_pattern and not fnmatch.fnmatch(fname, file_pattern):
+                        continue
+                    _scan_file(Path(dirpath) / fname)
+                    if truncated:
+                        break
+                if truncated:
+                    break
+
+        return {
+            "success": True,
+            "action": "search_text",
+            "query": query,
+            "path": str(root),
+            "matches": matches,
+            "total_matches": len(matches),
+            "truncated": truncated,
+        }
 
     def list_files(self, path: str = ".", pattern: str = "*") -> Dict[str, Any]:
         """Lists files in directory."""
@@ -1078,11 +1164,16 @@ class FridayComputer:
             elif auth_args:
                 auth_args["command"] = list(auth_args.values())[0]
 
+        reg_spec = self.tool_registry.get(name) if self.tool_registry is not None else None
+        policy_ctx = dict(active_ctx) if isinstance(active_ctx, dict) else {}
+        if reg_spec is not None and "tool_risk_tier" not in policy_ctx:
+            policy_ctx["tool_risk_tier"] = reg_spec.risk_tier
+
         decision = active_policy.authorize(
             name,
             auth_args,
             human_hook=active_hook,
-            context=active_ctx,
+            context=policy_ctx or None,
         )
         if not decision.allowed:
             return {
@@ -1093,6 +1184,10 @@ class FridayComputer:
                 "requires_confirmation": decision.requires_confirmation,
                 "risk_tier": decision.tier.value,
             }
+
+        # --- 0. Handler-backed ToolRegistry tools (e.g. MCP servers & plugins) ---
+        if reg_spec is not None and reg_spec.handler is not None:
+            return self.tool_registry.execute_registered(name, kwargs)
 
         # --- 1. Email tools (draft-only by default; send allowed only with allow_send_email + human_hook) ---
         if name in ("send_email", "email.send", "email_send", "mail_send", "deliver_email", "dispatch_email"):
@@ -1288,6 +1383,19 @@ class FridayComputer:
             return self.open_communication_channel(platform_name=str(plat), channel=str(ch))
 
         # --- 5. File & Folder Management ---
+        elif name in ("search_text", "grep"):
+            query = kwargs.get("query") or kwargs.get("pattern") or ""
+            target_path = kwargs.get("path") or kwargs.get("base_dir") or kwargs.get("directory") or self.storage_root or "."
+            file_pattern = kwargs.get("file_pattern") or kwargs.get("glob") or "*"
+            return self.search_text(
+                query=str(query),
+                path=str(target_path),
+                file_pattern=str(file_pattern),
+                regex=_parse_bool(kwargs.get("regex"), default=False),
+                case_sensitive=_parse_bool(kwargs.get("case_sensitive"), default=False),
+                max_results=int(kwargs.get("max_results", 25)),
+            )
+
         elif name in ("find_files", "search_files", "find_file"):
             pattern = kwargs.get("pattern") or kwargs.get("query") or "*"
             base_dir = kwargs.get("base_dir") or kwargs.get("directory") or kwargs.get("path") or self.storage_root or "~"

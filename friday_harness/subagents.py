@@ -52,9 +52,9 @@ from .metrics import (
     is_thinking_enabled,
     normalize_prefilled_assistant_text,
 )
-from .prompt import get_action_schema
+from .prompt import FRIDAY_CORE, get_action_schema
 from .prompt_builder import EnvironmentSnapshot, HermesPromptBuilder, TaskContract
-from .role_prompts import load_role_prompt
+from .role_prompts import assistant_history, assistant_prefix, load_role_prompt
 from .safety import HumanConfirmHook, RiskTier, SafetyPolicy, redact_secrets
 
 if TYPE_CHECKING:
@@ -641,15 +641,91 @@ class SubAgentRegistry:
         extra_specs: Optional[Iterable[SubAgentSpec]] = None,
         *,
         consolidated_roles: bool = False,
+        tool_profile: str = "legacy",
+        tool_registry: Optional[Any] = None,
     ):
         self.consolidated_roles = bool(consolidated_roles)
+        self.tool_profile = str(tool_profile or "legacy").strip().lower()
+        self.tool_registry = tool_registry
         self._specs: Dict[str, SubAgentSpec] = {}
-        base_specs = self._consolidated_specs() if self.consolidated_roles else self._default_specs()
+        if self.tool_profile == "core":
+            base_specs = self._core_specs(tool_registry=tool_registry)
+        elif self.consolidated_roles:
+            base_specs = self._consolidated_specs()
+        else:
+            base_specs = self._default_specs()
         for spec in base_specs:
             self._specs[spec.role] = spec
         if extra_specs:
             for spec in extra_specs:
                 self.register(spec)
+
+    @classmethod
+    def _core_specs(cls, tool_registry: Optional[Any] = None) -> List[SubAgentSpec]:
+        """
+        Trimmed Core Release specialists (local OS primitives + GUI + dynamic MCP):
+        - workspace: files, text search, bash execution, app/window focus
+        - web: web search, URL fetch, browser open
+        - gui: visual/accessibility-grounded desktop control
+        - mcp: dynamically attached when external MCP tools are registered
+        """
+        from .tool_registry import (
+            CORE_EXECUTION_TOOLS,
+            CORE_FILE_TOOLS,
+            CORE_GUI_TOOLS,
+        )
+
+        specs: List[SubAgentSpec] = [
+            SubAgentSpec(
+                role="workspace",
+                name="WorkspaceAgent",
+                description="Handles local files, text search, bash/code execution, and app/window control.",
+                primary_domain="files",
+                domains=("files", "code", "documents", "system"),
+                allowed_tools=tuple(CORE_FILE_TOOLS) + tuple(CORE_EXECUTION_TOOLS) + ("open_app", "focus_window"),
+                default_max_steps=6,
+                instructions=load_role_prompt("WorkspaceAgent"),
+            ),
+            SubAgentSpec(
+                role="web",
+                name="WebAgent",
+                description="Handles web search, documentation lookup, URL fetching, and browser opening.",
+                primary_domain="browser",
+                domains=("browser", "web"),
+                allowed_tools=("search", "get_web_content", "open_url"),
+                default_max_steps=4,
+                instructions=load_role_prompt("WebAgent"),
+            ),
+            SubAgentSpec(
+                role="gui",
+                name="DesktopGUI",
+                description="Handles visual and accessibility-grounded desktop interaction.",
+                primary_domain="gui",
+                domains=("gui",),
+                allowed_tools=tuple(CORE_GUI_TOOLS),
+                default_max_steps=8,
+                instructions=load_role_prompt("ComputerAgent"),
+            ),
+        ]
+        if tool_registry is not None:
+            mcp_tools = tuple(tool_registry.list_names(category="mcp"))
+            if mcp_tools:
+                specs.append(
+                    SubAgentSpec(
+                        role="mcp",
+                        name="MCPAgent",
+                        description="Executes connected external MCP integration tools.",
+                        primary_domain="mcp",
+                        domains=("mcp",),
+                        allowed_tools=mcp_tools,
+                        default_max_steps=4,
+                        instructions=(
+                            "Use connected MCP integration tools with exact schema parameters. "
+                            "Respect confirmation gates for external mutations and report verified results."
+                        ),
+                    )
+                )
+        return specs
 
     @classmethod
     def _consolidated_specs(cls) -> List[SubAgentSpec]:
@@ -1168,6 +1244,19 @@ class SubAgentRegistry:
         return "\n".join(lines)
 
 
+def specialist_system(spec: SubAgentSpec, environment: str = "") -> str:
+    """Shared by runtime and the offline Friday specialization data builder."""
+    parts = (
+        FRIDAY_CORE,
+        f"Role: {spec.name} ({spec.role})",
+        spec.instructions,
+        environment,
+        "Use exact step values and verified context. Call one allowed tool at a time. "
+        "Draft email unless sending is explicitly authorized. When confirmed, report the result briefly.",
+    )
+    return "\n".join(part for part in parts if part)
+
+
 class SubAgentRunner:
     """
     Executes a single PlanStep using a strictly scoped specialist subagent,
@@ -1186,6 +1275,7 @@ class SubAgentRunner:
         workspace_root: Optional[Union[str, Path]] = None,
         top_k_tools: Optional[int] = 6,
         episodic_memory: Optional[Any] = None,
+        visual_handoff_available: Optional[bool] = None,
     ):
         self.computer = computer
         self.parser = parser
@@ -1198,6 +1288,7 @@ class SubAgentRunner:
         )
         self.top_k_tools: Optional[int] = top_k_tools
         self.episodic_memory: Optional[Any] = episodic_memory
+        self.visual_handoff_available = visual_handoff_available
         self._step_initial_active_window: Dict[Tuple[str, str, str], str] = {}
         self._step_memory_hint: Dict[Tuple[str, str, str], str] = {}
 
@@ -1378,13 +1469,19 @@ class SubAgentRunner:
     }
 
     @classmethod
-    def _build_native_tools_block(cls, allowed_tools: Iterable[str]) -> str:
+    def _build_native_tools_block(
+        cls,
+        allowed_tools: Iterable[str],
+        extra_schemas: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> str:
         """
         Formats ONLY the allowed tool schemas into LFM3-Omni-2B's native
         `<tools>\\n{json_tool_per_line}\\n</tools>` block matching chat_template.jinja,
         in deterministic alphabetical order with concise 1-shot examples.
         """
         schema_by_name = {entry["name"]: entry for entry in get_action_schema()}
+        if extra_schemas:
+            schema_by_name.update(extra_schemas)
         schema_by_name.setdefault("handoff_to_gui", cls._HANDOFF_TO_GUI_SCHEMA)
         tool_keys: List[str] = []
         seen: Set[str] = set()
@@ -1500,6 +1597,8 @@ class SubAgentRunner:
         tool_output: Any,
         audit_report: Optional[AuditReport],
         step_description: str,
+        *,
+        can_handoff: bool = True,
     ) -> str:
         """
         Returns a concise, zero-emoji, secret-redacted 1-line `Next:` hint when
@@ -1524,6 +1623,8 @@ class SubAgentRunner:
             url_opened_only = bool(out_dict.get("url_opened_only") or audit_facts.get("url_opened_only"))
             playing_val = out_dict.get("playing", audit_facts.get("playing"))
             if url_opened_only or playing_val is False:
+                if not can_handoff:
+                    return "Next: Playback is unconfirmed. Report the limitation if no available tool can start it."
                 default_win = "Spotify" if tool == "open_spotify" else "YouTube"
                 target_win = ActionParser.strip_emojis(
                     str(redact_secrets(str(out_dict.get("target_window") or default_win))).strip()
@@ -1593,6 +1694,16 @@ class SubAgentRunner:
             logger.debug("Episodic memory retrieval skipped due to error: %s", exc)
             return ""
 
+    def _step_tools(self, step: "PlanStep", spec: SubAgentSpec) -> List[str]:
+        """Use the same candidate set for tool retrieval and permission checks."""
+        tools = list(step.allowed_tools or spec.allowed_tools)
+        visual = spec.role == "gui" or getattr(step, "execution_mode", "tool") == "visual"
+        if visual or self.visual_handoff_available is False:
+            return [t for t in tools if canonicalize_tool_name(t) != "handoff_to_gui"]
+        if self.visual_handoff_available and "handoff_to_gui" not in tools:
+            tools.append("handoff_to_gui")
+        return tools
+
     def _build_step_prompt(
         self,
         step: "PlanStep",
@@ -1622,25 +1733,16 @@ class SubAgentRunner:
             f"Home={env.home_dir}, WorkDir={env.work_dir}, "
             f"Display={env.screen_width}x{env.screen_height}"
         )
-        system_parts: List[str] = [
-            f"You are Friday's {spec.name} ({spec.role}) specialist subagent.",
-            spec.instructions,
-            env_line,
-            (
-                "Rules:\n"
-                "1. Call ONE allowed tool per turn with exact paths, names, and values from the step instruction "
-                "and Prior Step Context. Never fabricate tool outputs.\n"
-                "2. NEVER send emails unless explicitly authorized; use draft_email for email drafting.\n"
-                "3. Once a tool response confirms the step is complete, reply briefly in plain text with no tool call.\n"
-                "4. Never use emojis."
-            ),
-        ]
+        system_body = specialist_system(spec, env_line)
         selected_tools = self._select_prompt_tools(
             query=f"{step.title} {step.description}",
-            candidate_tools=step.allowed_tools,
+            candidate_tools=self._step_tools(step, spec),
         )
-        tools_block = self._build_native_tools_block(selected_tools)
-        system_body = "\n".join(p for p in system_parts if p)
+        extra_schemas = None
+        reg = getattr(self.computer, "tool_registry", None)
+        if reg is not None:
+            extra_schemas = {s["name"]: s for s in reg.get_schemas(selected_tools)}
+        tools_block = self._build_native_tools_block(selected_tools, extra_schemas=extra_schemas)
         if tools_block:
             system_content = f"{system_body}\n\n{tools_block}"
         else:
@@ -1696,17 +1798,7 @@ class SubAgentRunner:
             r = str(turn.get("role", "user") or "user").strip().lower()
             c = str(turn.get("content", "") or "")
             if r == "assistant":
-                low_c = c.lower()
-                if "</think>" in low_c and "<think>" not in low_c:
-                    c = f"<think>\n{c}"
-                elif "</thought>" in low_c and "<thought>" not in low_c:
-                    c = f"<thought>\n{c}"
-                elif "<think>" in low_c and "</think>" not in low_c:
-                    c = f"{c}\n</think>"
-                elif "<thought>" in low_c and "</thought>" not in low_c:
-                    c = f"{c}\n</thought>"
-                elif "</think>" not in low_c and "</thought>" not in low_c:
-                    c = f"<think></think>{c}"
+                c = assistant_history(c)
                 chatml.append(f"<|im_start|>assistant\n{c}<|im_end|>")
             elif r == "tool":
                 if "<tool_response>" in c:
@@ -1732,12 +1824,7 @@ class SubAgentRunner:
             else:
                 chatml.append(f"<|im_start|>tool\n<tool_response>\n{obs_text}\n</tool_response><|im_end|>")
 
-        if is_thinking_enabled():
-            chatml.append("<|im_start|>assistant\n<think>\n")
-        elif prefill_thought:
-            chatml.append("<|im_start|>assistant\n<thought>\n")
-        else:
-            chatml.append("<|im_start|>assistant\n<think></think>")
+        chatml.append(assistant_prefix(is_thinking_enabled() or prefill_thought))
         return "\n".join(chatml)
 
     def execute_step(
@@ -1763,13 +1850,8 @@ class SubAgentRunner:
         t_start = time.monotonic()
         spec = self.registry.resolve_role(step.subagent_role, text=step.description)
         env = env_snapshot or EnvironmentSnapshot()
-        allowed_set = self._build_allowed_set(step.allowed_tools or spec.allowed_tools)
-        # Non-GUI tool specialists may dynamically negotiate a visual handoff;
-        # GUI steps are strictly forbidden from handing off to GUI again.
-        if spec.role != "gui" and getattr(step, "execution_mode", "tool") != "visual":
-            allowed_set.add("handoff_to_gui")
-        else:
-            allowed_set.discard("handoff_to_gui")
+        step_tools = self._step_tools(step, spec)
+        allowed_set = self._build_allowed_set(step_tools)
 
         step.status = PlanStepStatus.ACTIVE
         step.started_at = time.time()
@@ -1786,7 +1868,7 @@ class SubAgentRunner:
                 payload={
                     "title": step.title,
                     "description": step.description,
-                    "allowed_tools": list(step.allowed_tools),
+                    "allowed_tools": step_tools,
                     "attempt": step.attempts,
                 },
             )
@@ -2071,6 +2153,7 @@ class SubAgentRunner:
             pending_screen_meta = None
 
             thinking_on = is_thinking_enabled()
+            prompt_opened_think = thinking_on or bool(prefill_thought)
             step_max_tokens = max(spec.max_new_tokens, 512) if thinking_on else spec.max_new_tokens
 
             raw_text, raw_resp = invoke_inference(
@@ -2087,12 +2170,12 @@ class SubAgentRunner:
             _rec_usage(
                 extract_response_usage(raw_resp),
                 raw_text,
-                prefill_think=thinking_on,
+                prefill_think=prompt_opened_think,
             )
 
             traj_assistant_text = normalize_prefilled_assistant_text(
                 raw_text,
-                prefill_tag="think" if thinking_on else None,
+                prefill_tag="think" if prompt_opened_think else None,
             )
 
             if abort_event is not None and abort_event.is_set():
@@ -2137,7 +2220,7 @@ class SubAgentRunner:
                     no_action_retries += 1
                     observation_feedback = (
                         f"No tool call detected. You must emit ONE <tool_call> block using an allowed tool "
-                        f"({', '.join(step.allowed_tools[:6])}) to complete: '{step.description}'."
+                        f"({', '.join(step_tools[:6])}) to complete: '{step.description}'."
                     )
                     step_dialogue.append({"role": "assistant", "content": traj_assistant_text})
                     step_dialogue.append({"role": "user", "content": observation_feedback})
@@ -2234,7 +2317,7 @@ class SubAgentRunner:
                 bad_tool = disallowed_tools[0]
                 scope_err = (
                     f"Tool '{bad_tool}' is outside allowed scope for specialist '{spec.name}' ({spec.role}). "
-                    f"Allowed tools: {', '.join(step.allowed_tools)}"
+                    f"Allowed tools: {', '.join(step_tools)}"
                 )
                 tool_dur = time.monotonic() - t_tool_start
                 action_res = ActionResult(
@@ -2249,7 +2332,7 @@ class SubAgentRunner:
                     passed=False,
                     reason=scope_err,
                     verified_facts={"scope_violation": True, "disallowed_tool": bad_tool},
-                    suggested_recovery=f"Use only one of: {', '.join(step.allowed_tools[:6])}",
+                    suggested_recovery=f"Use only one of: {', '.join(step_tools[:6])}",
                 )
                 step_audits = [audit_rep]
                 last_audit = audit_rep
@@ -2774,6 +2857,7 @@ class SubAgentRunner:
                 action_res.output,
                 last_audit,
                 step.description or step.title,
+                can_handoff="handoff_to_gui" in allowed_set,
             )
             state_delta_line = f"\n{state_delta_hint}" if state_delta_hint else ""
             if needs_chat_draft_followup:

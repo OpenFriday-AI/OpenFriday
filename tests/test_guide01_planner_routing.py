@@ -280,6 +280,7 @@ class TestHandoffToGuiAndBoundedLoop(unittest.TestCase):
 
         self.assertTrue(res["success"], res)
         self.assertEqual(res["status"], "complete")
+        self.assertIn('"name": "handoff_to_gui"', inf.calls[0]["prompt"])
         self.assertTrue(clicked["ok"])
         self.assertEqual(res["plan"]["planning_source"], "single_pass")
         self.assertEqual([s["id"] for s in res["plan"]["steps"]], ["step_1", "step_1_vis"])

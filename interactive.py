@@ -11,6 +11,7 @@ Usage:
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -20,6 +21,8 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
+
+from friday_harness.role_prompts import assistant_history, assistant_prefix
 
 try:
     import readline  # Enable arrow keys, line editing, and history in input()
@@ -159,6 +162,8 @@ class InteractiveSession:
         for turn in self.history:
             role = turn.get("role", "user")
             content = turn.get("content", "")
+            if role == "assistant":
+                content = assistant_history(content)
             chatml_parts.append(f"<|im_start|>{role}\n{content}<|im_end|>")
 
         # Append active user message
@@ -167,13 +172,13 @@ class InteractiveSession:
         # Assistant turn with reasoning prefill
         thought_prefix = ""
         if self.reasoning_mode == "high":
-            thought_prefix = "<thought>\n1. Objective Analysis:\n"
-            chatml_parts.append(f"<|im_start|>assistant\n{thought_prefix}")
+            thought_prefix = "<think>\n1. Objective Analysis:\n"
+            chatml_parts.append(f"{assistant_prefix(True)}1. Objective Analysis:\n")
         elif self.reasoning_mode == "default":
-            thought_prefix = "<thought>\n"
-            chatml_parts.append(f"<|im_start|>assistant\n{thought_prefix}")
+            thought_prefix = "<think>\n"
+            chatml_parts.append(assistant_prefix(True))
         else:
-            chatml_parts.append("<|im_start|>assistant\n")
+            chatml_parts.append(assistant_prefix(False))
 
         return "\n".join(chatml_parts), thought_prefix
 
@@ -222,14 +227,14 @@ class InteractiveSession:
                     if in_thought:
                         thought_buffer.append(token)
                         combined_thought = "".join(thought_buffer)
-                        if "</thought" in combined_thought:
+                        if re.search(r"</(?:think|thought)>", combined_thought, re.IGNORECASE):
                             # Finished thinking block
                             in_thought = False
                             print(f"{Colors.RESET}")
                             print(f"{Colors.DIM}{Colors.CYAN}----------------{Colors.RESET}\n")
-                            # Extract any content that followed </thought> or </thought
-                            import re
-                            after_parts = re.split(r"</thought>?", combined_thought, maxsplit=1)
+                            # Preserve a same-chunk answer exactly once.
+                            after_parts = re.split(r"</(?:think|thought)>", combined_thought, maxsplit=1, flags=re.IGNORECASE)
+                            thought_buffer = [after_parts[0] + "</think>"]
                             after_tag = after_parts[1].lstrip(">\n ") if len(after_parts) > 1 else ""
                             if after_tag:
                                 print(f"{Colors.GREEN}{after_tag}{Colors.RESET}", end="", flush=True)
@@ -250,9 +255,9 @@ class InteractiveSession:
         print(f"\n{Colors.DIM}(Generated {token_count} tokens in {t_elapsed:.2f}s • {speed:.1f} tok/s){Colors.RESET}\n")
 
         # Save turn to dialogue history
-        final_assistant_content = "".join(thought_buffer) + "".join(response_buffer)
+        final_assistant_content = assistant_history(("".join(thought_buffer) + "".join(response_buffer)).strip())
         self.history.append({"role": "user", "content": user_input})
-        self.history.append({"role": "assistant", "content": final_assistant_content.strip()})
+        self.history.append({"role": "assistant", "content": final_assistant_content})
 
 
 def print_banner(system_prompt: str, reasoning_mode: str, temp: float):

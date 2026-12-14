@@ -389,12 +389,12 @@ class TestDomainsAndPromptBuilder(unittest.TestCase):
             prefill_thought=False,
             allowed_tools=["git_status"],
         )
-        self.assertTrue(no_prefill.endswith("<|im_start|>assistant\n"))
+        self.assertTrue(no_prefill.endswith("<|im_start|>assistant\n<think></think>"))
         self.assertIn("<function=git_status>", no_prefill)
         self.assertNotIn("<function=git_push>", no_prefill)
 
         with_prefill = self.builder.build_chatml_messages(contract, prefill_thought=True)
-        self.assertTrue(with_prefill.endswith("<|im_start|>assistant\n<thought>\n"))
+        self.assertTrue(with_prefill.endswith("<|im_start|>assistant\n<think>\n"))
 
     def test_action_schema_contains_all_missing_tools(self):
         schema = get_action_schema()

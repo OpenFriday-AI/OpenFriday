@@ -948,7 +948,7 @@ class TestPlannedSubAgentExecution(unittest.TestCase):
             observation=None,
             prefill_thought=True,
         )
-        self.assertTrue(prompt_prefill.endswith("<|im_start|>assistant\n<thought>\n"))
+        self.assertTrue(prompt_prefill.endswith("<|im_start|>assistant\n<think>\n"))
 
         # 2. Verify Turn 1 native multiline <tool_call> -> Turn 2 <tool_response> -> DONE + SharedBlackboard
         native_multiline_call = (

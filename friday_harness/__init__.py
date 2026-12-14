@@ -39,6 +39,16 @@ from .prompt import (
 )
 from .action_parser import ActionParser, ActionResult
 from .safety import RiskTier, SafetyDecision, SafetyPolicy, redact_secrets
+from .tool_registry import (
+    CORE_GUI_TOOLS,
+    CORE_NON_GUI_TOOLS,
+    CORE_TOOL_NAMES,
+    MCPClientProtocol,
+    MCPServerConfig,
+    ToolRegistry,
+    ToolSpec,
+    mcp_tool_name,
+)
 from .ledger import WorkspaceSnapshot, RunLedger
 from .metrics import (
     RunMetricsCollector,
@@ -98,6 +108,14 @@ __all__ = [
     "SafetyDecision",
     "SafetyPolicy",
     "redact_secrets",
+    "CORE_TOOL_NAMES",
+    "CORE_NON_GUI_TOOLS",
+    "CORE_GUI_TOOLS",
+    "MCPServerConfig",
+    "MCPClientProtocol",
+    "ToolSpec",
+    "ToolRegistry",
+    "mcp_tool_name",
     "WorkspaceSnapshot",
     "RunLedger",
     "RunMetricsCollector",

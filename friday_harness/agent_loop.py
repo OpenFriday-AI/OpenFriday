@@ -572,6 +572,7 @@ class FridayAgentLoop:
                 # 2. Build Hermes-tiered ChatML prompt
                 thinking_on = is_thinking_enabled()
                 use_prefill = self.use_thought_prefill if prefill_thought is None else bool(prefill_thought)
+                prompt_opened_think = thinking_on or use_prefill
                 full_prompt = self.prompt_builder.build_chatml_messages(
                     contract=contract,
                     env=env,
@@ -605,11 +606,11 @@ class FridayAgentLoop:
                 metrics.record_usage(
                     extract_response_usage(res),
                     assistant_text=step_raw_text,
-                    prefill_think=thinking_on,
+                    prefill_think=prompt_opened_think,
                 )
                 traj_assistant_text = normalize_prefilled_assistant_text(
                     step_raw_text,
-                    prefill_tag="think" if thinking_on else None,
+                    prefill_tag="think" if prompt_opened_think else None,
                 )
                 traj_messages.append({"role": "assistant", "content": traj_assistant_text})
 
@@ -961,19 +962,8 @@ class FridayAgentLoop:
                     f"</tool_response>"
                 )
 
-                # Bounded turn history to preserve 2B context window; balance prefill_thought="<thought>\n"
-                raw_stripped = step_raw_text.lstrip()
-                if use_prefill or ("</thought>" in step_raw_text and not raw_stripped.startswith(("<thought>", "<think>"))):
-                    stored_assistant = (
-                        step_raw_text
-                        if raw_stripped.startswith(("<thought>", "<think>"))
-                        else f"<thought>\n{step_raw_text}"
-                    )
-                elif "</think>" in step_raw_text and not raw_stripped.startswith("<think>"):
-                    stored_assistant = f"<think>\n{step_raw_text}"
-                else:
-                    stored_assistant = step_raw_text
-                dialogue_history.append({"role": "assistant", "content": stored_assistant})
+                # The prompt builder normalizes legacy history when rendering it.
+                dialogue_history.append({"role": "assistant", "content": traj_assistant_text})
                 if contract.milestones and contract.current_milestone_idx < len(contract.milestones):
                     user_feedback = f"Result:\n{observation_feedback}\nProceed to execute the next milestone subtask: '{contract.current_subtask}'."
                 else:
@@ -1855,7 +1845,12 @@ class FridayAgentLoop:
 
         active_registry = registry or SubAgentRegistry()
         active_planner = planner or TaskPlanner(registry=active_registry)
+        visual_handoff_available = enable_visual_handoff and (
+            visual_capture_fn is not None or visual_execute_fn is not None
+            or (not bool(self.computer.headless) and active_vlm is not None)
+        )
         runner = SubAgentRunner(
+            visual_handoff_available=visual_handoff_available,
             computer=self.computer,
             parser=self.parser,
             auditor=self.auditor,
@@ -2082,12 +2077,7 @@ class FridayAgentLoop:
                     if (
                         step_result.status == "done"
                         and not is_visual_step
-                        and enable_visual_handoff
-                        and (
-                            visual_capture_fn is not None
-                            or visual_execute_fn is not None
-                            or (not bool(self.computer.headless) and active_vlm is not None)
-                        )
+                        and visual_handoff_available
                     ):
                         handoff_step = self._maybe_splice_visual_handoff(
                             plan,

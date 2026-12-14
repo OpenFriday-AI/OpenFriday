@@ -40,7 +40,7 @@ class TestHermesPromptBuilder(unittest.TestCase):
     def test_stable_tier_structure(self):
         stable = self.builder.build_stable_tier()
         self.assertIn("You are Friday", stable)
-        self.assertIn("<thought>", stable)
+        self.assertIn("<think>", stable)
         self.assertIn("find_files", stable)
         self.assertIn("open_spotify", stable)
         self.assertIn("take_screenshot", stable)
@@ -102,7 +102,7 @@ class TestHermesPromptBuilder(unittest.TestCase):
         chatml = self.builder.build_chatml_messages(contract)
         self.assertTrue(chatml.startswith("<|im_start|>system\n"))
         self.assertIn("<|im_start|>user\n", chatml)
-        self.assertTrue(chatml.endswith("<|im_start|>assistant\n"))
+        self.assertTrue(chatml.endswith("<|im_start|>assistant\n<think></think>"))
 
 
 class TestDeterministicAuditor(unittest.TestCase):

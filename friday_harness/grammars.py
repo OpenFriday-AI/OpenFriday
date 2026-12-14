@@ -107,7 +107,7 @@ def _gbnf_escape_literal(value: str) -> str:
 def build_xml_tool_grammar(allowed_tools: Sequence[str]) -> str:
     """Generate a llama.cpp GBNF grammar for plain text or an allowed XML tool call.
 
-    Constrains assistant output (with an optional ``<think>`` / ``<thought>``
+    Constrains assistant output (with an optional ``<think>``
     prefix) to either:
     - Plain text (containing no ``<`` tag opener), OR
     - A valid ``<tool_call>`` XML block calling one of ``allowed_tools``:
@@ -120,8 +120,7 @@ def build_xml_tool_grammar(allowed_tools: Sequence[str]) -> str:
 
     common_rules = [
         'thought-prefix ::= ("<think>" thought-body "</think>" ws '
-        '| "<thought>" thought-body "</thought>" ws '
-        '| thought-body "</thought>" ws)',
+        '| thought-body "</think>" ws)',
         "thought-body ::= [^<]*",
         "plain-text ::= [^<]+",
         r"ws ::= [ \t\r\n]*",
