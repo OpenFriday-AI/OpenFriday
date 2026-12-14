@@ -1,6 +1,6 @@
 # Friday Harness Generalization — AI Agent Implementation Guides
 
-> **Audience:** Autonomous AI coding agents modifying the Jarvis / OpenFriday codebase (`/home/neithanvv/Desktop/Projects/Jarvis`).
+> **Audience:** Autonomous AI coding agents modifying the OpenFriday codebase.
 > **Target Model:** Local `LiquidAI LFM3-Omni-2B` (Q4_K_M / BF16 via `llama-server` on Vulkan/CPU).
 > **Mission:** Evolve `friday_harness/` from brittle, task-specific heuristics into a **general-purpose, high-reliability desktop agent harness** tailored to a 2B-parameter multimodal model.
 

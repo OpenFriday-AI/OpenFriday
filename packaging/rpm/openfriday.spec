@@ -4,7 +4,7 @@ Release:        1%{?dist}
 Summary:        Offline-first multimodal desktop AI assistant with OLED sidebar UI
 
 License:        MIT
-URL:            https://github.com/openfriday/openfriday
+URL:            https://github.com/OpenFriday-AI/OpenFriday
 
 Requires:       mesa-libGL
 Requires:       mesa-libEGL

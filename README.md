@@ -1,6 +1,6 @@
 # OpenFriday — On-Device Multimodal Desktop Assistant
 
-[![CI](https://github.com/OpenFriday/OpenFriday/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenFriday/OpenFriday/actions/workflows/ci.yml)
+[![CI](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml)
 [![Python: >=3.10](https://img.shields.io/badge/Python-%3E%3D%203.10-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-informational.svg)]()

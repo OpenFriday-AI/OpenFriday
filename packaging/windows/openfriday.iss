@@ -11,7 +11,7 @@
 
 #define MyAppName "OpenFriday"
 #define MyAppPublisher "OpenFriday Contributors"
-#define MyAppURL "https://github.com/openfriday/openfriday"
+#define MyAppURL "https://github.com/OpenFriday-AI/OpenFriday"
 #define MyAppExeName "Friday.exe"
 
 [Setup]

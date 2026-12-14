@@ -4,7 +4,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: OpenFriday Contributors <maintainers@openfriday.dev>
-Homepage: https://github.com/openfriday/openfriday
+Homepage: https://github.com/OpenFriday-AI/OpenFriday
 Depends: libc6 (>= 2.31), libgl1, libegl1, libxkbcommon-x11-0, libxcb-cursor0, libportaudio2, libasound2 | libasound2t64, libdbus-1-3, pulseaudio-utils | pipewire-pulse, mesa-vulkan-drivers
 Recommends: vulkan-tools
 Description: OpenFriday — Offline-first multimodal desktop AI assistant

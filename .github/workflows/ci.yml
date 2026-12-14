@@ -2,9 +2,9 @@ name: OpenFriday CI
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, dev ]
   pull_request:
-    branches: [ main, master ]
+    branches: [ main, master, dev ]
   workflow_dispatch:
 
 jobs:
@@ -22,6 +22,7 @@ jobs:
 
     env:
       QT_QPA_PLATFORM: offscreen
+      FRIDAY_HEADLESS: "1"
 
     steps:
       - name: Checkout repository

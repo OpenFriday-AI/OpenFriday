@@ -108,6 +108,11 @@ Interface/friday_interface.app
 Interface/openfriday_interface
 
 # -----------------------------------------------------------------------------
+# Secrets / local environment files
+.env
+.env.*
+!.env.example
+
 # Scratch Files, Logs, Dumps & External Workspaces
 # -----------------------------------------------------------------------------
 .trash/

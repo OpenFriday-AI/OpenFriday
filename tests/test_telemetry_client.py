@@ -62,13 +62,13 @@ def test_scrub_text_and_payload() -> None:
     raw_b64 = "B" * 300
     data_uri = f"data:image/jpeg;base64,{raw_b64}"
     sample = (
-        "Paths: /home/neithan/secret.txt, /Users/jane/doc.pdf, C:\\Users\\bob\\creds.ini "
+        "Paths: /home/alice/secret.txt, /Users/jane/doc.pdf, C:\\Users\\bob\\creds.ini "
         "Email: jane.doe@example.org "
         "Tokens: Bearer abcdef1234567890 sk-ant-1234567890abcdef123456 "
         f"Blob: {data_uri} and {raw_b64}"
     )
     cleaned = scrub_text(sample)
-    assert "neithan" not in cleaned
+    assert "alice" not in cleaned
     assert "jane" not in cleaned
     assert "bob" not in cleaned
     assert "jane.doe@example.org" not in cleaned
@@ -118,7 +118,7 @@ def test_crash_usage_conversation_payloads_match_server_schema() -> None:
 
     with patch("urllib.request.urlopen", side_effect=fake_urlopen):
         try:
-            raise RuntimeError("broken at /home/neithan/app.py")
+            raise RuntimeError("broken at /home/alice/app.py")
         except RuntimeError as exc:
             assert client.send_crash(exc, context={"step": "init"}) is True
 
@@ -138,7 +138,7 @@ def test_crash_usage_conversation_payloads_match_server_schema() -> None:
         assert (
             client.send_conversation(
                 session_id="sess-42",
-                messages=[{"role": "user", "content": "hi from /Users/neithan"}],
+                messages=[{"role": "user", "content": "hi from /Users/alice"}],
                 trajectory=[{"tool": "click", "ok": True}],
                 rating=5,
                 feedback="Nice!",
@@ -158,7 +158,7 @@ def test_crash_usage_conversation_payloads_match_server_schema() -> None:
     assert crash_headers["authorization"] == "Bearer ingest-tok"
     assert crash_body["install_id"] == generated_ids[0]
     assert crash_body["exception_type"] == "RuntimeError"
-    assert "neithan" not in crash_body["exception_message"]
+    assert "alice" not in crash_body["exception_message"]
     assert "/home/<REDACTED>/app.py" in crash_body["exception_message"]
     assert crash_body["context"] == {"step": "init"}
 
@@ -175,7 +175,7 @@ def test_crash_usage_conversation_payloads_match_server_schema() -> None:
     assert conv_url == "https://metrics.openfriday.example/v1/ingest/conversation"
     assert conv_body["session_id"] == "sess-42"
     assert conv_body["rating"] == 5
-    assert "neithan" not in json.dumps(conv_body)
+    assert "alice" not in json.dumps(conv_body)
 
 
 def test_offline_resilience_never_raises() -> None:

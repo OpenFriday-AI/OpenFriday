@@ -236,7 +236,7 @@ def download_file_with_resume(
             existing_bytes = 0
 
     headers: Dict[str, str] = {
-        "User-Agent": "OpenFriday-Downloader/1.0 (+https://github.com/OpenFriday/OpenFriday)"
+        "User-Agent": "OpenFriday-Downloader/1.0 (+https://github.com/OpenFriday-AI/OpenFriday)"
     }
 
     if existing_bytes > 0:
