@@ -238,6 +238,11 @@ _STYLE = Template("""
         border: 1px solid $line;
         border-radius: 8px;
     }
+    QFrame#settingsCard, QFrame#privacyCard {
+        background: $raised;
+        border: 1px solid $line;
+        border-radius: 10px;
+    }
     QPushButton#themeChoice { border-radius: 5px; }
     QPushButton#themeChoice:checked { background: $raised; color: $text; }
     QFrame#screenPopover, QLabel#toast {

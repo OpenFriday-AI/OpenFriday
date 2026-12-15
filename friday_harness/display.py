@@ -173,9 +173,12 @@ class DisplayController:
                         env["QT_QPA_PLATFORM"] = "wayland"
                         if "DISPLAY" not in env:
                             env["DISPLAY"] = ":0"
+                    # Use -i (--new-instance) so background capture bypasses org.kde.Spectacle
+                    # D-Bus single-instance activation and does not interrupt an active
+                    # Spectacle screen recording.
                     for spec_cmd in (
-                        ["spectacle", "-b", "-n", "-f", "-o", tmp_path],
-                        ["spectacle", "-b", "-n", "-o", tmp_path],
+                        ["spectacle", "-i", "-b", "-n", "-f", "-o", tmp_path],
+                        ["spectacle", "-i", "-b", "-n", "-o", tmp_path],
                     ):
                         res = subprocess.run(
                             spec_cmd,

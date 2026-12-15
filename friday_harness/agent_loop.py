@@ -419,6 +419,8 @@ class FridayAgentLoop:
         task_id: Optional[str] = None,
         metrics_collector: Optional[RunMetricsCollector] = None,
         save_traces_mode: Optional[str] = None,
+        save_logs: bool = True,
+        save_metrics: bool = True,
     ) -> Dict[str, Any]:
         """
         Executes the MEA cycle:
@@ -1501,7 +1503,8 @@ class FridayAgentLoop:
                 except Exception as exc:
                     logger.debug("Visual step on_step callback error: %s", exc)
 
-        step_run_dir = (active_run_dir / step.id) if active_run_dir is not None else None
+        allow_step_run_dir = ledger is None or getattr(ledger, "save_logs", True)
+        step_run_dir = (active_run_dir / step.id) if (active_run_dir is not None and allow_step_run_dir) else None
         vis_res = self.run_visual_gui_task(
             instruction=step.description,
             max_steps=visual_max_steps,
@@ -1798,6 +1801,8 @@ class FridayAgentLoop:
         episodic_memory: Optional[Any] = None,
         metrics_collector: Optional[RunMetricsCollector] = None,
         save_traces_mode: Optional[str] = None,
+        save_logs: bool = True,
+        save_metrics: bool = True,
     ) -> Dict[str, Any]:
         """
         Plan-and-Execute 1-by-1 Specialist Subagent Loop tailored for LFM3-Omni-2B:
@@ -1826,7 +1831,16 @@ class FridayAgentLoop:
         active_task_id = task_id or f"task_{uuid.uuid4().hex[:8]}"
 
         emitter = AgentEventEmitter(on_event)
-        ledger = RunLedger(run_id=active_task_id, run_dir=active_run_dir) if active_run_dir is not None else None
+        ledger = (
+            RunLedger(
+                run_id=active_task_id,
+                run_dir=active_run_dir,
+                save_logs=save_logs,
+                save_metrics=save_metrics,
+            )
+            if (active_run_dir is not None and (save_logs or save_metrics))
+            else None
+        )
         ws_exclude = [active_run_dir] if active_run_dir is not None else None
         workspace_before = WorkspaceSnapshot.capture(active_ws_root, exclude_paths=ws_exclude) if active_ws_root is not None else None
 
@@ -3415,6 +3429,8 @@ class FridayAgentLoop:
         session_guard: Optional[Callable[[], Any]] = None,
         metrics_collector: Optional[RunMetricsCollector] = None,
         save_traces_mode: Optional[str] = None,
+        save_logs: bool = True,
+        save_metrics: bool = True,
     ) -> Dict[str, Any]:
         """
         Closed-loop multimodal GUI agent built from OSWorld-V2, Agent-S, and LFM3 learnings:

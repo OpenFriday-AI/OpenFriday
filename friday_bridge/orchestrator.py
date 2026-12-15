@@ -11,6 +11,7 @@ Coordinates the entire interaction loop:
 7. Safe AST & JSON computer action execution via FridayComputer & ActionParser
 """
 
+import os
 import re
 import sys
 import time
@@ -49,11 +50,25 @@ class FridayOrchestrator:
         auto_listen_after_popup: bool = True,
         detector: str = "auto",
         scaling_preset: str = "720P",
-        always_capture_screen: bool = False
+        always_capture_screen: bool = False,
+        tool_profile: Optional[str] = None,
     ):
+        from friday_harness.subagents import SubAgentRegistry
+        from friday_harness.tool_registry import ToolRegistry
+
+        self.tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "core").strip().lower()
+        self.tool_registry = ToolRegistry(profile=self.tool_profile)
+        self.subagent_registry = SubAgentRegistry(
+            tool_profile=self.tool_profile,
+            tool_registry=self.tool_registry,
+        )
         self.interface = InterfaceClient()
         self.inference = InferenceConnector(preferred_engine=preferred_engine, device=device)
-        self.computer = FridayComputer(scaling_preset=scaling_preset, enable_scaling=True)
+        self.computer = FridayComputer(
+            scaling_preset=scaling_preset,
+            enable_scaling=True,
+            tool_registry=self.tool_registry,
+        )
         self.parser = ActionParser(self.computer)
         self.agent_loop = FridayAgentLoop(
             computer=self.computer,
@@ -592,6 +607,7 @@ class FridayOrchestrator:
                         loop_res = self.agent_loop.run_planned(
                             user_goal=query,
                             inference_fn=self.inference,
+                            registry=self.subagent_registry,
                             on_token=on_token,
                             on_step=on_step_callback,
                             on_plan=on_plan_callback,

@@ -13,8 +13,10 @@ from Interface.friday_ui.core import dbus_service
 def test_installed_launcher_replaces_legacy_bridge_entries(tmp_path, monkeypatch):
     interface = Path(__file__).resolve().parents[1]
     destination = tmp_path / "applications" / "io.friday.assistant.desktop"
+    legacy = tmp_path / "applications" / "io.jarvis.assistant.desktop"
     destination.parent.mkdir()
     destination.write_text("[Desktop Entry]\nExec=old-bridge\nDBusActivatable=true\n", encoding="utf-8")
+    legacy.write_text("[Desktop Entry]\nName=Friday\nExec=/missing/Jarvis/run_linux.sh %u\n", encoding="utf-8")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
 
     subprocess.run(["bash", str(interface / "run.sh"), "--install-launcher"], check=True)
@@ -25,6 +27,7 @@ def test_installed_launcher_replaces_legacy_bridge_entries(tmp_path, monkeypatch
     assert f"{executable} --listen" in desktop_entry
     assert f"{executable} --query-input" in desktop_entry
     assert "DBusActivatable=false" in desktop_entry
+    assert not legacy.exists()
 
 
 def test_second_launch_uses_show_and_leaves_resident_socket_intact(monkeypatch):

@@ -28,7 +28,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-DEFAULT_APP_VERSION = "0.2.0"
+DEFAULT_APP_VERSION = "0.2.1"
 DEFAULT_TIMEOUT_SECONDS = 5.0
 MAX_QUEUE_SIZE = 128
 

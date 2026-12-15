@@ -69,3 +69,9 @@ class XDGPaths:
         log_dir = cls.get_state_dir() / "logs"
         log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         return log_dir / "friday.log"
+
+    @classmethod
+    def runs_dir(cls) -> Path:
+        target = cls.get_state_dir() / "runs"
+        target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return target

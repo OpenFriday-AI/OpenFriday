@@ -4,6 +4,7 @@ Ensures audio capture, Faster-Whisper speech recognition, and multi-step agent
 harness execution never block the main Qt GUI thread or drop animation frames.
 """
 
+import os
 import time
 import re
 import uuid
@@ -414,6 +415,10 @@ class HarnessExecutionWorker(QObject):
         include_screen: bool = False,
         read_only: bool = False,
         native_chat: bool = False,
+        tool_profile: Optional[str] = None,
+        run_dir: Optional[Path] = None,
+        save_metrics: bool = False,
+        save_logs: bool = False,
     ):
         super().__init__(parent)
         self.query = query
@@ -426,6 +431,11 @@ class HarnessExecutionWorker(QObject):
         self._include_screen = include_screen
         self._read_only = read_only
         self._native_chat = native_chat
+        self._tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "core").strip().lower()
+        self._run_dir = Path(run_dir).expanduser().resolve() if run_dir is not None else None
+        self._save_metrics = bool(save_metrics)
+        self._save_logs = bool(save_logs)
+        self._tool_registry = None
         self._connector = None
         self._computer = None
         self._parser = None
@@ -563,11 +573,17 @@ class HarnessExecutionWorker(QObject):
         return self._connector
 
     def _get_components(self):
-        from friday_harness import FridayComputer, ActionParser
+        from friday_harness import FridayComputer, ActionParser, ToolRegistry
 
         connector = self._get_connector()
+        if self._tool_registry is None:
+            self._tool_registry = ToolRegistry(profile=self._tool_profile)
         if self._computer is None:
-            self._computer = FridayComputer(scaling_preset="720P", enable_scaling=True)
+            self._computer = FridayComputer(
+                scaling_preset="720P",
+                enable_scaling=True,
+                tool_registry=self._tool_registry,
+            )
             if self._native_chat:
                 self._computer.screenshot = partial(
                     capture_agent_screen,
@@ -772,6 +788,19 @@ class HarnessExecutionWorker(QObject):
             connector, computer, parser = self._get_components()
             from friday_harness.agent_loop import FridayAgentLoop
             from friday_harness.safety import redact_secrets
+            from friday_harness.subagents import SubAgentRegistry
+            from friday_harness.tool_registry import ToolRegistry
+
+            tool_registry = getattr(computer, "tool_registry", None) or self._tool_registry
+            if tool_registry is None:
+                tool_registry = ToolRegistry(profile=self._tool_profile)
+                self._tool_registry = tool_registry
+            if getattr(computer, "tool_registry", None) is None and hasattr(computer, "attach_tool_registry"):
+                computer.attach_tool_registry(tool_registry)
+            subagent_registry = SubAgentRegistry(
+                tool_profile=self._tool_profile,
+                tool_registry=tool_registry,
+            )
 
             use_llm_plan = self._should_use_llm_planning(connector)
             if context:
@@ -796,6 +825,7 @@ class HarnessExecutionWorker(QObject):
                 inference=inference,
                 parser=parser,
                 max_steps=5,
+                run_dir=self._run_dir if (self._save_metrics or self._save_logs) else None,
                 workspace_root=self._workspace_root,
                 safety_policy=policy,
             )
@@ -980,6 +1010,7 @@ class HarnessExecutionWorker(QObject):
                 result = loop.run_planned(
                     user_goal=clean_query,
                     inference_fn=inference,
+                    registry=subagent_registry,
                     on_token=on_tok,
                     on_step=on_step,
                     on_plan=on_plan,
@@ -987,12 +1018,16 @@ class HarnessExecutionWorker(QObject):
                     on_event=on_event,
                     abort_event=self._control,
                     human_hook=interactive_human_hook,
+                    run_dir=self._run_dir if (self._save_metrics or self._save_logs) else None,
                     workspace_root=self._workspace_root,
                     llm_planning=use_llm_plan,
                     task_id=task_id,
                     visual_capture_fn=visual_capture,
                     visual_session_guard=self._stealth_ui_context if self._native_chat else None,
                     enable_visual_handoff=not self._read_only and (not self._native_chat or self._include_screen),
+                    save_traces_mode="all" if self._save_logs else "off",
+                    save_logs=self._save_logs,
+                    save_metrics=self._save_metrics,
                 )
             finally:
                 self.hud_hint.emit({
@@ -1078,14 +1113,47 @@ class HarnessExecutionWorker(QObject):
             return
         # Let the connector place its vision marker inside the model's native user turn.
         prompt = literal_query(query) if is_multimodal else chat_prompt(query)
+        t_start = time.perf_counter()
         response, _ = invoke_inference(
             inference, prompt, on_token=on_token, max_new_tokens=320,
             temperature=0.0 if is_multimodal else 0.2, abort_event=self._control,
         )
+        elapsed_sec = round(max(0.0, time.perf_counter() - t_start), 4)
         if self._control.is_set():
             self.execution_complete.emit("Task cancelled.")
             return
         reply = visible_reply(response).strip()
+        if self._run_dir is not None and (self._save_metrics or self._save_logs):
+            try:
+                from friday_harness.ledger import RunLedger
+                from friday_harness.metrics import TrajectoryRecorder
+
+                ledger = RunLedger(
+                    run_id=self._task_id,
+                    run_dir=self._run_dir,
+                    save_logs=self._save_logs,
+                    save_metrics=self._save_metrics,
+                )
+                if self._save_metrics:
+                    ledger.write_metrics({
+                        "mode": "chat",
+                        "run_id": ledger.run_id,
+                        "success": bool(reply),
+                        "elapsed_sec": elapsed_sec,
+                        "multimodal": is_multimodal,
+                    })
+                if self._save_logs:
+                    messages = [
+                        {"role": "user", "content": query},
+                        {"role": "assistant", "content": reply},
+                    ]
+                    TrajectoryRecorder(mode="all").record_and_flush(
+                        ledger,
+                        messages,
+                        {"mode": "chat", "success": bool(reply), "elapsed_sec": elapsed_sec},
+                    )
+            except Exception as exc:
+                logger.debug("Chat local logging skipped: %s", exc)
         self.execution_complete.emit(reply or "Error: Friday did not return a response.")
 
     @staticmethod
