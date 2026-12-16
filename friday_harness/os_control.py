@@ -679,6 +679,8 @@ class OsController:
     def get_active_window(self) -> Dict[str, Any]:
         """Returns details about the currently active window if detectable."""
         info = {"title": "Unknown", "left": 0, "top": 0, "width": 0, "height": 0}
+        if self.is_headless():
+            return info
 
         if self.system == "Linux":
             env = self._ensure_desktop_env()
@@ -1184,6 +1186,8 @@ class OsController:
 
     def notify(self, title: str, message: str) -> None:
         """Sends a non-blocking desktop notification."""
+        if self.is_headless():
+            return
         try:
             if self.system == "Darwin":
                 safe_msg = str(message or "").replace("\\", "\\\\").replace('"', '\\"')
