@@ -507,3 +507,46 @@ def test_native_reply_keeps_visible_fenced_code_and_removes_private_tags(window)
     reply = win._current_conversation().turns[-1].assistant
     assert "```python\nprint(42)\n```" in reply
     assert "private reasoning" not in reply and "hidden action" not in reply
+
+
+def test_hud_enabled_gate_and_capture_mute_wiring(window):
+    import threading
+
+    win = window
+    win.action_hud.hide_immediate()
+
+    # 1. With visual cues enabled, cursor_moved activates the live cursor beacon
+    win.config_manager.update(hud_enabled=True)
+    win.apply_agent_event({
+        "event_type": "cursor_moved",
+        "task_id": "t-hud-gate",
+        "payload": {"x": 280, "y": 190, "coordinate_space": "physical", "state": "moving"},
+    })
+    assert win.action_hud.live_cursor_beacon.active is True
+    assert win.action_hud.canvas_overlay.isVisible() is True
+
+    # 2. Capture mute temporarily hides canvas without wiping active cursor state
+    ack_mute = threading.Event()
+    win._on_worker_capture_mute_requested(True, ack_mute)
+    assert ack_mute.is_set()
+    assert win.action_hud.is_capture_muted is True
+    assert win.action_hud.canvas_overlay.isVisible() is False
+    assert win.action_hud.live_cursor_beacon.active is True
+
+    ack_unmute = threading.Event()
+    win._on_worker_capture_mute_requested(False, ack_unmute)
+    assert ack_unmute.is_set()
+    assert win.action_hud.is_capture_muted is False
+    assert win.action_hud.canvas_overlay.isVisible() is True
+
+    # 3. Turning visual cues OFF suppresses cursor_moved updates
+    win.desktop.setting_changed.emit("highlights", False)
+    assert win.config.hud_enabled is False
+    win.action_hud.hide_immediate()
+    win.apply_agent_event({
+        "event_type": "cursor_moved",
+        "task_id": "t-hud-gate",
+        "payload": {"x": 500, "y": 400, "coordinate_space": "physical", "state": "moving"},
+    })
+    assert win.action_hud.live_cursor_beacon.active is False
+    assert win.action_hud.canvas_overlay.isVisible() is False

@@ -11,6 +11,7 @@ Coordinates the entire interaction loop:
 7. Safe AST & JSON computer action execution via FridayComputer & ActionParser
 """
 
+import os
 import re
 import sys
 import time
@@ -49,11 +50,27 @@ class FridayOrchestrator:
         auto_listen_after_popup: bool = True,
         detector: str = "auto",
         scaling_preset: str = "720P",
-        always_capture_screen: bool = False
+        always_capture_screen: bool = False,
+        tool_profile: Optional[str] = None,
     ):
+        from friday_harness.subagents import SubAgentRegistry
+        from friday_harness.tool_registry import ToolRegistry
+
+        self.tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "legacy").strip().lower()
+        self.tool_registry = ToolRegistry(profile=self.tool_profile)
+        self.subagent_registry = SubAgentRegistry(
+            tool_profile=self.tool_profile,
+            tool_registry=self.tool_registry,
+        )
         self.interface = InterfaceClient()
         self.inference = InferenceConnector(preferred_engine=preferred_engine, device=device)
-        self.computer = FridayComputer(scaling_preset=scaling_preset, enable_scaling=True)
+        self.computer = FridayComputer(
+            scaling_preset=scaling_preset,
+            enable_scaling=True,
+            tool_registry=self.tool_registry,
+        )
+        if hasattr(self.computer, "set_cursor_callback"):
+            self.computer.set_cursor_callback(self._on_cursor_moved)
         self.parser = ActionParser(self.computer)
         self.agent_loop = FridayAgentLoop(
             computer=self.computer,
@@ -94,6 +111,25 @@ class FridayOrchestrator:
 
         self.is_running = False
         self._current_query_thread: Optional[threading.Thread] = None
+
+    def _on_cursor_moved(self, phys_x: int, phys_y: int, state: str = "moving") -> None:
+        """Forwards live MouseController physical cursor coordinates to the UI over IPC."""
+        if not self._is_busy or self._abort_event.is_set():
+            return
+        try:
+            self.interface.send_agent_event({
+                "event_type": "cursor_moved",
+                "task_id": "",
+                "timestamp": time.time(),
+                "payload": {
+                    "x": int(phys_x),
+                    "y": int(phys_y),
+                    "coordinate_space": "physical",
+                    "state": str(state or "moving"),
+                },
+            })
+        except Exception:
+            pass
 
     def _on_audio_level(self, rms: float, best_phrase: str = "None", best_score: float = 0.0, best_thresh: float = 0.70):
         self.current_rms = rms
@@ -573,7 +609,7 @@ class FridayOrchestrator:
                             tool_output=tool_out,
                             success=act_res.success
                         )
-                    if tool_code and self._is_gui_or_app_action(tool_code):
+                    if not use_planned_loop and tool_code and self._is_gui_or_app_action(tool_code):
                         if act_res.success:
                             hx, hy = self._extract_hud_coords(tool_code)
                             hud_label = tool_code.splitlines()[-1].strip()[:64]
@@ -592,6 +628,7 @@ class FridayOrchestrator:
                         loop_res = self.agent_loop.run_planned(
                             user_goal=query,
                             inference_fn=self.inference,
+                            registry=self.subagent_registry,
                             on_token=on_token,
                             on_step=on_step_callback,
                             on_plan=on_plan_callback,

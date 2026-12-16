@@ -15,6 +15,7 @@ import tempfile
 from typing import Optional, Callable, Dict, Any, Generator
 from pathlib import Path
 
+from friday_harness.metrics import is_thinking_enabled
 from friday_harness.role_prompts import assistant_prefix
 from friday_harness.prompt import LFM3_COMPACT_SYSTEM_PROMPT, get_compact_system_prompt
 
@@ -120,7 +121,7 @@ class InferenceConnector:
         return (
             f"<|im_start|>system\n{sys_text}<|im_end|>\n"
             f"<|im_start|>user\n{prompt}<|im_end|>\n"
-            f"{assistant_prefix(True)}"
+            f"{assistant_prefix(is_thinking_enabled())}"
         )
 
     def warmup(self) -> None:

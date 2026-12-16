@@ -183,7 +183,12 @@ class RunLedger:
         run_id: Optional[str] = None,
         run_dir: Optional[Union[str, Path]] = None,
         base_dir: Optional[Union[str, Path]] = None,
+        *,
+        save_logs: bool = True,
+        save_metrics: bool = True,
     ):
+        self.save_logs = bool(save_logs)
+        self.save_metrics = bool(save_metrics)
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.run_id = run_id or f"run_{ts}_{uuid.uuid4().hex[:8]}"
 
@@ -201,7 +206,7 @@ class RunLedger:
                 root.mkdir(parents=True, exist_ok=True)
             self.run_dir = root / self.run_id
 
-        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.events_path = self.run_dir / "events.jsonl"
         self.rounds_path = self.run_dir / "rounds.jsonl"
         self.report_path = self.run_dir / "report.json"
@@ -224,8 +229,10 @@ class RunLedger:
         event_type: str,
         data: Optional[Dict[str, Any]] = None,
         **extra: Any,
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         """Appends a redacted structured event record to events.jsonl."""
+        if not self.save_logs:
+            return None
         record: Dict[str, Any] = {
             "timestamp": self._utc_now_iso(),
             "run_id": self.run_id,
@@ -241,8 +248,10 @@ class RunLedger:
         self,
         round_data: Optional[Dict[str, Any]] = None,
         **extra: Any,
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         """Appends a redacted round summary record to rounds.jsonl."""
+        if not self.save_logs:
+            return None
         record: Dict[str, Any] = {
             "timestamp": self._utc_now_iso(),
             "run_id": self.run_id,
@@ -253,8 +262,10 @@ class RunLedger:
             record.update(extra)
         return self._append_jsonl(self.rounds_path, record)
 
-    def append_trajectory(self, trajectory_dict: Dict[str, Any]) -> Dict[str, Any]:
+    def append_trajectory(self, trajectory_dict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Appends a redacted trajectory record to trajectory.jsonl."""
+        if not self.save_logs:
+            return None
         record = dict(trajectory_dict)
         record.setdefault("timestamp", self._utc_now_iso())
         record.setdefault("run_id", self.run_id)
@@ -284,10 +295,14 @@ class RunLedger:
             raise
         return path
 
-    def write_report(self, report_dict: Dict[str, Any]) -> Path:
+    def write_report(self, report_dict: Dict[str, Any]) -> Optional[Path]:
         """Atomically writes a secret-redacted JSON report via temp file + os.replace."""
+        if not self.save_logs:
+            return None
         return self._write_json_atomic(self.report_path, report_dict)
 
-    def write_metrics(self, metrics_dict: Dict[str, Any]) -> Path:
+    def write_metrics(self, metrics_dict: Dict[str, Any]) -> Optional[Path]:
         """Atomically writes secret-redacted run metrics to metrics.json."""
+        if not self.save_metrics:
+            return None
         return self._write_json_atomic(self.metrics_path, metrics_dict)

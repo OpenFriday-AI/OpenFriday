@@ -80,7 +80,7 @@ class TestAgentEventBus(unittest.TestCase):
                 "TASK_STARTED", "PHASE_CHANGED", "PLAN_CREATED", "PLAN_UPDATED",
                 "SUBAGENT_STARTED", "SUBAGENT_FINISHED", "TOOL_STARTED", "TOOL_LOG",
                 "TOOL_FINISHED", "AUDIT_RESULT", "APPROVAL_REQUESTED", "APPROVAL_RESOLVED",
-                "TOKEN_DELTA", "CONTEXT_UPDATED", "TASK_FINISHED",
+                "TOKEN_DELTA", "CONTEXT_UPDATED", "CURSOR_MOVED", "TASK_FINISHED",
             },
         )
 
@@ -239,6 +239,89 @@ class TestAgentEventBus(unittest.TestCase):
         serialized = ev.to_dict()
         self.assertEqual(serialized["payload"]["overlay"]["target_point"], {"x": 512, "y": 288})
         self.assertEqual(serialized["payload"]["coordinate_space"], "model")
+
+    def test_overlay_metadata_som_scroll_hotkey_and_live_cursor(self):
+        from friday_harness.grounding import UIElement
+        from friday_harness.mouse import MouseController
+
+        # 1. Pre-execution SoM element_id resolves bbox, center, and plain label
+        elem = UIElement(
+            id=7,
+            role="button",
+            name="Search",
+            bbox_physical=(200, 100, 400, 160),
+            bbox_model=(100, 50, 200, 80),
+            source="atspi",
+        )
+        som_meta = build_overlay_metadata(
+            "click_element",
+            {"element_id": 7},
+            active_elements={7: elem},
+            canvas_size=(1024, 576),
+        )
+        self.assertIsNotNone(som_meta)
+        self.assertEqual(som_meta["target_rect"], {"x": 100, "y": 50, "width": 100, "height": 30})
+        self.assertEqual(som_meta["target_point"], {"x": 150, "y": 65})
+        self.assertEqual(som_meta["element_name"], "Search")
+        self.assertEqual(som_meta["plain_label"], 'Clicking "Search"')
+
+        # 2. Scroll metadata extracts direction & plain label
+        scroll_meta = build_overlay_metadata("scroll", {"clicks": -4})
+        self.assertIsNotNone(scroll_meta)
+        self.assertEqual(scroll_meta["action_kind"], "scroll")
+        self.assertEqual(scroll_meta["direction"], "down")
+        self.assertEqual(scroll_meta["plain_label"], "Scrolling down")
+
+        # 3. Hotkey metadata extracts keycap tokens & plain label
+        hk_meta = build_overlay_metadata("hotkey", {"keys": ["ctrl", "l"]})
+        self.assertIsNotNone(hk_meta)
+        self.assertEqual(hk_meta["action_kind"], "hotkey")
+        self.assertEqual(hk_meta["keys"], ["Ctrl", "L"])
+        self.assertEqual(hk_meta["plain_label"], "Pressing Ctrl + L")
+
+        # 4. MouseController live cursor callback emits coordinates even without GUI backend
+        recorded = []
+        mouse = MouseController(display_controller=None, on_cursor_move=lambda x, y, st: recorded.append((x, y, st)))
+        mouse._is_wayland = False
+        mouse.move(320, 240, smooth=False, from_model_coords=False)
+        self.assertTrue(any(pt[0] == 320 and pt[1] == 240 for pt in recorded))
+
+    def test_visual_gui_loop_invokes_on_action_start_before_execute(self):
+        order = []
+        responses = [
+            "```python\nagent.click(400, 250)\n```",
+            "```python\nagent.done()\n```",
+        ]
+
+        def fake_capture():
+            return ("", "Browser", 1024, 576)
+
+        def fake_vlm(_msgs):
+            return responses.pop(0) if responses else "```python\nagent.done()\n```"
+
+        def fake_exec(act):
+            order.append(("exec", act))
+            return True, "clicked"
+
+        def on_start(step, tool, act, args):
+            order.append(("start", tool, args.get("x"), args.get("y")))
+
+        comp = FridayComputer(headless=True)
+        loop = FridayAgentLoop(computer=comp, inference=None, parser=ActionParser(comp))
+        res = loop.run_visual_gui_task(
+            instruction="Click Search button",
+            max_steps=3,
+            capture_fn=fake_capture,
+            execute_fn=fake_exec,
+            vlm_callable=fake_vlm,
+            on_action_start=on_start,
+            pre_action_delay_s=0.0,
+            verify_fn=lambda: (True, "ok"),
+        )
+        self.assertEqual(res["status"], "complete")
+        self.assertGreaterEqual(len(order), 2)
+        self.assertEqual(order[0], ("start", "click", 400, 250))
+        self.assertEqual(order[1][0], "exec")
 
     def test_subagent_gui_click_emits_structured_overlay_metadata(self):
         from friday_harness import (

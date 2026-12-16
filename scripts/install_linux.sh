@@ -361,6 +361,25 @@ DBUS_DIR="$USER_DATA_DIR/dbus-1/services"
 
 mkdir -p "$APPS_DIR" "$ICONS_DIR" "$DBUS_DIR"
 
+# Remove legacy Jarvis / superseded Friday desktop, icon, and D-Bus files
+# that otherwise leave duplicate or broken entries in application launchers.
+LEGACY_FILES=(
+    "$APPS_DIR/io.jarvis.assistant.desktop"
+    "$ICONS_DIR/io.jarvis.assistant.svg"
+    "$DBUS_DIR/io.friday.assistant.service"
+    "$DBUS_DIR/org.jarvis.Assistant.service"
+)
+REMOVED_LEGACY=0
+for legacy_file in "${LEGACY_FILES[@]}"; do
+    if [ -e "$legacy_file" ] || [ -L "$legacy_file" ]; then
+        rm -f "$legacy_file"
+        REMOVED_LEGACY=$((REMOVED_LEGACY + 1))
+    fi
+done
+if [ "$REMOVED_LEGACY" -gt 0 ]; then
+    echo -e "${GREEN}[OK] Cleaned up $REMOVED_LEGACY legacy desktop/D-Bus file(s).${RESET}"
+fi
+
 UI_RUN_SCRIPT="$ROOT_DIR/scripts/run_linux.sh"
 
 # Install scalable icon
@@ -382,9 +401,15 @@ if [ -f "$DESKTOP_SRC" ]; then
         -e "s|^Exec=friday-ui --query-input|Exec=\"$UI_RUN_SCRIPT\" --query-input|" \
         -e "s|^Exec=friday-ui.*|Exec=\"$UI_RUN_SCRIPT\" %u|" \
         "$DESKTOP_SRC" > "$APPS_DIR/io.friday.assistant.desktop"
+    chmod 644 "$APPS_DIR/io.friday.assistant.desktop"
 
     if command -v update-desktop-database &>/dev/null; then
         update-desktop-database "$APPS_DIR" 2>/dev/null || true
+    fi
+    if command -v kbuildsycoca6 &>/dev/null; then
+        kbuildsycoca6 --noincremental 2>/dev/null || true
+    elif command -v kbuildsycoca5 &>/dev/null; then
+        kbuildsycoca5 --noincremental 2>/dev/null || true
     fi
     echo -e "${GREEN}[OK] Desktop launcher installed to $APPS_DIR.${RESET}"
 fi

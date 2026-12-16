@@ -4,6 +4,7 @@ Ensures audio capture, Faster-Whisper speech recognition, and multi-step agent
 harness execution never block the main Qt GUI thread or drop animation frames.
 """
 
+import os
 import time
 import re
 import uuid
@@ -399,6 +400,8 @@ class HarnessExecutionWorker(QObject):
     agent_event_emitted = pyqtSignal(dict)
     approval_requested = pyqtSignal(dict)
     ui_visibility_requested = pyqtSignal(bool, object)
+    capture_mute_requested = pyqtSignal(bool, object)
+    display_controller_ready = pyqtSignal(object)
 
     def __init__(
         self,
@@ -414,6 +417,10 @@ class HarnessExecutionWorker(QObject):
         include_screen: bool = False,
         read_only: bool = False,
         native_chat: bool = False,
+        tool_profile: Optional[str] = None,
+        run_dir: Optional[Path] = None,
+        save_metrics: bool = False,
+        save_logs: bool = False,
     ):
         super().__init__(parent)
         self.query = query
@@ -426,6 +433,11 @@ class HarnessExecutionWorker(QObject):
         self._include_screen = include_screen
         self._read_only = read_only
         self._native_chat = native_chat
+        self._tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "legacy").strip().lower()
+        self._run_dir = Path(run_dir).expanduser().resolve() if run_dir is not None else None
+        self._save_metrics = bool(save_metrics)
+        self._save_logs = bool(save_logs)
+        self._tool_registry = None
         self._connector = None
         self._computer = None
         self._parser = None
@@ -504,14 +516,79 @@ class HarnessExecutionWorker(QObject):
                 break
             ack.wait(timeout=min(0.02, remaining))
 
+    def _has_capture_mute_listener(self) -> bool:
+        """Returns True if a GUI window is listening to capture_mute_requested."""
+        try:
+            return int(self.receivers(self.capture_mute_requested)) > 0
+        except Exception:
+            return False
+
+    def _request_capture_muted(self, muted: bool, timeout_s: float = 0.6) -> None:
+        """Temporarily mute/unmute the overlay canvas during a screenshot frame without wiping cues."""
+        if not self._has_capture_mute_listener():
+            return
+        ack = threading.Event()
+        self.capture_mute_requested.emit(bool(muted), ack)
+        app = QCoreApplication.instance()
+        if app is not None and QThread.currentThread() == app.thread():
+            return
+        deadline = time.monotonic() + max(0.08, float(timeout_s))
+        while not ack.is_set():
+            if muted and self._control.cancelled:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            ack.wait(timeout=min(0.02, remaining))
+
+    @contextmanager
+    def _capture_ui_guard(self):
+        """
+        Ensures clean, unobstructed screenshots without destroying live visual cues:
+        - Hides the Friday sidebar if not already stealth-hidden
+        - Briefly mutes the click-through overlay canvas during capture only, then restores it
+        """
+        with self._stealth_lock:
+            already_stealth = self._stealth_depth > 0
+        if already_stealth:
+            self._request_capture_muted(True)
+            try:
+                yield
+            finally:
+                self._request_capture_muted(False)
+            return
+
+        with self._stealth_ui_context():
+            self._request_capture_muted(True)
+            try:
+                yield
+            finally:
+                self._request_capture_muted(False)
+
+    def _on_cursor_moved(self, phys_x: int, phys_y: int, state: str = "moving") -> None:
+        """Forwards live MouseController physical coordinates to the UI overlay."""
+        if self._control.cancelled:
+            return
+        self.agent_event_emitted.emit({
+            "event_type": "cursor_moved",
+            "task_id": self._task_id or "",
+            "timestamp": time.time(),
+            "payload": {
+                "x": int(phys_x),
+                "y": int(phys_y),
+                "coordinate_space": "physical",
+                "state": str(state or "moving"),
+            },
+        })
+
     @contextmanager
     def _stealth_ui_context(self):
-        """Reentrant context that keeps Friday hidden during screen capture and visual GUI tasks."""
+        """Reentrant context that keeps Friday's sidebar hidden during visual GUI tasks."""
         with self._stealth_lock:
             self._stealth_depth += 1
             first_entry = self._stealth_depth == 1
-        # Always signal hide on entry (first entry hides window + HUD; nested entry clears any HUD pill).
-        self._request_ui_hidden(True)
+        if first_entry:
+            self._request_ui_hidden(True)
         try:
             yield
         finally:
@@ -563,18 +640,28 @@ class HarnessExecutionWorker(QObject):
         return self._connector
 
     def _get_components(self):
-        from friday_harness import FridayComputer, ActionParser
+        from friday_harness import FridayComputer, ActionParser, ToolRegistry
 
         connector = self._get_connector()
+        if self._tool_registry is None:
+            self._tool_registry = ToolRegistry(profile=self._tool_profile)
         if self._computer is None:
-            self._computer = FridayComputer(scaling_preset="720P", enable_scaling=True)
+            self._computer = FridayComputer(
+                scaling_preset="720P",
+                enable_scaling=True,
+                tool_registry=self._tool_registry,
+            )
+            if hasattr(self._computer, "set_cursor_callback"):
+                self._computer.set_cursor_callback(self._on_cursor_moved)
+            if getattr(self._computer, "display", None) is not None:
+                self.display_controller_ready.emit(self._computer.display)
             if self._native_chat:
                 self._computer.screenshot = partial(
                     capture_agent_screen,
                     self._computer.display,
                     allowed=self._include_screen,
                     cancelled=self._control.is_set,
-                    capture_guard=self._stealth_ui_context,
+                    capture_guard=self._capture_ui_guard,
                 )
         if self._parser is None:
             self._parser = ActionParser(self._computer)
@@ -772,6 +859,19 @@ class HarnessExecutionWorker(QObject):
             connector, computer, parser = self._get_components()
             from friday_harness.agent_loop import FridayAgentLoop
             from friday_harness.safety import redact_secrets
+            from friday_harness.subagents import SubAgentRegistry
+            from friday_harness.tool_registry import ToolRegistry
+
+            tool_registry = getattr(computer, "tool_registry", None) or self._tool_registry
+            if tool_registry is None:
+                tool_registry = ToolRegistry(profile=self._tool_profile)
+                self._tool_registry = tool_registry
+            if getattr(computer, "tool_registry", None) is None and hasattr(computer, "attach_tool_registry"):
+                computer.attach_tool_registry(tool_registry)
+            subagent_registry = SubAgentRegistry(
+                tool_profile=self._tool_profile,
+                tool_registry=tool_registry,
+            )
 
             use_llm_plan = self._should_use_llm_planning(connector)
             if context:
@@ -796,12 +896,14 @@ class HarnessExecutionWorker(QObject):
                 inference=inference,
                 parser=parser,
                 max_steps=5,
+                run_dir=self._run_dir if (self._save_metrics or self._save_logs) else None,
                 workspace_root=self._workspace_root,
                 safety_policy=policy,
             )
 
             step_start_time = time.perf_counter()
             latest_transcript = ""
+            emitted_structured_hud = [False]
 
             def on_event(ev: Any) -> None:
                 ev_dict = ev.to_dict() if hasattr(ev, "to_dict") else (dict(ev) if isinstance(ev, dict) else {})
@@ -813,6 +915,10 @@ class HarnessExecutionWorker(QObject):
                     self._active_step_meta["subagent_role"] = str(ev_dict["subagent_role"])
                 if ev_dict.get("subagent_name"):
                     self._active_step_meta["subagent_name"] = str(ev_dict["subagent_name"])
+                if str(ev_dict.get("event_type") or "").lower() == "tool_started":
+                    payload = ev_dict.get("payload")
+                    if isinstance(payload, dict) and isinstance(payload.get("overlay"), dict):
+                        emitted_structured_hud[0] = True
                 self.agent_event_emitted.emit(ev_dict)
 
             def interactive_human_hook(action_name: str, args: Dict[str, Any], tier: Any, reason: str) -> bool:
@@ -945,7 +1051,7 @@ class HarnessExecutionWorker(QObject):
                     "screenshot_b64": screenshot_b64,
                 })
 
-                if tool_code:
+                if tool_code and not emitted_structured_hud[0]:
                     if success:
                         hud_label = ActionParser.strip_emojis(tool_code.splitlines()[-1].strip())[:64]
                         display = getattr(computer, "display", None)
@@ -980,6 +1086,7 @@ class HarnessExecutionWorker(QObject):
                 result = loop.run_planned(
                     user_goal=clean_query,
                     inference_fn=inference,
+                    registry=subagent_registry,
                     on_token=on_tok,
                     on_step=on_step,
                     on_plan=on_plan,
@@ -987,12 +1094,16 @@ class HarnessExecutionWorker(QObject):
                     on_event=on_event,
                     abort_event=self._control,
                     human_hook=interactive_human_hook,
+                    run_dir=self._run_dir if (self._save_metrics or self._save_logs) else None,
                     workspace_root=self._workspace_root,
                     llm_planning=use_llm_plan,
                     task_id=task_id,
                     visual_capture_fn=visual_capture,
                     visual_session_guard=self._stealth_ui_context if self._native_chat else None,
                     enable_visual_handoff=not self._read_only and (not self._native_chat or self._include_screen),
+                    save_traces_mode="all" if self._save_logs else "off",
+                    save_logs=self._save_logs,
+                    save_metrics=self._save_metrics,
                 )
             finally:
                 self.hud_hint.emit({
@@ -1078,14 +1189,47 @@ class HarnessExecutionWorker(QObject):
             return
         # Let the connector place its vision marker inside the model's native user turn.
         prompt = literal_query(query) if is_multimodal else chat_prompt(query)
+        t_start = time.perf_counter()
         response, _ = invoke_inference(
             inference, prompt, on_token=on_token, max_new_tokens=320,
             temperature=0.0 if is_multimodal else 0.2, abort_event=self._control,
         )
+        elapsed_sec = round(max(0.0, time.perf_counter() - t_start), 4)
         if self._control.is_set():
             self.execution_complete.emit("Task cancelled.")
             return
         reply = visible_reply(response).strip()
+        if self._run_dir is not None and (self._save_metrics or self._save_logs):
+            try:
+                from friday_harness.ledger import RunLedger
+                from friday_harness.metrics import TrajectoryRecorder
+
+                ledger = RunLedger(
+                    run_id=self._task_id,
+                    run_dir=self._run_dir,
+                    save_logs=self._save_logs,
+                    save_metrics=self._save_metrics,
+                )
+                if self._save_metrics:
+                    ledger.write_metrics({
+                        "mode": "chat",
+                        "run_id": ledger.run_id,
+                        "success": bool(reply),
+                        "elapsed_sec": elapsed_sec,
+                        "multimodal": is_multimodal,
+                    })
+                if self._save_logs:
+                    messages = [
+                        {"role": "user", "content": query},
+                        {"role": "assistant", "content": reply},
+                    ]
+                    TrajectoryRecorder(mode="all").record_and_flush(
+                        ledger,
+                        messages,
+                        {"mode": "chat", "success": bool(reply), "elapsed_sec": elapsed_sec},
+                    )
+            except Exception as exc:
+                logger.debug("Chat local logging skipped: %s", exc)
         self.execution_complete.emit(reply or "Error: Friday did not return a response.")
 
     @staticmethod

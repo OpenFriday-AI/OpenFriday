@@ -29,6 +29,8 @@ try:
         stream.write(entry)
     temporary.chmod(0o644)
     temporary.replace(destination)
+    legacy_desktop = data_home / "applications" / "io.jarvis.assistant.desktop"
+    legacy_desktop.unlink(missing_ok=True)
 except OSError as error:
     raise SystemExit(f"Could not update the Friday application menu entry: {error}") from None
 finally:

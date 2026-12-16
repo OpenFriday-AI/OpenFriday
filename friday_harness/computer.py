@@ -1930,6 +1930,16 @@ class FridayComputer:
             "physical_coords": phys_coords
         }
 
+    def set_cursor_callback(self, callback: Optional[Any]) -> None:
+        """Registers a live cursor movement callback `(phys_x, phys_y, state)` on `self.mouse`."""
+        if hasattr(self.mouse, "set_cursor_callback"):
+            self.mouse.set_cursor_callback(callback)
+
+    def get_active_element(self, element_id: Any) -> Optional[Any]:
+        """Returns the grounded UIElement for `element_id`, or None if unavailable."""
+        _, elem, err = self._resolve_element(element_id)
+        return None if err is not None else elem
+
     def set_active_elements(self, element_map: Dict[int, Any]) -> None:
         """Stores the current step's grounded UIElement map (id -> UIElement) for ID-based actions."""
         self._active_elements = {int(k): v for k, v in (element_map or {}).items()}

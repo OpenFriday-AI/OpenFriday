@@ -3,7 +3,7 @@
 # OpenFriday — Debian / Ubuntu (.deb) Package Builder
 # ==============================================================================
 # Usage:
-#   bash packaging/debian/build_deb.sh [--version 0.2.0] [--arch amd64] [--binary Interface/dist/Friday]
+#   bash packaging/debian/build_deb.sh [--version 0.2.1] [--arch amd64] [--binary Interface/dist/Friday]
 # ==============================================================================
 
 set -euo pipefail
@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-VERSION="${OPENFRIDAY_VERSION:-0.2.0}"
+VERSION="${OPENFRIDAY_VERSION:-0.2.1}"
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 BINARY_PATH="$ROOT_DIR/Interface/dist/Friday"
 OUT_DIR="$ROOT_DIR/dist/packages"

@@ -15,12 +15,30 @@ FRIDAY_CORE = (
 
 LFM3_XML_SYSTEM_PROMPT = FRIDAY_CORE + """
 Draft emails only. Never send them. Use one tool per action and wait for its result.
-Use exact parameter names. Example:
+Use exact parameter names. Examples:
 <tool_call>
 <function=check_email>
 <parameter=folder>Inbox</parameter>
 </function>
 </tool_call>
+<tool_call>
+<function=draft_email>
+<parameter=to>sarah.connor@company.com</parameter>
+<parameter=subject>Sprint Sync Follow-up</parameter>
+<parameter=body>Hi Sarah, I reviewed the slides and they look great.</parameter>
+</function>
+</tool_call>
+<tool_call>
+<function=organize_downloads>
+<parameter=downloads_dir>~/Downloads</parameter>
+</function>
+</tool_call>
+<tool_call>
+<function=open_spotify>
+<parameter=query>Speak Now</parameter>
+</function>
+</tool_call>
+
 Available tools (name: parameters):
 check_email: folder
 draft_email: to, subject, body
@@ -47,6 +65,12 @@ open_spotify: query
 play_podcast: query
 play_ambient_sound: sound_type
 play_local_media: file_or_query
+
+Rules:
+1. Never refuse a computer task with "I don't have access" or "I cannot". You have direct access to the OS and web via tools.
+2. NEVER send emails; always use draft_email to create drafts. Always emit the <tool_call> for requested actions; the safety gate handles confirmation automatically.
+3. When tool results are provided in <tool_response>, summarize the outcome clearly for the user.
+4. Never use emojis under any circumstance.
 """
 
 LFM3_COMPACT_SYSTEM_PROMPT = LFM3_XML_SYSTEM_PROMPT

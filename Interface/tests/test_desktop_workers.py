@@ -68,13 +68,13 @@ def test_wayland_capture_command_uses_fullscreen_spectacle_and_falls_back(monkey
         lambda name: "/usr/bin/spectacle" if name == "spectacle" else None,
     )
     assert request_context._wayland_capture_command() == [
-        "/usr/bin/spectacle", "-b", "-n", "-f", "-o",
+        "/usr/bin/spectacle", "-i", "-b", "-n", "-f", "-o",
     ]
 
     # Even when XDG_CURRENT_DESKTOP is unset, spectacle is still discovered as a fallback.
     monkeypatch.delenv("XDG_CURRENT_DESKTOP", raising=False)
     assert request_context._wayland_capture_command() == [
-        "/usr/bin/spectacle", "-b", "-n", "-f", "-o",
+        "/usr/bin/spectacle", "-i", "-b", "-n", "-f", "-o",
     ]
 
 
@@ -327,6 +327,97 @@ def test_planned_visual_capture_is_only_wired_after_native_opt_in(include_screen
     worker.run()
     expected = ("latest-frame", "Text Editor", 640, 400) if include_screen else None
     assert received == [expected]
+
+
+def test_worker_defaults_to_legacy_toolset_with_core_opt_in(monkeypatch):
+    from friday_harness import agent_loop
+
+    monkeypatch.delenv("FRIDAY_TOOL_PROFILE", raising=False)
+    computer = SimpleNamespace(
+        os=SimpleNamespace(get_active_window=lambda: {"title": "Desktop"}),
+    )
+    captured = {}
+
+    class AgentLoop:
+        def __init__(self, **_):
+            pass
+
+        def run_planned(self, *, registry=None, **_):
+            captured["registry"] = registry
+            return {"status": "complete", "final_text": "Done."}
+
+    monkeypatch.setattr(agent_loop, "FridayAgentLoop", AgentLoop)
+    worker = HarnessExecutionWorker("Play BTS on Spotify")
+    monkeypatch.setattr(worker, "_get_components", lambda: (lambda prompt: None, computer, object()))
+    worker.run()
+
+    reg = captured["registry"]
+    assert reg is not None
+    assert reg.tool_profile == "legacy"
+    assert reg.tool_registry is not None
+    assert reg.tool_registry.profile == "legacy"
+    assert "open_spotify" in reg.tool_registry.list_names()
+
+    # Explicit opt-in via FRIDAY_TOOL_PROFILE=core activates the trimmed Core surface
+    monkeypatch.setenv("FRIDAY_TOOL_PROFILE", "core")
+    computer_core = SimpleNamespace(
+        os=SimpleNamespace(get_active_window=lambda: {"title": "Desktop"}),
+    )
+    worker_core = HarnessExecutionWorker("Play BTS on Spotify")
+    monkeypatch.setattr(worker_core, "_get_components", lambda: (lambda prompt: None, computer_core, object()))
+    worker_core.run()
+
+    reg_core = captured["registry"]
+    assert reg_core is not None
+    assert reg_core.tool_profile == "core"
+    assert reg_core.tool_registry.profile == "core"
+    assert "open_spotify" not in reg_core.tool_registry.list_names()
+    assert "open_url" in reg_core.tool_registry.list_names()
+
+
+def test_worker_forwards_separate_metrics_and_logs_flags(tmp_path, monkeypatch):
+    from friday_harness import agent_loop
+
+    computer = SimpleNamespace(
+        os=SimpleNamespace(get_active_window=lambda: {"title": "Desktop"}),
+    )
+
+    for save_metrics, save_logs, expected_traces in (
+        (False, False, "off"),
+        (True, False, "off"),
+        (False, True, "all"),
+        (True, True, "all"),
+    ):
+        captured = {}
+
+        class AgentLoop:
+            def __init__(self, *, run_dir=None, **_):
+                captured["init_run_dir"] = run_dir
+
+            def run_planned(self, *, run_dir=None, save_logs=None, save_metrics=None, save_traces_mode=None, **_):
+                captured["run_dir"] = run_dir
+                captured["save_logs"] = save_logs
+                captured["save_metrics"] = save_metrics
+                captured["save_traces_mode"] = save_traces_mode
+                return {"status": "complete", "final_text": "Done."}
+
+        monkeypatch.setattr(agent_loop, "FridayAgentLoop", AgentLoop)
+        target_dir = tmp_path / f"run_{int(save_metrics)}_{int(save_logs)}"
+        worker = HarnessExecutionWorker(
+            "List files",
+            run_dir=target_dir,
+            save_metrics=save_metrics,
+            save_logs=save_logs,
+        )
+        monkeypatch.setattr(worker, "_get_components", lambda: (lambda prompt: None, computer, object()))
+        worker.run()
+
+        expected_dir = target_dir.resolve() if (save_metrics or save_logs) else None
+        assert captured["init_run_dir"] == expected_dir
+        assert captured["run_dir"] == expected_dir
+        assert captured["save_metrics"] is save_metrics
+        assert captured["save_logs"] is save_logs
+        assert captured["save_traces_mode"] == expected_traces
 
 
 def test_read_only_policy_blocks_mutations_and_shell_commands():

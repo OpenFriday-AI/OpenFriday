@@ -524,8 +524,8 @@ class DesktopView(QWidget):
         settings_layout.addWidget(label(
             self.tr("INTERACTION"), size=10, tone="muted", weight=600
         ))
-        settings_layout.addSpacing(6)
-        self._highlights_control = Toggle(self.tr("Target highlights"))
+        settings_layout.addSpacing(8)
+        self._highlights_control = Toggle(self.tr("On-screen visual cues"))
         self._highlights_control.setChecked(True)
         self._highlights_control.clicked.connect(
             lambda checked: self.setting_changed.emit("highlights", checked)
@@ -534,36 +534,45 @@ class DesktopView(QWidget):
         self._motion_control.clicked.connect(
             lambda checked: self.setting_changed.emit("reduced_motion", checked)
         )
-        settings_layout.addWidget(self._setting_row(
-            self.tr("Target highlights"),
-            self.tr("Outline targets while Friday works on your screen."),
-            self._highlights_control,
-        ))
-        settings_layout.addWidget(self._setting_row(
-            self.tr("Reduce motion"),
-            self.tr("Disable nonessential interface animations."),
-            self._motion_control,
+        settings_layout.addWidget(self._settings_card(
+            self._setting_row(
+                self.tr("On-screen visual cues"),
+                self.tr("Show live cursor ring, click ripples, target boxes, and key presses while Friday works."),
+                self._highlights_control,
+                divider=False,
+            ),
+            self._setting_row(
+                self.tr("Reduce motion"),
+                self.tr("Disable nonessential interface animations."),
+                self._motion_control,
+                divider=True,
+            ),
         ))
         settings_layout.addSpacing(23)
         settings_layout.addWidget(label(
             self.tr("PERMISSIONS"), size=10, tone="muted", weight=600
         ))
-        settings_layout.addSpacing(6)
+        settings_layout.addSpacing(8)
         self._settings_screen_always_control = Toggle(self.tr("Always allow screen context"))
         self._settings_screen_always_control.clicked.connect(
             lambda checked: self.setting_changed.emit("screen_context_always_on", checked)
         )
-        settings_layout.addWidget(self._setting_row(
-            self.tr("Always allow screen context"),
-            self.tr("Enable screen context automatically when Friday opens so visual tasks work without toggling per message."),
-            self._settings_screen_always_control,
-        ))
-        self._verify_screen_button = action_button(self.tr("Verify permission"), "secondaryAction")
+        self._verify_screen_button = action_button(self.tr("Verify"), "controlButton")
+        self._verify_screen_button.setFixedHeight(30)
         self._verify_screen_button.clicked.connect(self.screen_permission_check_requested)
-        settings_layout.addWidget(self._setting_row(
-            self.tr("Screen capture access"),
-            self.tr("Check or request desktop screen capture permission now."),
-            self._verify_screen_button,
+        settings_layout.addWidget(self._settings_card(
+            self._setting_row(
+                self.tr("Always allow screen context"),
+                self.tr("Enable screen context automatically when Friday opens so visual tasks work without toggling per message."),
+                self._settings_screen_always_control,
+                divider=False,
+            ),
+            self._setting_row(
+                self.tr("Screen capture access"),
+                self.tr("Check or request desktop screen capture permission now."),
+                self._verify_screen_button,
+                divider=True,
+            ),
         ))
         extra = QWidget()
         self._extra_settings = column(extra, (0, 0, 0, 0))
@@ -578,15 +587,27 @@ class DesktopView(QWidget):
             size=11, tone="muted", wrap=True,
         ))
         settings_layout.addStretch(1)
+
         drawer_layout.addWidget(_DesktopScroll(settings_page))
         overlay_layout.addWidget(self._drawer)
         overlay.hide()
         return overlay
 
     @staticmethod
-    def _setting_row(title: str, detail: str, control: QWidget) -> QWidget:
+    def _settings_card(*rows: QWidget) -> QFrame:
+        card = QFrame()
+        card.setObjectName("settingsCard")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        card_layout = column(card, (14, 2, 14, 2), 0)
+        for item in rows:
+            card_layout.addWidget(item)
+        return card
+
+    @staticmethod
+    def _setting_row(title: str, detail: str, control: QWidget, *, divider: bool = True) -> QWidget:
         widget = QWidget()
-        widget.setObjectName("cardSection")
+        if divider:
+            widget.setObjectName("cardSection")
         widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = row(widget, (0, 13, 0, 13), 12)
         description = QWidget()

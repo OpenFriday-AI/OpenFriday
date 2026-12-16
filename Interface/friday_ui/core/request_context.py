@@ -66,14 +66,16 @@ def _wayland_capture_command() -> list[str] | None:
     if "kde" in desktop or "plasma" in desktop:
         executable = shutil.which("spectacle")
         if executable:
-            return [executable, "-b", "-n", "-f", "-o"]
+            # -i (--new-instance) avoids D-Bus single-instance activation so an active
+            # Spectacle screen recording is not interrupted.
+            return [executable, "-i", "-b", "-n", "-f", "-o"]
     if "gnome" in desktop:
         executable = shutil.which("gnome-screenshot")
         if executable:
             return [executable, "-f"]
     for binary, flags in (
         ("grim", []),
-        ("spectacle", ["-b", "-n", "-f", "-o"]),
+        ("spectacle", ["-i", "-b", "-n", "-f", "-o"]),
         ("gnome-screenshot", ["-f"]),
     ):
         executable = shutil.which(binary)

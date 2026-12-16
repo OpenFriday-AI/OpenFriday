@@ -921,8 +921,10 @@ class HermesPromptBuilder:
     """
 
     STABLE_IDENTITY = FRIDAY_CORE + (
-        "\nUse native <think> tags for optional reasoning. For an action, emit one XML call. Example:\n"
+        "\nUse native <think> tags for optional reasoning. For an action, emit ONE <tool_call> XML block using exact parameter names. Examples:\n"
         "<tool_call>\n<function=read_file>\n<parameter=path>/tmp/notes.txt</parameter>\n"
+        "</function>\n</tool_call>\n"
+        "<tool_call>\n<function=quick_answer>\n<parameter=question>boiling point of water</parameter>\n"
         "</function>\n</tool_call>\n"
     )
 
@@ -937,10 +939,14 @@ class HermesPromptBuilder:
     )
 
     _RULES_BLOCK = (
-        "Use exact values from Goal. Ask for Missing Inputs before acting. "
-        "Use update_spreadsheet to change existing sheets. Draft emails only. Never send. "
-        "For each pending subtask emit one allowed tool call and wait for its result. "
-        "Respect the confirmation gate. Summarize only after all milestones pass."
+        "Rules:\n"
+        "1. Execute Current Subtask using real values from Goal; ask user if Missing Inputs are listed. "
+        "Use update_spreadsheet (not create_spreadsheet) to append or total existing sheets.\n"
+        "2. NEVER send emails; only use draft_email. Always emit the <tool_call> for the requested tool "
+        "(never narrate or ask in plain text); the safety gate handles confirmation automatically. "
+        "Only reply in plain text without <tool_call> if Missing Inputs are listed.\n"
+        "3. For each pending subtask emit one allowed tool call and wait for its result. Do NOT stop until all milestones pass.\n"
+        "4. Never use emojis."
     )
 
     _GUI_CAPABLE_DOMAINS = frozenset({
