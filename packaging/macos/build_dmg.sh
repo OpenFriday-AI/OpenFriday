@@ -3,7 +3,7 @@
 # OpenFriday — macOS .app & .dmg Packager
 # ==============================================================================
 # Usage:
-#   bash packaging/macos/build_dmg.sh [--version 0.2.1] [--arch arm64|x86_64] [--app Interface/dist/Friday.app]
+#   bash packaging/macos/build_dmg.sh [--version 0.2.2] [--arch arm64|x86_64] [--app Interface/dist/Friday.app]
 # ==============================================================================
 
 set -euo pipefail
@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-VERSION="${OPENFRIDAY_VERSION:-0.2.1}"
+VERSION="${OPENFRIDAY_VERSION:-0.2.2}"
 ARCH="$(uname -m)"
 APP_SRC="$ROOT_DIR/Interface/dist/Friday.app"
 OUT_DIR="$ROOT_DIR/dist/packages"
