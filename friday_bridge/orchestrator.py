@@ -69,6 +69,8 @@ class FridayOrchestrator:
             enable_scaling=True,
             tool_registry=self.tool_registry,
         )
+        if hasattr(self.computer, "set_cursor_callback"):
+            self.computer.set_cursor_callback(self._on_cursor_moved)
         self.parser = ActionParser(self.computer)
         self.agent_loop = FridayAgentLoop(
             computer=self.computer,
@@ -109,6 +111,25 @@ class FridayOrchestrator:
 
         self.is_running = False
         self._current_query_thread: Optional[threading.Thread] = None
+
+    def _on_cursor_moved(self, phys_x: int, phys_y: int, state: str = "moving") -> None:
+        """Forwards live MouseController physical cursor coordinates to the UI over IPC."""
+        if not self._is_busy or self._abort_event.is_set():
+            return
+        try:
+            self.interface.send_agent_event({
+                "event_type": "cursor_moved",
+                "task_id": "",
+                "timestamp": time.time(),
+                "payload": {
+                    "x": int(phys_x),
+                    "y": int(phys_y),
+                    "coordinate_space": "physical",
+                    "state": str(state or "moving"),
+                },
+            })
+        except Exception:
+            pass
 
     def _on_audio_level(self, rms: float, best_phrase: str = "None", best_score: float = 0.0, best_thresh: float = 0.70):
         self.current_rms = rms
@@ -588,7 +609,7 @@ class FridayOrchestrator:
                             tool_output=tool_out,
                             success=act_res.success
                         )
-                    if tool_code and self._is_gui_or_app_action(tool_code):
+                    if not use_planned_loop and tool_code and self._is_gui_or_app_action(tool_code):
                         if act_res.success:
                             hx, hy = self._extract_hud_coords(tool_code)
                             hud_label = tool_code.splitlines()[-1].strip()[:64]

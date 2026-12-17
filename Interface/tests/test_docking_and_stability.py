@@ -91,6 +91,7 @@ class StressWorker(QObject):
         include_screen: bool = False,
         read_only: bool = False,
         native_chat: bool = False,
+        **_kwargs,
     ) -> None:
         super().__init__()
         self.query = query

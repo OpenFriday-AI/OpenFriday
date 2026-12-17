@@ -526,7 +526,7 @@ class DesktopView(QWidget):
             self.tr("INTERACTION"), size=10, tone="muted", weight=600
         ))
         settings_layout.addSpacing(8)
-        self._highlights_control = Toggle(self.tr("Target highlights"))
+        self._highlights_control = Toggle(self.tr("On-screen visual cues"))
         self._highlights_control.setChecked(True)
         self._highlights_control.clicked.connect(
             lambda checked: self.setting_changed.emit("highlights", checked)
@@ -537,8 +537,8 @@ class DesktopView(QWidget):
         )
         settings_layout.addWidget(self._settings_card(
             self._setting_row(
-                self.tr("Target highlights"),
-                self.tr("Outline targets while Friday works on your screen."),
+                self.tr("On-screen visual cues"),
+                self.tr("Show live cursor ring, click ripples, target boxes, and key presses while Friday works."),
                 self._highlights_control,
                 divider=False,
             ),
@@ -586,7 +586,7 @@ class DesktopView(QWidget):
         settings_layout.addWidget(self._settings_card(
             self._setting_row(
                 self.tr("Improving Friday & Privacy"),
-                self.tr("Manage metrics, logs, and optional sharing preferences."),
+                self.tr("Manage local metrics, logs, and optional remote sharing."),
                 self._open_privacy_button,
                 divider=False,
             ),
@@ -636,50 +636,70 @@ class DesktopView(QWidget):
 
         layout.addSpacing(8)
         layout.addWidget(label(
-            self.tr("Choose what Friday saves and shares to help improve the app."),
+            self.tr("Choose what Friday saves locally and what—if anything—you opt in to share."),
             size=11, tone="muted", wrap=True,
         ))
 
         layout.addSpacing(20)
-        layout.addWidget(label(self.tr("DATA & SHARING"), size=10, tone="muted", weight=600))
+        layout.addWidget(label(self.tr("LOCAL DATA (ON THIS DEVICE)"), size=10, tone="muted", weight=600))
         layout.addSpacing(8)
 
-        self._share_metrics_control = Toggle(self.tr("Share metrics"))
-        self._share_metrics_control.clicked.connect(
-            lambda checked: self.setting_changed.emit("share_metrics", checked)
+        self._local_metrics_control = Toggle(self.tr("Save local metrics"))
+        self._local_metrics_control.clicked.connect(
+            lambda checked: self.setting_changed.emit("save_local_metrics", checked)
         )
-        self._share_logs_chats_control = Toggle(self.tr("Share logs & chats"))
-        self._share_logs_chats_control.clicked.connect(
-            lambda checked: self.setting_changed.emit("share_logs_and_chats", checked)
+        self._local_logs_control = Toggle(self.tr("Save local logs & chats"))
+        self._local_logs_control.clicked.connect(
+            lambda checked: self.setting_changed.emit("save_local_logs", checked)
         )
-        layout.addWidget(self._settings_card(
-            self._setting_row(
-                self.tr("Share metrics"),
-                self.tr("Save and share anonymous run metrics and crash reports. Never includes chat text."),
-                self._share_metrics_control,
-                divider=False,
-            ),
-            self._setting_row(
-                self.tr("Share logs & chats"),
-                self.tr("Save and share redacted tool logs and conversations to help improve Friday's models."),
-                self._share_logs_chats_control,
-                divider=True,
-            ),
-        ))
-
-        layout.addSpacing(20)
-        layout.addWidget(label(self.tr("LOCAL FILES"), size=10, tone="muted", weight=600))
-        layout.addSpacing(8)
-
         self._open_logs_folder_button = action_button(self.tr("Open folder"), "controlButton")
         self._open_logs_folder_button.setFixedHeight(30)
         self._open_logs_folder_button.clicked.connect(self.open_logs_folder_requested)
         layout.addWidget(self._settings_card(
             self._setting_row(
+                self.tr("Save local metrics"),
+                self.tr("Store anonymous run metrics locally on your device. Never sent over the network."),
+                self._local_metrics_control,
+                divider=False,
+            ),
+            self._setting_row(
+                self.tr("Save local logs & chats"),
+                self.tr("Store redacted tool logs and traces locally for your own inspection."),
+                self._local_logs_control,
+                divider=True,
+            ),
+            self._setting_row(
                 self.tr("Saved data folder"),
                 self.tr("Inspect or delete saved metrics and logs on your device anytime."),
                 self._open_logs_folder_button,
+                divider=True,
+            ),
+        ))
+
+        layout.addSpacing(20)
+        layout.addWidget(label(self.tr("OPTIONAL REMOTE SHARING"), size=10, tone="muted", weight=600))
+        layout.addSpacing(8)
+
+        self._share_metrics_control = Toggle(self.tr("Share anonymous metrics & crashes"))
+        self._share_metrics_control.clicked.connect(
+            lambda checked: self.setting_changed.emit("share_remote_metrics", checked)
+        )
+        self._share_logs_chats_control = Toggle(self.tr("Share redacted logs & chats"))
+        self._share_logs_chats_control.clicked.connect(
+            lambda checked: self.setting_changed.emit("share_remote_logs", checked)
+        )
+        layout.addWidget(self._settings_card(
+            self._setting_row(
+                self.tr("Share anonymous metrics & crashes"),
+                self.tr("Send anonymous run metrics and crash reports. Never includes chat text."),
+                self._share_metrics_control,
                 divider=False,
+            ),
+            self._setting_row(
+                self.tr("Share redacted logs & chats"),
+                self.tr("Send redacted tool logs and conversations to help improve Friday's models."),
+                self._share_logs_chats_control,
+                divider=True,
             ),
         ))
 
@@ -697,6 +717,7 @@ class DesktopView(QWidget):
         notice_layout.addWidget(label(self.tr("Your privacy"), size=11, tone="sub", weight=600))
         for bullet in (
             self.tr("• Off by default — opt in or out anytime."),
+            self.tr("• Local saving never triggers network uploads."),
             self.tr("• Detected secrets and API keys are redacted."),
             self.tr("• Logs and chats may still contain personal details—avoid sharing sensitive info."),
         ):
@@ -770,6 +791,8 @@ class DesktopView(QWidget):
         reduced_motion: bool | None = None,
         screen_enabled: bool | None = None,
         screen_always_on: bool | None = None,
+        save_local_metrics: bool | None = None,
+        save_local_logs: bool | None = None,
         share_metrics: bool | None = None,
         share_logs_and_chats: bool | None = None,
     ) -> None:
@@ -788,6 +811,10 @@ class DesktopView(QWidget):
         if screen_always_on is not None:
             self._screen_always_control.setChecked(screen_always_on)
             self._settings_screen_always_control.setChecked(screen_always_on)
+        if save_local_metrics is not None:
+            self._local_metrics_control.setChecked(save_local_metrics)
+        if save_local_logs is not None:
+            self._local_logs_control.setChecked(save_local_logs)
         if share_metrics is not None:
             self._share_metrics_control.setChecked(share_metrics)
         if share_logs_and_chats is not None:

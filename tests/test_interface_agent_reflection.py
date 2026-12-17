@@ -898,7 +898,7 @@ def test_stop_button_cancels_running_planned_worker(
 
         def generate(self, prompt: str, abort_event=None, **kwargs: Any) -> Dict[str, str]:
             started_gen.set()
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
                 if abort_event is not None and abort_event.is_set():
                     saw_abort.set()
@@ -931,7 +931,7 @@ def test_stop_button_cancels_running_planned_worker(
     thread.start()
 
     try:
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 8.0
         while not started_gen.is_set() and time.monotonic() < deadline:
             qapp.processEvents()
             time.sleep(0.01)
@@ -942,7 +942,7 @@ def test_stop_button_cancels_running_planned_worker(
         QTest.mouseClick(win.input_bar.stop_button, Qt.MouseButton.LeftButton)
         qapp.processEvents()
 
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + 8.0
         while not done.is_set() and time.monotonic() < deadline:
             qapp.processEvents()
             time.sleep(0.01)

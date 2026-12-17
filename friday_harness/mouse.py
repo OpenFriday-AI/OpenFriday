@@ -13,7 +13,7 @@ import time
 import platform
 import subprocess
 from pathlib import Path
-from typing import Optional, Tuple, Any
+from typing import Callable, Optional, Tuple, Any
 
 try:
     import fcntl
@@ -133,12 +133,45 @@ class _NativeUInputMouse:
 class MouseController:
     """Controls mouse movement, clicks, drags, and scrolling across OSes."""
 
-    def __init__(self, display_controller=None):
+    def __init__(
+        self,
+        display_controller=None,
+        on_cursor_move: Optional[Callable[[int, int, str], None]] = None,
+    ):
         self.display = display_controller
         self._uinput: Optional[Any] = None
         self._is_wayland = platform.system() == "Linux" and bool(os.environ.get("WAYLAND_DISPLAY"))
         self._last_known_pos = (960, 540)
         self._kwin_script_path: Optional[Path] = None
+        self._on_cursor_move: Optional[Callable[[int, int, str], None]] = on_cursor_move
+        self._last_cursor_emit_ts: float = 0.0
+
+    def set_cursor_callback(
+        self,
+        callback: Optional[Callable[[int, int, str], None]],
+    ) -> None:
+        """Registers (or clears) a live cursor telemetry callback `(phys_x, phys_y, state)`."""
+        self._on_cursor_move = callback
+
+    def _emit_cursor(
+        self,
+        phys_x: int,
+        phys_y: int,
+        state: str = "moving",
+        *,
+        force: bool = False,
+    ) -> None:
+        cb = self._on_cursor_move
+        if cb is None:
+            return
+        now = time.monotonic()
+        if not force and (now - self._last_cursor_emit_ts) < 0.028:
+            return
+        self._last_cursor_emit_ts = now
+        try:
+            cb(int(phys_x), int(phys_y), str(state or "moving"))
+        except Exception:
+            pass
 
     def _init_uinput(self) -> Optional[Any]:
         """Initializes a virtual absolute pointer via Linux /dev/uinput (stdlib-first, evdev fallback)."""
@@ -260,6 +293,7 @@ class MouseController:
             start_x, start_y = self._last_known_pos if self._last_known_pos is not None else self._get_wayland_cursor()
             steps = max(5, int(duration * 60)) if smooth else 1
             sleep_step = (duration / steps) if (smooth and duration > 0) else 0.005
+            self._emit_cursor(start_x, start_y, "moving", force=True)
 
             for i in range(1, steps + 1):
                 t = i / steps
@@ -269,6 +303,7 @@ class MouseController:
                 ui.write(_EV_ABS, _ABS_X, abs_x)
                 ui.write(_EV_ABS, _ABS_Y, abs_y)
                 ui.syn()
+                self._emit_cursor(cur_x, cur_y, "moving")
                 if sleep_step > 0:
                     time.sleep(sleep_step)
 
@@ -279,13 +314,18 @@ class MouseController:
             ui.syn()
             time.sleep(0.03)
             self._last_known_pos = (target_x, target_y)
+            self._emit_cursor(target_x, target_y, "hovering", force=True)
             return target_x, target_y
 
         if not pyautogui:
+            self._last_known_pos = (target_x, target_y)
+            self._emit_cursor(target_x, target_y, "hovering", force=True)
             return target_x, target_y
 
         if not smooth or duration <= 0:
             pyautogui.moveTo(target_x, target_y)
+            self._last_known_pos = (target_x, target_y)
+            self._emit_cursor(target_x, target_y, "hovering", force=True)
             return target_x, target_y
 
         # Smooth ease-in-out sine movement
@@ -293,6 +333,7 @@ class MouseController:
         dx = target_x - start_x
         dy = target_y - start_y
         start_time = time.time()
+        self._emit_cursor(start_x, start_y, "moving", force=True)
 
         while True:
             elapsed = time.time() - start_time
@@ -303,9 +344,12 @@ class MouseController:
             cur_x = int(start_x + dx * eased_t)
             cur_y = int(start_y + dy * eased_t)
             pyautogui.moveTo(cur_x, cur_y)
+            self._emit_cursor(cur_x, cur_y, "moving")
             time.sleep(0.005)
 
         pyautogui.moveTo(target_x, target_y)
+        self._last_known_pos = (target_x, target_y)
+        self._emit_cursor(target_x, target_y, "hovering", force=True)
         return target_x, target_y
 
     def click(
@@ -318,7 +362,11 @@ class MouseController:
     ) -> None:
         """Clicks at (x, y) or at current cursor position."""
         if x is not None and y is not None:
-            self.move(x, y, smooth=True, from_model_coords=from_model_coords)
+            tx, ty = self.move(x, y, smooth=True, from_model_coords=from_model_coords)
+            self._emit_cursor(tx, ty, "clicking", force=True)
+        else:
+            cx, cy = self._last_known_pos
+            self._emit_cursor(cx, cy, "clicking", force=True)
 
         ui = self._init_uinput() if self._is_wayland else None
         if ui:
@@ -375,6 +423,7 @@ class MouseController:
                 btn_code = _BTN_LEFT
             start_x, start_y = self._last_known_pos if self._last_known_pos is not None else self._get_wayland_cursor()
             steps = max(8, int(duration * 60))
+            self._emit_cursor(start_x, start_y, "dragging", force=True)
             ui.write(_EV_KEY, btn_code, 1)
             ui.syn()
             sleep_step = (duration / steps) if duration > 0 else 0.005
@@ -386,20 +435,28 @@ class MouseController:
                 ui.write(_EV_ABS, _ABS_X, abs_x)
                 ui.write(_EV_ABS, _ABS_Y, abs_y)
                 ui.syn()
+                self._emit_cursor(cur_x, cur_y, "dragging")
                 time.sleep(sleep_step)
             ui.write(_EV_KEY, btn_code, 0)
             ui.syn()
             self._last_known_pos = (phys_x, phys_y)
+            self._emit_cursor(phys_x, phys_y, "hovering", force=True)
             return
 
         if pyautogui:
+            start_x, start_y = pyautogui.position()
+            self._emit_cursor(start_x, start_y, "dragging", force=True)
             pyautogui.dragTo(phys_x, phys_y, button=button, duration=duration)
+        self._last_known_pos = (phys_x, phys_y)
+        self._emit_cursor(phys_x, phys_y, "hovering", force=True)
 
     def scroll(self, clicks: int) -> None:
         """
         Scrolls the mouse wheel.
         Positive = scroll up, Negative = scroll down.
         """
+        cx, cy = self._last_known_pos
+        self._emit_cursor(cx, cy, "scrolling", force=True)
         ui = self._init_uinput() if self._is_wayland else None
         if ui:
             val = int(clicks)

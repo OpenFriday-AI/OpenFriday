@@ -370,3 +370,107 @@ def test_structured_harness_overlay_payload_integration(hud: ActionHudOverlay, q
     assert "MediaAgent" in hud._raw_label
     assert len(hud.active_ripples) == 1
     assert len(hud.active_target_rects) == 1
+
+
+def test_live_cursor_beacon_and_ambient_control_render(hud: ActionHudOverlay, qapp: QApplication) -> None:
+    hud.set_control_active(True, banner_text="Clicking Search")
+    assert hud.is_control_active is True
+
+    handled = hud.handle_agent_event({
+        "event_type": "cursor_moved",
+        "task_id": "t-cur-1",
+        "payload": {
+            "x": 320,
+            "y": 240,
+            "coordinate_space": "physical",
+            "state": "moving",
+        },
+    })
+    assert handled is True
+    assert hud.live_cursor_beacon.active is True
+    assert hud.canvas_overlay.isVisible() is True
+
+    # Update cursor to a new target and verify spring interpolation moves toward it
+    hud.update_cursor_position((520, 360), state="clicking", action_tag="Clicking", is_model_coords=False)
+    start_x = hud.live_cursor_beacon.current_pos.x()
+    for _ in range(10):
+        hud._on_tick()
+    assert hud.live_cursor_beacon.current_pos.x() > start_x
+    assert hud.live_cursor_beacon.action_tag == "Clicking"
+
+    qapp.processEvents()
+    assert not hud.canvas_overlay.grab().isNull()
+
+    hud.set_control_active(False)
+    assert hud.is_control_active is False
+
+
+def test_scroll_hotkey_aim_and_distinct_click_tags(hud: ActionHudOverlay, qapp: QApplication) -> None:
+    from friday_harness.events import attach_overlay_metadata, build_overlay_metadata
+
+    # 1. Right-click produces distinct amber ripple + tag + pre-click aim reticle
+    rc_overlay = build_overlay_metadata("right_click", {"x": 512, "y": 288}, canvas_size=(1024, 576))
+    rc_payload = attach_overlay_metadata({"tool": "right_click"}, rc_overlay)
+    assert hud.handle_agent_event({
+        "event_type": "tool_started",
+        "task_id": "t-rc",
+        "payload": rc_payload,
+    }) is True
+    assert len(hud.active_aim_previews) == 1
+    assert len(hud.active_ripples) == 1
+    assert hud.active_ripples[0].button == "right"
+    assert hud.active_ripples[0].tag == "Right-click"
+
+    # 2. Scroll event produces directional chevron cue
+    sc_overlay = build_overlay_metadata("scroll", {"clicks": -3})
+    sc_payload = attach_overlay_metadata({"tool": "scroll", "args": {"clicks": -3}}, sc_overlay)
+    assert hud.handle_agent_event({
+        "event_type": "tool_started",
+        "task_id": "t-sc",
+        "payload": sc_payload,
+    }) is True
+    assert len(hud.active_scrolls) == 1
+    assert hud.active_scrolls[0].direction == "down"
+
+    # 3. Hotkey event produces tactile on-screen keycaps
+    hk_overlay = build_overlay_metadata("hotkey", {"keys": ["ctrl", "l"]})
+    hk_payload = attach_overlay_metadata({"tool": "hotkey", "args": {"keys": ["ctrl", "l"]}}, hk_overlay)
+    assert hud.handle_agent_event({
+        "event_type": "tool_started",
+        "task_id": "t-hk",
+        "payload": hk_payload,
+    }) is True
+    assert len(hud.active_hotkeys) == 1
+    assert hud.active_hotkeys[0].keys == ["Ctrl", "L"]
+
+    # Offscreen render of all combined cues succeeds cleanly
+    hud._on_tick()
+    qapp.processEvents()
+    assert not hud.canvas_overlay.grab().isNull()
+
+
+def test_capture_mute_preserves_active_cues_across_screenshot(hud: ActionHudOverlay, qapp: QApplication) -> None:
+    hud.set_control_active(True, banner_text="Clicking Play")
+    hud.update_cursor_position((400, 300), state="moving", is_model_coords=False)
+    hud.show_target_rect(QRect(350, 260, 120, 48), label="Clicking Play", is_model_coords=False)
+    hud.show_action("Clicking Play", screen_x=400, screen_y=300, is_model_coords=False)
+
+    assert hud.canvas_overlay.isVisible() is True
+    assert len(hud.active_target_rects) == 1
+
+    # Mute for screenshot capture: hides surfaces WITHOUT wiping state
+    was_vis = hud.set_capture_muted(True)
+    assert was_vis is True
+    assert hud.is_capture_muted is True
+    assert hud.canvas_overlay.isVisible() is False
+    assert hud.isVisible() is False
+    assert len(hud.active_target_rects) == 1
+    assert hud.live_cursor_beacon.active is True
+
+    # Unmute immediately restores overlay and active cues
+    hud.set_capture_muted(False)
+    assert hud.is_capture_muted is False
+    assert hud.canvas_overlay.isVisible() is True
+    assert hud.isVisible() is True
+    assert len(hud.active_target_rects) == 1
+    assert hud.live_cursor_beacon.active is True

@@ -446,15 +446,13 @@ class DesktopAssistantWindow(AssistantWindow):
             reduced_motion=self.config.reduced_motion,
             screen_enabled=self._share_screen,
             screen_always_on=self.config.screen_context_always_on and self._screen_context_available,
+            save_local_metrics=bool(self.config.save_local_metrics),
+            save_local_logs=bool(self.config.save_local_logs),
             share_metrics=bool(
-                self.config.save_local_metrics
-                or self.config.telemetry_share_usage
+                self.config.telemetry_share_usage
                 or self.config.telemetry_share_crashes
             ),
-            share_logs_and_chats=bool(
-                self.config.save_local_logs
-                or self.config.telemetry_share_conversations
-            ),
+            share_logs_and_chats=bool(self.config.telemetry_share_conversations),
         )
         reduce_hud_motion = getattr(self.action_hud, "set_reduced_motion", None)
         if callable(reduce_hud_motion):
@@ -472,6 +470,17 @@ class DesktopAssistantWindow(AssistantWindow):
             self._set_screen_sharing(enabled)
             if enabled:
                 self._verify_screen_permission_async(silent_on_ok=False)
+        elif key == "share_remote_metrics":
+            enabled = bool(value)
+            self.config_manager.update(
+                telemetry_share_usage=enabled,
+                telemetry_share_crashes=enabled,
+            )
+        elif key == "share_remote_logs":
+            enabled = bool(value)
+            self.config_manager.update(
+                telemetry_share_conversations=enabled,
+            )
         elif key == "share_metrics":
             enabled = bool(value)
             self.config_manager.update(

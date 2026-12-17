@@ -400,6 +400,8 @@ class HarnessExecutionWorker(QObject):
     agent_event_emitted = pyqtSignal(dict)
     approval_requested = pyqtSignal(dict)
     ui_visibility_requested = pyqtSignal(bool, object)
+    capture_mute_requested = pyqtSignal(bool, object)
+    display_controller_ready = pyqtSignal(object)
 
     def __init__(
         self,
@@ -514,14 +516,79 @@ class HarnessExecutionWorker(QObject):
                 break
             ack.wait(timeout=min(0.02, remaining))
 
+    def _has_capture_mute_listener(self) -> bool:
+        """Returns True if a GUI window is listening to capture_mute_requested."""
+        try:
+            return int(self.receivers(self.capture_mute_requested)) > 0
+        except Exception:
+            return False
+
+    def _request_capture_muted(self, muted: bool, timeout_s: float = 0.6) -> None:
+        """Temporarily mute/unmute the overlay canvas during a screenshot frame without wiping cues."""
+        if not self._has_capture_mute_listener():
+            return
+        ack = threading.Event()
+        self.capture_mute_requested.emit(bool(muted), ack)
+        app = QCoreApplication.instance()
+        if app is not None and QThread.currentThread() == app.thread():
+            return
+        deadline = time.monotonic() + max(0.08, float(timeout_s))
+        while not ack.is_set():
+            if muted and self._control.cancelled:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            ack.wait(timeout=min(0.02, remaining))
+
+    @contextmanager
+    def _capture_ui_guard(self):
+        """
+        Ensures clean, unobstructed screenshots without destroying live visual cues:
+        - Hides the Friday sidebar if not already stealth-hidden
+        - Briefly mutes the click-through overlay canvas during capture only, then restores it
+        """
+        with self._stealth_lock:
+            already_stealth = self._stealth_depth > 0
+        if already_stealth:
+            self._request_capture_muted(True)
+            try:
+                yield
+            finally:
+                self._request_capture_muted(False)
+            return
+
+        with self._stealth_ui_context():
+            self._request_capture_muted(True)
+            try:
+                yield
+            finally:
+                self._request_capture_muted(False)
+
+    def _on_cursor_moved(self, phys_x: int, phys_y: int, state: str = "moving") -> None:
+        """Forwards live MouseController physical coordinates to the UI overlay."""
+        if self._control.cancelled:
+            return
+        self.agent_event_emitted.emit({
+            "event_type": "cursor_moved",
+            "task_id": self._task_id or "",
+            "timestamp": time.time(),
+            "payload": {
+                "x": int(phys_x),
+                "y": int(phys_y),
+                "coordinate_space": "physical",
+                "state": str(state or "moving"),
+            },
+        })
+
     @contextmanager
     def _stealth_ui_context(self):
-        """Reentrant context that keeps Friday hidden during screen capture and visual GUI tasks."""
+        """Reentrant context that keeps Friday's sidebar hidden during visual GUI tasks."""
         with self._stealth_lock:
             self._stealth_depth += 1
             first_entry = self._stealth_depth == 1
-        # Always signal hide on entry (first entry hides window + HUD; nested entry clears any HUD pill).
-        self._request_ui_hidden(True)
+        if first_entry:
+            self._request_ui_hidden(True)
         try:
             yield
         finally:
@@ -584,13 +651,17 @@ class HarnessExecutionWorker(QObject):
                 enable_scaling=True,
                 tool_registry=self._tool_registry,
             )
+            if hasattr(self._computer, "set_cursor_callback"):
+                self._computer.set_cursor_callback(self._on_cursor_moved)
+            if getattr(self._computer, "display", None) is not None:
+                self.display_controller_ready.emit(self._computer.display)
             if self._native_chat:
                 self._computer.screenshot = partial(
                     capture_agent_screen,
                     self._computer.display,
                     allowed=self._include_screen,
                     cancelled=self._control.is_set,
-                    capture_guard=self._stealth_ui_context,
+                    capture_guard=self._capture_ui_guard,
                 )
         if self._parser is None:
             self._parser = ActionParser(self._computer)
@@ -832,6 +903,7 @@ class HarnessExecutionWorker(QObject):
 
             step_start_time = time.perf_counter()
             latest_transcript = ""
+            emitted_structured_hud = [False]
 
             def on_event(ev: Any) -> None:
                 ev_dict = ev.to_dict() if hasattr(ev, "to_dict") else (dict(ev) if isinstance(ev, dict) else {})
@@ -843,6 +915,10 @@ class HarnessExecutionWorker(QObject):
                     self._active_step_meta["subagent_role"] = str(ev_dict["subagent_role"])
                 if ev_dict.get("subagent_name"):
                     self._active_step_meta["subagent_name"] = str(ev_dict["subagent_name"])
+                if str(ev_dict.get("event_type") or "").lower() == "tool_started":
+                    payload = ev_dict.get("payload")
+                    if isinstance(payload, dict) and isinstance(payload.get("overlay"), dict):
+                        emitted_structured_hud[0] = True
                 self.agent_event_emitted.emit(ev_dict)
 
             def interactive_human_hook(action_name: str, args: Dict[str, Any], tier: Any, reason: str) -> bool:
@@ -975,7 +1051,7 @@ class HarnessExecutionWorker(QObject):
                     "screenshot_b64": screenshot_b64,
                 })
 
-                if tool_code:
+                if tool_code and not emitted_structured_hud[0]:
                     if success:
                         hud_label = ActionParser.strip_emojis(tool_code.splitlines()[-1].strip())[:64]
                         display = getattr(computer, "display", None)

@@ -48,7 +48,7 @@ class ScriptedWorker(QObject):
 
     def __init__(
         self, query, task_id, *, attachments=(), conversation_history=(),
-        include_screen=False, read_only=False, native_chat=False,
+        include_screen=False, read_only=False, native_chat=False, **_kwargs,
     ):
         super().__init__()
         self.query = query
@@ -509,7 +509,50 @@ def test_native_reply_keeps_visible_fenced_code_and_removes_private_tags(window)
     assert "private reasoning" not in reply and "hidden action" not in reply
 
 
-def test_privacy_settings_toggles_and_open_folder(window, tmp_path, monkeypatch):
+def test_hud_enabled_gate_and_capture_mute_wiring(window):
+    import threading
+
+    win = window
+    win.action_hud.hide_immediate()
+
+    # 1. With visual cues enabled, cursor_moved activates the live cursor beacon
+    win.config_manager.update(hud_enabled=True)
+    win.apply_agent_event({
+        "event_type": "cursor_moved",
+        "task_id": "t-hud-gate",
+        "payload": {"x": 280, "y": 190, "coordinate_space": "physical", "state": "moving"},
+    })
+    assert win.action_hud.live_cursor_beacon.active is True
+    assert win.action_hud.canvas_overlay.isVisible() is True
+
+    # 2. Capture mute temporarily hides canvas without wiping active cursor state
+    ack_mute = threading.Event()
+    win._on_worker_capture_mute_requested(True, ack_mute)
+    assert ack_mute.is_set()
+    assert win.action_hud.is_capture_muted is True
+    assert win.action_hud.canvas_overlay.isVisible() is False
+    assert win.action_hud.live_cursor_beacon.active is True
+
+    ack_unmute = threading.Event()
+    win._on_worker_capture_mute_requested(False, ack_unmute)
+    assert ack_unmute.is_set()
+    assert win.action_hud.is_capture_muted is False
+    assert win.action_hud.canvas_overlay.isVisible() is True
+
+    # 3. Turning visual cues OFF suppresses cursor_moved updates
+    win.desktop.setting_changed.emit("highlights", False)
+    assert win.config.hud_enabled is False
+    win.action_hud.hide_immediate()
+    win.apply_agent_event({
+        "event_type": "cursor_moved",
+        "task_id": "t-hud-gate",
+        "payload": {"x": 500, "y": 400, "coordinate_space": "physical", "state": "moving"},
+    })
+    assert win.action_hud.live_cursor_beacon.active is False
+    assert win.action_hud.canvas_overlay.isVisible() is False
+
+
+def test_privacy_settings_decoupled_local_and_remote_toggles_and_open_folder(window, tmp_path, monkeypatch):
     from Interface.friday_ui.ui import desktop_window as dw_mod
 
     win = window
@@ -521,28 +564,39 @@ def test_privacy_settings_toggles_and_open_folder(window, tmp_path, monkeypatch)
     win.desktop._open_privacy_button.click()
     assert win.desktop._settings_stack.currentWidget() is win.desktop._privacy_settings_page
 
-    # Both unified toggles default to False (strict opt-in)
+    # All local & remote toggles default to False (strict opt-in)
     assert win.config.save_local_metrics is False
+    assert win.config.save_local_logs is False
     assert win.config.telemetry_share_usage is False
     assert win.config.telemetry_share_crashes is False
-    assert win.config.save_local_logs is False
     assert win.config.telemetry_share_conversations is False
+    assert win.desktop._local_metrics_control.isChecked() is False
+    assert win.desktop._local_logs_control.isChecked() is False
     assert win.desktop._share_metrics_control.isChecked() is False
     assert win.desktop._share_logs_chats_control.isChecked() is False
 
-    # Toggling Share metrics atomically enables local metrics, usage metrics, and crash reports
-    win.desktop.setting_changed.emit("share_metrics", True)
+    # Enabling local metrics/logs NEVER enables remote sharing
+    win.desktop.setting_changed.emit("save_local_metrics", True)
+    win.desktop.setting_changed.emit("save_local_logs", True)
     assert win.config.save_local_metrics is True
+    assert win.config.save_local_logs is True
+    assert win.config.telemetry_share_usage is False
+    assert win.config.telemetry_share_crashes is False
+    assert win.config.telemetry_share_conversations is False
+    assert win.desktop._local_metrics_control.isChecked() is True
+    assert win.desktop._local_logs_control.isChecked() is True
+    assert win.desktop._share_metrics_control.isChecked() is False
+    assert win.desktop._share_logs_chats_control.isChecked() is False
+
+    # Enabling remote sharing toggles updates only the remote telemetry flags
+    win.desktop.setting_changed.emit("share_remote_metrics", True)
     assert win.config.telemetry_share_usage is True
     assert win.config.telemetry_share_crashes is True
-    assert win.config.save_local_logs is False
     assert win.config.telemetry_share_conversations is False
     assert win.desktop._share_metrics_control.isChecked() is True
     assert win.desktop._share_logs_chats_control.isChecked() is False
 
-    # Toggling Share logs & chats atomically enables local logs and conversation sharing
-    win.desktop.setting_changed.emit("share_logs_and_chats", True)
-    assert win.config.save_local_logs is True
+    win.desktop.setting_changed.emit("share_remote_logs", True)
     assert win.config.telemetry_share_conversations is True
     assert win.desktop._share_logs_chats_control.isChecked() is True
 

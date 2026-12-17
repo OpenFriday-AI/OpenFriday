@@ -1127,6 +1127,12 @@ class AssistantWindow(QWidget):
         ev_type = str(event_dict.get("event_type") or "").strip().lower()
         payload = event_dict.get("payload") if isinstance(event_dict.get("payload"), dict) else {}
 
+        # Fast-path high-frequency live cursor updates directly to ActionHudOverlay
+        if ev_type == "cursor_moved":
+            if self.config.hud_enabled and hasattr(self.action_hud, "handle_agent_event"):
+                self.action_hud.handle_agent_event(event_dict)
+            return
+
         if self.config.language == "auto" and ev_type in ("task_started", "plan_created"):
             hint = str(payload.get("objective") or payload.get("user_query") or "")
             if hint:
@@ -1141,18 +1147,18 @@ class AssistantWindow(QWidget):
             if self.wave.state != AssistantState.THINKING:
                 self.set_state(AssistantState.THINKING)
             self.input_bar.set_busy(True)
-            if ev_type == "tool_started" and (
+            if self.config.hud_enabled and ev_type == "tool_started" and (
                 isinstance(payload.get("overlay"), dict)
                 or payload.get("target_point") is not None
                 or payload.get("target_rect") is not None
             ):
                 if hasattr(self.action_hud, "handle_agent_event"):
                     self.action_hud.handle_agent_event(event_dict)
-            elif ev_type == "audit_result" and hasattr(self.action_hud, "handle_agent_event"):
+            elif self.config.hud_enabled and ev_type == "audit_result" and hasattr(self.action_hud, "handle_agent_event"):
                 if self.action_hud.isVisible() or getattr(self.action_hud, "canvas_overlay", None) and self.action_hud.canvas_overlay.isVisible():
                     self.action_hud.handle_agent_event(event_dict)
         elif ev_type == "tool_finished":
-            if hasattr(self.action_hud, "handle_agent_event"):
+            if self.config.hud_enabled and hasattr(self.action_hud, "handle_agent_event"):
                 if self.action_hud.isVisible() or getattr(self.action_hud, "canvas_overlay", None) and self.action_hud.canvas_overlay.isVisible():
                     self.action_hud.handle_agent_event(event_dict)
         elif ev_type == "token_delta":
@@ -1411,6 +1417,12 @@ class AssistantWindow(QWidget):
         ui_vis_sig = getattr(worker, "ui_visibility_requested", None)
         if ui_vis_sig is not None:
             handlers.append((ui_vis_sig, self._on_worker_ui_visibility_requested))
+        capture_mute_sig = getattr(worker, "capture_mute_requested", None)
+        if capture_mute_sig is not None:
+            handlers.append((capture_mute_sig, self._on_worker_capture_mute_requested))
+        display_sig = getattr(worker, "display_controller_ready", None)
+        if display_sig is not None:
+            handlers.append((display_sig, self._on_worker_display_controller_ready))
         for signal, handler in handlers:
             signal.connect(
                 lambda *args, handler=handler: self._harness_event.emit(thread, handler, args),
@@ -1466,8 +1478,46 @@ class AssistantWindow(QWidget):
                 self.raise_()
                 self.activateWindow()
 
+    def _on_worker_display_controller_ready(self, display_controller: Any) -> None:
+        """Bind the worker's DisplayController to ActionHudOverlay for exact DPI/model mapping."""
+        if hasattr(self.action_hud, "set_display_controller"):
+            self.action_hud.set_display_controller(display_controller)
+
+    def _on_worker_capture_mute_requested(self, muted: bool, ack: Any) -> None:
+        """Temporarily mute or restore the overlay canvas for clean screenshots without clearing cues."""
+        def _signal_ack() -> None:
+            if ack is not None and hasattr(ack, "set"):
+                try:
+                    ack.set()
+                except Exception:
+                    pass
+
+        try:
+            if muted:
+                was_vis = (
+                    self.action_hud.set_capture_muted(True)
+                    if hasattr(self.action_hud, "set_capture_muted")
+                    else False
+                )
+                if was_vis:
+                    try:
+                        QGuiApplication.sync()
+                    except Exception:
+                        pass
+                    settle_ms = min(50, self._capture_settle_ms())
+                    if settle_ms > 0:
+                        QTimer.singleShot(settle_ms, _signal_ack)
+                        return
+                _signal_ack()
+            else:
+                if hasattr(self.action_hud, "set_capture_muted"):
+                    self.action_hud.set_capture_muted(False)
+                _signal_ack()
+        except Exception:
+            _signal_ack()
+
     def _on_worker_ui_visibility_requested(self, hidden: bool, ack: Any) -> None:
-        """Temporarily hide or restore Friday on the Qt main thread for unobstructed capture/clicks."""
+        """Temporarily hide or restore Friday's sidebar window while keeping visual cues active."""
         def _signal_ack() -> None:
             if ack is not None and hasattr(ack, "set"):
                 try:
@@ -1477,7 +1527,8 @@ class AssistantWindow(QWidget):
 
         try:
             if hidden:
-                hud_was_visible = self.action_hud.hide_immediate() if hasattr(self.action_hud, "hide_immediate") else False
+                if self.config.hud_enabled and hasattr(self.action_hud, "set_control_active"):
+                    self.action_hud.set_control_active(True, banner_text="Friday is working on your screen")
                 if not self._stealth_hidden:
                     self._stealth_was_visible = self.isVisible()
                     self._stealth_hidden = True
@@ -1493,17 +1544,10 @@ class AssistantWindow(QWidget):
                             return
                     _signal_ack()
                     return
-                if hud_was_visible:
-                    try:
-                        QGuiApplication.sync()
-                    except Exception:
-                        pass
-                    settle_ms = min(50, self._capture_settle_ms())
-                    if settle_ms > 0:
-                        QTimer.singleShot(settle_ms, _signal_ack)
-                        return
                 _signal_ack()
             else:
+                if hasattr(self.action_hud, "set_control_active"):
+                    self.action_hud.set_control_active(False)
                 self._end_stealth_hide(activate=False)
                 _signal_ack()
         except Exception:

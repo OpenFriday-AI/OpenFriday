@@ -1251,8 +1251,16 @@ def specialist_system(spec: SubAgentSpec, environment: str = "") -> str:
         f"Role: {spec.name} ({spec.role})",
         spec.instructions,
         environment,
-        "Use exact step values and verified context. Call one allowed tool at a time. "
-        "Draft email unless sending is explicitly authorized. When confirmed, report the result briefly.",
+        (
+            "Rules:\n"
+            "1. Call ONE allowed tool per turn with exact paths, names, and values from the step instruction "
+            "and Prior Step Context. Never fabricate tool outputs.\n"
+            "2. Always emit the <tool_call> for requested actions (never ask for permission in plain text); "
+            "the safety gate handles confirmation automatically. NEVER send emails unless explicitly authorized; "
+            "use draft_email for email drafting.\n"
+            "3. Once a tool response confirms the step is complete, reply briefly in plain text with no tool call.\n"
+            "4. Never use emojis."
+        ),
     )
     return "\n".join(part for part in parts if part)
 
@@ -2273,6 +2281,7 @@ class SubAgentRunner:
                 subagent_name=spec.name,
                 subagent_role=spec.role,
                 canvas_size=overlay_canvas,
+                active_elements=getattr(self.computer, "_active_elements", None),
             )
 
             if emitter is not None:
@@ -2603,6 +2612,7 @@ class SubAgentRunner:
                         subagent_role=spec.role,
                         canvas_size=overlay_canvas,
                         result=action_res.output,
+                        active_elements=getattr(self.computer, "_active_elements", None),
                     ),
                 )
                 emitter.emit_event(

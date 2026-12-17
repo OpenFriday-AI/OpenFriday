@@ -329,9 +329,10 @@ def test_planned_visual_capture_is_only_wired_after_native_opt_in(include_screen
     assert received == [expected]
 
 
-def test_worker_defaults_to_core_toolset_registry(monkeypatch):
+def test_worker_defaults_to_core_toolset_with_legacy_opt_in(monkeypatch):
     from friday_harness import agent_loop
 
+    monkeypatch.delenv("FRIDAY_TOOL_PROFILE", raising=False)
     computer = SimpleNamespace(
         os=SimpleNamespace(get_active_window=lambda: {"title": "Desktop"}),
     )
@@ -357,6 +358,21 @@ def test_worker_defaults_to_core_toolset_registry(monkeypatch):
     assert reg.tool_registry.profile == "core"
     assert "open_spotify" not in reg.tool_registry.list_names()
     assert "open_url" in reg.tool_registry.list_names()
+
+    # Explicit opt-in via FRIDAY_TOOL_PROFILE=legacy restores the legacy domain surface
+    monkeypatch.setenv("FRIDAY_TOOL_PROFILE", "legacy")
+    computer_legacy = SimpleNamespace(
+        os=SimpleNamespace(get_active_window=lambda: {"title": "Desktop"}),
+    )
+    worker_legacy = HarnessExecutionWorker("Play BTS on Spotify")
+    monkeypatch.setattr(worker_legacy, "_get_components", lambda: (lambda prompt: None, computer_legacy, object()))
+    worker_legacy.run()
+
+    reg_legacy = captured["registry"]
+    assert reg_legacy is not None
+    assert reg_legacy.tool_profile == "legacy"
+    assert reg_legacy.tool_registry.profile == "legacy"
+    assert "open_spotify" in reg_legacy.tool_registry.list_names()
 
 
 def test_worker_forwards_separate_metrics_and_logs_flags(tmp_path, monkeypatch):

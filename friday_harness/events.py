@@ -65,6 +65,7 @@ class AgentEventType(str, Enum):
     APPROVAL_RESOLVED = "approval_resolved"
     TOKEN_DELTA = "token_delta"
     CONTEXT_UPDATED = "context_updated"
+    CURSOR_MOVED = "cursor_moved"
     TASK_FINISHED = "task_finished"
 
 
@@ -172,8 +173,9 @@ GUI_OVERLAY_ACTIONS: Dict[str, str] = {
     "click_at": "click",
     "click_element": "click",
     "double_click": "double_click",
+    "double_click_element": "double_click",
     "right_click": "right_click",
-    "middle_click": "click",
+    "middle_click": "middle_click",
     "move": "move",
     "move_mouse": "move",
     "mouse_move": "move",
@@ -186,6 +188,7 @@ GUI_OVERLAY_ACTIONS: Dict[str, str] = {
     "scroll_down": "scroll",
     "type": "type",
     "type_text": "type",
+    "type_into_element": "type",
     "write": "type",
     "press": "hotkey",
     "press_key": "hotkey",
@@ -205,6 +208,110 @@ GUI_OVERLAY_ACTIONS: Dict[str, str] = {
     "inspect_screen": "inspect",
     "handoff_to_gui": "window",
 }
+
+_KEYCAP_DISPLAY_MAP: Dict[str, str] = {
+    "ctrl": "Ctrl",
+    "control": "Ctrl",
+    "ctrl_l": "Ctrl",
+    "ctrl_r": "Ctrl",
+    "alt": "Alt",
+    "alt_l": "Alt",
+    "alt_r": "Alt",
+    "option": "Option",
+    "shift": "Shift",
+    "shift_l": "Shift",
+    "shift_r": "Shift",
+    "cmd": "Cmd",
+    "command": "Cmd",
+    "super": "Super",
+    "win": "Win",
+    "meta": "Super",
+    "enter": "Enter",
+    "return": "Enter",
+    "esc": "Esc",
+    "escape": "Esc",
+    "tab": "Tab",
+    "space": "Space",
+    "backspace": "Backspace",
+    "delete": "Del",
+    "del": "Del",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+    "pageup": "PgUp",
+    "page_up": "PgUp",
+    "pagedown": "PgDn",
+    "page_down": "PgDn",
+    "home": "Home",
+    "end": "End",
+}
+
+
+def _normalize_keycaps(raw_keys: Any) -> List[str]:
+    """Converts raw key/hotkey arguments into clean display keycap strings."""
+    tokens: List[str] = []
+    if isinstance(raw_keys, (list, tuple)):
+        for item in raw_keys:
+            s = str(item or "").strip()
+            if s:
+                tokens.append(s)
+    elif isinstance(raw_keys, str):
+        raw = raw_keys.strip()
+        if raw:
+            parts = [p.strip() for p in re.split(r"[+\s,]+", raw) if p.strip()]
+            tokens.extend(parts or [raw])
+    elif raw_keys:
+        tokens.append(str(raw_keys).strip())
+
+    formatted: List[str] = []
+    for tok in tokens[:5]:
+        low = tok.lower()
+        if low in _KEYCAP_DISPLAY_MAP:
+            formatted.append(_KEYCAP_DISPLAY_MAP[low])
+        elif len(tok) == 1:
+            formatted.append(tok.upper())
+        elif re.match(r"^f\d{1,2}$", low):
+            formatted.append(tok.upper())
+        else:
+            formatted.append(tok.capitalize())
+    return formatted
+
+
+def _resolve_active_element_info(
+    args_map: Mapping[str, Any],
+    active_elements: Optional[Mapping[int, Any]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+    """Resolves a grounded SoM UIElement from `element_id`/`id` before action execution."""
+    if not active_elements:
+        return None, None, ""
+    raw_eid = args_map.get("element_id")
+    if raw_eid is None:
+        raw_eid = args_map.get("id")
+    if raw_eid is None or isinstance(raw_eid, bool):
+        return None, None, ""
+    try:
+        eid = int(raw_eid)
+    except (TypeError, ValueError):
+        return None, None, ""
+    elem = active_elements.get(eid)
+    if elem is None:
+        return None, None, ""
+
+    rect: Optional[Dict[str, Any]] = None
+    point: Optional[Dict[str, Any]] = None
+    bbox_model = getattr(elem, "bbox_model", None)
+    if isinstance(bbox_model, (list, tuple)) and len(bbox_model) == 4:
+        x1, y1, x2, y2 = (_to_number(v) for v in bbox_model)
+        if x1 is not None and y1 is not None and x2 is not None and y2 is not None and x2 > x1 and y2 > y1:
+            rect = {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
+    center_model = getattr(elem, "center_model", None)
+    if isinstance(center_model, (list, tuple)) and len(center_model) == 2:
+        cx, cy = _to_number(center_model[0]), _to_number(center_model[1])
+        if cx is not None and cy is not None:
+            point = {"x": cx, "y": cy}
+    name = str(getattr(elem, "name", "") or "").strip()
+    return rect, point, name
 
 
 def _to_number(value: Any) -> Optional[float]:
@@ -275,49 +382,117 @@ def _normalize_action_name(tool_name: str) -> str:
     return raw
 
 
-def _format_overlay_label(
+def _format_plain_overlay_label(
     *,
-    subagent: Optional[str],
     action_name: str,
+    action_kind: str,
     args: Mapping[str, Any],
-    target_point: Optional[Dict[str, Any]],
+    element_name: str = "",
+    keys: Optional[List[str]] = None,
+    scroll_delta: Optional[int] = None,
 ) -> str:
-    pretty_action = action_name.replace("_", " ").strip().title() or "Action"
-    detail = ""
-    if action_name in ("type", "type_text", "write"):
+    """Formats a clear, jargon-free label that any everyday desktop user can understand."""
+    target = (
+        element_name
+        or str(args.get("target") or args.get("element") or args.get("label") or "").strip()
+    )[:32]
+
+    if action_kind == "type":
         if args.get("sensitive"):
-            detail = "•••"
-        else:
-            txt = str(args.get("text") or args.get("value") or "").strip()
-            if txt:
-                short = txt[:28] + ("..." if len(txt) > 28 else "")
-                detail = f'"{short}"'
-    elif action_name in ("open", "open_app", "focus_window", "switch_window", "handoff_to_gui"):
-        target = str(
+            return "Typing private text"
+        txt = str(args.get("text") or args.get("value") or args.get("query") or "").strip()
+        if txt:
+            short = txt[:26] + ("..." if len(txt) > 26 else "")
+            return f'Typing "{short}"'
+        if target:
+            return f'Typing into "{target}"'
+        return "Typing text"
+
+    if action_kind == "double_click":
+        return f'Double-clicking "{target}"' if target else "Double-clicking"
+
+    if action_kind == "right_click":
+        return f'Right-clicking "{target}"' if target else "Right-clicking"
+
+    if action_kind == "middle_click":
+        return f'Middle-clicking "{target}"' if target else "Middle-clicking"
+
+    if action_kind == "click":
+        btn = str(args.get("button") or "left").strip().lower()
+        if btn == "right":
+            return f'Right-clicking "{target}"' if target else "Right-clicking"
+        if btn == "middle":
+            return f'Middle-clicking "{target}"' if target else "Middle-clicking"
+        return f'Clicking "{target}"' if target else "Clicking here"
+
+    if action_kind == "move":
+        return f'Moving to "{target}"' if target else "Moving cursor"
+
+    if action_kind == "drag":
+        return f'Dragging "{target}"' if target else "Dragging"
+
+    if action_kind == "scroll":
+        if action_name == "scroll_up" or (scroll_delta is not None and scroll_delta > 0):
+            return "Scrolling up"
+        if action_name == "scroll_down" or (scroll_delta is not None and scroll_delta < 0):
+            return "Scrolling down"
+        return "Scrolling"
+
+    if action_kind == "hotkey":
+        keycaps = keys or _normalize_keycaps(args.get("keys") or args.get("key") or args.get("combo"))
+        if keycaps:
+            return f"Pressing {' + '.join(keycaps)}"
+        return "Pressing key"
+
+    if action_kind == "window":
+        win_target = str(
             args.get("app_name")
             or args.get("app")
             or args.get("target_window")
             or args.get("window")
             or args.get("title")
             or args.get("name")
-            or ""
-        ).strip()
-        if target:
-            detail = target[:32]
-    elif action_name in ("press", "press_key", "key", "hotkey", "shortcut"):
-        keys = args.get("keys") or args.get("key") or args.get("combo")
-        if isinstance(keys, (list, tuple)):
-            detail = "+".join(str(k) for k in keys if k)[:28]
-        elif keys:
-            detail = str(keys)[:28]
-    elif target_point is not None:
-        detail = f"({target_point['x']}, {target_point['y']})"
-    else:
-        target = str(args.get("target") or args.get("element") or args.get("label") or "").strip()
-        if target:
-            detail = target[:32]
+            or target
+        ).strip()[:32]
+        if action_name in ("open", "open_app"):
+            return f"Opening {win_target}" if win_target else "Opening app"
+        if action_name in ("focus_window", "switch_window", "handoff_to_gui"):
+            return f"Switching to {win_target}" if win_target else "Switching window"
+        if action_name == "minimize_window":
+            return f"Minimizing {win_target}" if win_target else "Minimizing window"
+        if action_name == "maximize_window":
+            return f"Maximizing {win_target}" if win_target else "Maximizing window"
+        if action_name == "close_window":
+            return f"Closing {win_target}" if win_target else "Closing window"
+        return f"Working in {win_target}" if win_target else "Switching window"
 
-    body = f"{pretty_action} {detail}".strip() if detail else pretty_action
+    if action_kind == "inspect":
+        return "Looking at your screen"
+
+    pretty_action = action_name.replace("_", " ").strip().capitalize() or "Working"
+    return f"{pretty_action} {target}".strip() if target else pretty_action
+
+
+def _format_overlay_label(
+    *,
+    subagent: Optional[str],
+    action_name: str,
+    args: Mapping[str, Any],
+    target_point: Optional[Dict[str, Any]],
+    action_kind: Optional[str] = None,
+    element_name: str = "",
+    keys: Optional[List[str]] = None,
+    scroll_delta: Optional[int] = None,
+) -> str:
+    resolved_kind = action_kind or GUI_OVERLAY_ACTIONS.get(action_name, "click")
+    body = _format_plain_overlay_label(
+        action_name=action_name,
+        action_kind=resolved_kind,
+        args=args,
+        element_name=element_name,
+        keys=keys,
+        scroll_delta=scroll_delta,
+    )
     return f"{subagent} · {body}" if subagent else body
 
 
@@ -330,11 +505,12 @@ def build_overlay_metadata(
     coordinate_space: Optional[str] = None,
     canvas_size: Optional[Tuple[int, int]] = None,
     result: Optional[Any] = None,
+    active_elements: Optional[Mapping[int, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Extracts structured, optional visual-overlay metadata for GUI/desktop tool events
-    so ActionHudOverlay can render bounding boxes, click ripples, drag trails, and
-    subagent callouts without brittle string parsing.
+    so ActionHudOverlay can render bounding boxes, click ripples, drag trails, scroll
+    chevrons, keycap HUDs, and plain-language callouts without brittle string parsing.
 
     Returns None for non-GUI actions that carry no spatial metadata.
     """
@@ -342,11 +518,21 @@ def build_overlay_metadata(
     args_map: Mapping[str, Any] = args if isinstance(args, Mapping) else {}
     res_map: Mapping[str, Any] = result if isinstance(result, Mapping) else {}
 
+    elem_rect, elem_point, elem_name = _resolve_active_element_info(args_map, active_elements)
+    if not elem_name:
+        elem_name = str(res_map.get("element_name") or "").strip()
+
     target_rect: Optional[Dict[str, Any]] = None
     for container in (args_map, res_map):
-        for rkey in ("target_rect", "rect", "bbox", "bounds", "region"):
+        for rkey in ("target_rect", "rect", "bbox", "bbox_model", "bounds", "region"):
             if rkey in container:
-                target_rect = _extract_rect_from_container(container.get(rkey))
+                val = container.get(rkey)
+                if rkey == "bbox_model" and isinstance(val, (list, tuple)) and len(val) == 4:
+                    x1, y1, x2, y2 = (_to_number(v) for v in val)
+                    if x1 is not None and y1 is not None and x2 is not None and y2 is not None and x2 > x1 and y2 > y1:
+                        target_rect = {"x": x1, "y": y1, "width": x2 - x1, "height": y2 - y1}
+                else:
+                    target_rect = _extract_rect_from_container(val)
                 if target_rect is not None:
                     break
         if (
@@ -356,6 +542,8 @@ def build_overlay_metadata(
             target_rect = _extract_rect_from_container(container)
         if target_rect is not None:
             break
+    if target_rect is None and elem_rect is not None:
+        target_rect = elem_rect
 
     target_point: Optional[Dict[str, Any]] = None
     for container in (args_map, res_map):
@@ -370,6 +558,8 @@ def build_overlay_metadata(
             )
         if target_point is not None:
             break
+    if target_point is None and elem_point is not None:
+        target_point = elem_point
 
     if target_point is None and target_rect is not None:
         cx = target_rect["x"] + target_rect["width"] / 2.0
@@ -425,18 +615,58 @@ def build_overlay_metadata(
         else:
             resolved_space = "model"
 
+    scroll_delta: Optional[int] = None
+    if action_kind == "scroll":
+        raw_clicks = args_map.get("clicks", args_map.get("delta", args_map.get("amount")))
+        num_clicks = _to_number(raw_clicks)
+        if num_clicks is not None:
+            scroll_delta = int(round(num_clicks))
+        elif action_name == "scroll_up":
+            scroll_delta = 3
+        elif action_name == "scroll_down":
+            scroll_delta = -3
+
+    keycaps: List[str] = []
+    if action_kind == "hotkey":
+        raw_keys = args_map.get("keys")
+        if raw_keys is None:
+            raw_keys = args_map.get("key") or args_map.get("combo")
+        if raw_keys is None and any(k in args_map for k in ("key1", "key2", "key3")):
+            raw_keys = [args_map[k] for k in ("key1", "key2", "key3") if args_map.get(k)]
+        keycaps = _normalize_keycaps(raw_keys)
+
+    plain_label = _format_plain_overlay_label(
+        action_name=action_name,
+        action_kind=action_kind,
+        args=args_map,
+        element_name=elem_name,
+        keys=keycaps,
+        scroll_delta=scroll_delta,
+    )
     overlay: Dict[str, Any] = {
         "action_name": action_name,
         "action_kind": action_kind,
-        "label": _format_overlay_label(
-            subagent=subagent,
-            action_name=action_name,
-            args=args_map,
-            target_point=target_point,
-        ),
+        "plain_label": plain_label,
+        "label": f"{subagent} · {plain_label}" if subagent else plain_label,
     }
     if subagent:
         overlay["subagent"] = subagent
+    if elem_name:
+        overlay["element_name"] = elem_name
+    if action_kind in ("click", "double_click", "right_click", "middle_click"):
+        if action_kind == "double_click":
+            overlay["button"] = "double"
+        elif action_kind == "right_click":
+            overlay["button"] = "right"
+        elif action_kind == "middle_click":
+            overlay["button"] = "middle"
+        else:
+            overlay["button"] = str(args_map.get("button") or "left").strip().lower()
+    if scroll_delta is not None:
+        overlay["scroll_delta"] = scroll_delta
+        overlay["direction"] = "up" if scroll_delta >= 0 else "down"
+    if keycaps:
+        overlay["keys"] = keycaps
     if target_point is not None:
         overlay["target_point"] = target_point
     if end_point is not None:

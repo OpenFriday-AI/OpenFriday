@@ -27,7 +27,7 @@ try:
     from PyQt6.QtGui import (
         QPainter, QPainterPath, QColor, QPen, QBrush,
         QConicalGradient, QLinearGradient, QFont, QFontMetricsF,
-        QGuiApplication, QScreen,
+        QGuiApplication, QScreen, QCursor,
     )
     from PyQt6.QtWidgets import QWidget
 except ImportError:
@@ -38,7 +38,7 @@ except ImportError:
     from PySide6.QtGui import (
         QPainter, QPainterPath, QColor, QPen, QBrush,
         QConicalGradient, QLinearGradient, QFont, QFontMetricsF,
-        QGuiApplication, QScreen,
+        QGuiApplication, QScreen, QCursor,
     )
     from PySide6.QtWidgets import QWidget
 
@@ -78,13 +78,18 @@ _EMOJI_PATTERN = re.compile(
     flags=re.UNICODE,
 )
 
-# OLED-Monochrome + Subtle Luminous Accent Tokens
-_COLOR_SURFACE = QColor(14, 14, 16, 244)
-_COLOR_PILL_BG = QColor(20, 20, 20, 248)
-_COLOR_BORDER = QColor(38, 38, 38)
-_COLOR_TEXT_PRIMARY = QColor(237, 237, 237)
-_COLOR_TEXT_SECONDARY = QColor(161, 161, 170)
-_COLOR_ACCENT = QColor("#89AAFF")
+# High-Contrast OLED + Universal Light/Dark Accent Tokens
+_COLOR_SURFACE = QColor(14, 15, 19, 246)
+_COLOR_PILL_BG = QColor(18, 19, 23, 248)
+_COLOR_BORDER = QColor(48, 52, 62)
+_COLOR_CONTRAST_SHADOW = QColor(8, 10, 14, 215)
+_COLOR_TEXT_PRIMARY = QColor(242, 244, 248)
+_COLOR_TEXT_SECONDARY = QColor(172, 176, 188)
+_COLOR_ACCENT = QColor("#60A5FA")
+_COLOR_ACCENT_DOUBLE = QColor("#38BDF8")
+_COLOR_ACCENT_RIGHT = QColor("#F59E0B")
+_COLOR_ACCENT_DRAG = QColor("#818CF8")
+_COLOR_ACCENT_SCROLL = QColor("#34D399")
 _COLOR_ACCENT_VERIFIED = QColor("#4ADE80")
 _COLOR_ACCENT_ERROR = QColor("#F87171")
 _COLOR_WHITE = QColor(255, 255, 255)
@@ -286,13 +291,100 @@ class TargetRectEffect:
 
 @dataclass
 class ClickRippleEffect:
-    """Expanding luminous click ripple and center focus dot."""
+    """Expanding high-contrast click ripple, center pin, and optional action tag."""
 
     center: QPoint
     button: str = "left"
     elapsed_s: float = 0.0
-    duration_s: float = 0.65
-    max_radius: float = 34.0
+    duration_s: float = 0.85
+    max_radius: float = 42.0
+    tag: str = ""
+    accent: QColor = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.accent is None:
+            btn = str(self.button or "left").strip().lower()
+            if btn == "right":
+                self.accent = QColor(_COLOR_ACCENT_RIGHT)
+            elif btn == "double":
+                self.accent = QColor(_COLOR_ACCENT_DOUBLE)
+            else:
+                self.accent = QColor(_COLOR_ACCENT)
+        if not self.tag:
+            btn = str(self.button or "left").strip().lower()
+            if btn == "double":
+                self.tag = "2x"
+            elif btn == "right":
+                self.tag = "Right-click"
+
+
+@dataclass
+class AimPreviewEffect:
+    """Converging pre-click aim reticle guiding the user's eye before a click lands."""
+
+    center: QPoint
+    label: str = ""
+    button: str = "left"
+    elapsed_s: float = 0.0
+    duration_s: float = 0.45
+    start_radius: float = 40.0
+    end_radius: float = 11.0
+    accent: QColor = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.accent is None:
+            btn = str(self.button or "left").strip().lower()
+            if btn == "right":
+                self.accent = QColor(_COLOR_ACCENT_RIGHT)
+            elif btn == "double":
+                self.accent = QColor(_COLOR_ACCENT_DOUBLE)
+            else:
+                self.accent = QColor(_COLOR_ACCENT)
+
+
+@dataclass
+class ScrollEffect:
+    """Animated directional scroll chevrons rendered near the live cursor."""
+
+    center: QPoint
+    direction: str = "down"
+    label: str = ""
+    elapsed_s: float = 0.0
+    duration_s: float = 0.95
+    accent: QColor = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.accent is None:
+            self.accent = QColor(_COLOR_ACCENT_SCROLL)
+
+
+@dataclass
+class HotkeyEffect:
+    """Floating tactile on-screen keycap badge for shortcuts and key presses."""
+
+    keys: List[str]
+    label: str = ""
+    elapsed_s: float = 0.0
+    duration_s: float = 1.45
+    accent: QColor = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.accent is None:
+            self.accent = QColor(_COLOR_ACCENT)
+
+
+@dataclass
+class LiveCursorBeacon:
+    """Real-time spring-smoothed pointer halo + compact tag showing where Friday's cursor is."""
+
+    active: bool = False
+    current_pos: Optional[QPointF] = None
+    target_pos: Optional[QPointF] = None
+    state: str = "hovering"
+    action_tag: str = ""
+    opacity: float = 0.0
+    press_pulse: float = 0.0
+    idle_s: float = 0.0
     accent: QColor = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
@@ -372,12 +464,13 @@ class _TargetHighlight(QWidget):
 
 class _VisualInteractionCanvas(QWidget):
     """
-    Full-screen / virtual-desktop click-through layer rendering spatial visual
-    feedback: target bounding boxes, cursor trails, click ripples, drag vectors,
-    typing indicators, and floating subagent callouts.
+    Full-screen / virtual-desktop click-through layer rendering high-contrast spatial
+    visual feedback: live cursor beacon, pre-click aim reticles, target bounding boxes,
+    cursor trails, distinct click ripples, drag vectors, scroll chevrons, typing
+    indicators, tactile keycap HUDs, ambient active-control border, and callouts.
     """
 
-    MAX_TRAIL_POINTS = 18
+    MAX_TRAIL_POINTS = 22
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent, _OVERLAY_FLAGS)
@@ -385,13 +478,26 @@ class _VisualInteractionCanvas(QWidget):
         self._reduced_motion: bool = False
         self._pulse_phase: float = 0.0
         self._callout_font = make_ui_font(11, QFont.Weight.Medium)
+        self._badge_font = make_ui_font(10, QFont.Weight.DemiBold)
+        self._keycap_font = make_ui_font(12, QFont.Weight.DemiBold)
         self._mono_font = make_ui_font(11, QFont.Weight.Normal)
 
         self.target_rects: List[TargetRectEffect] = []
         self.ripples: List[ClickRippleEffect] = []
+        self.aim_previews: List[AimPreviewEffect] = []
         self.trail: List[CursorTrailPoint] = []
         self.drags: List[DragEffect] = []
         self.typing_effects: List[TypingEffect] = []
+        self.scrolls: List[ScrollEffect] = []
+        self.hotkeys: List[HotkeyEffect] = []
+        self.cursor_beacon: LiveCursorBeacon = LiveCursorBeacon()
+
+        self.control_active: bool = False
+        self.edge_glow_enabled: bool = True
+        self.cursor_beacon_enabled: bool = True
+        self.capture_muted: bool = False
+        self.wayland_banner_text: str = ""
+        self._edge_opacity: float = 0.0
 
         self.hide()
 
@@ -399,9 +505,15 @@ class _VisualInteractionCanvas(QWidget):
         return bool(
             self.target_rects
             or self.ripples
+            or self.aim_previews
             or self.trail
             or self.drags
             or self.typing_effects
+            or self.scrolls
+            or self.hotkeys
+            or (self.cursor_beacon_enabled and self.cursor_beacon.active and self.cursor_beacon.opacity > 0.01)
+            or (self.control_active and (self.edge_glow_enabled or bool(self.wayland_banner_text)))
+            or self._edge_opacity > 0.01
         )
 
     def set_reduced_motion(self, enabled: bool) -> None:
@@ -409,7 +521,30 @@ class _VisualInteractionCanvas(QWidget):
         if self._reduced_motion:
             # Collapse transient motion trails when reduced motion is turned on
             self.trail.clear()
+            self.aim_previews.clear()
         self.update()
+
+    def set_capture_muted(self, muted: bool) -> None:
+        """Temporarily hide canvas during screen capture without wiping active cues."""
+        muted = bool(muted)
+        if self.capture_muted == muted:
+            return
+        self.capture_muted = muted
+        if muted:
+            if self.isVisible():
+                self.hide()
+        else:
+            if self.has_active_effects():
+                self.ensure_visible()
+
+    def set_control_active(self, active: bool) -> None:
+        self.control_active = bool(active)
+        if self.control_active:
+            if not self.capture_muted:
+                self.ensure_visible()
+        else:
+            self.wayland_banner_text = ""
+            self.cursor_beacon.active = False
 
     def sync_geometry(self) -> None:
         vgeo = _virtual_desktop_geometry()
@@ -420,7 +555,7 @@ class _VisualInteractionCanvas(QWidget):
                 self.setGeometry(vgeo)
 
     def ensure_visible(self) -> None:
-        if not self.has_active_effects():
+        if self.capture_muted or not self.has_active_effects():
             return
         self.sync_geometry()
         if not self.isVisible():
@@ -430,9 +565,20 @@ class _VisualInteractionCanvas(QWidget):
     def clear_all(self) -> None:
         self.target_rects.clear()
         self.ripples.clear()
+        self.aim_previews.clear()
         self.trail.clear()
         self.drags.clear()
         self.typing_effects.clear()
+        self.scrolls.clear()
+        self.hotkeys.clear()
+        self.cursor_beacon.active = False
+        self.cursor_beacon.opacity = 0.0
+        self.cursor_beacon.current_pos = None
+        self.cursor_beacon.target_pos = None
+        self.cursor_beacon.action_tag = ""
+        self.control_active = False
+        self.wayland_banner_text = ""
+        self._edge_opacity = 0.0
         self.hide()
 
     def record_trail_point(self, point: QPoint) -> None:
@@ -444,6 +590,49 @@ class _VisualInteractionCanvas(QWidget):
         self.trail.append(CursorTrailPoint(point=QPoint(point)))
         if len(self.trail) > self.MAX_TRAIL_POINTS:
             self.trail = self.trail[-self.MAX_TRAIL_POINTS:]
+
+    def update_cursor(
+        self,
+        point: QPoint,
+        *,
+        state: str = "moving",
+        action_tag: str = "",
+        record_trail: bool = True,
+    ) -> None:
+        if not self.cursor_beacon_enabled:
+            return
+        pt_f = QPointF(float(point.x()), float(point.y()))
+        beacon = self.cursor_beacon
+        beacon.active = True
+        beacon.target_pos = pt_f
+        if beacon.current_pos is None or self._reduced_motion:
+            beacon.current_pos = QPointF(pt_f)
+        beacon.state = str(state or "moving").strip().lower()
+        if action_tag:
+            beacon.action_tag = _strip_emojis(action_tag, fallback="")[:28]
+        elif beacon.state == "moving":
+            beacon.action_tag = "Moving"
+        elif beacon.state == "clicking":
+            beacon.action_tag = "Clicking"
+        elif beacon.state == "dragging":
+            beacon.action_tag = "Dragging"
+        elif beacon.state == "scrolling":
+            beacon.action_tag = "Scrolling"
+        elif beacon.state == "typing":
+            beacon.action_tag = "Typing"
+        beacon.opacity = max(beacon.opacity, 0.95)
+        beacon.idle_s = 0.0
+        if beacon.state == "clicking":
+            beacon.press_pulse = 1.0
+        if beacon.state == "dragging":
+            beacon.accent = QColor(_COLOR_ACCENT_DRAG)
+        elif beacon.state == "scrolling":
+            beacon.accent = QColor(_COLOR_ACCENT_SCROLL)
+        else:
+            beacon.accent = QColor(_COLOR_ACCENT)
+        if record_trail and beacon.state in ("moving", "dragging"):
+            self.record_trail_point(point)
+        self.ensure_visible()
 
     def add_target_rect(self, effect: TargetRectEffect) -> None:
         # Keep at most 4 simultaneous highlights so screen stays uncluttered
@@ -458,6 +647,14 @@ class _VisualInteractionCanvas(QWidget):
             self.ripples = self.ripples[-8:]
         self.ensure_visible()
 
+    def add_aim_preview(self, effect: AimPreviewEffect) -> None:
+        if self._reduced_motion:
+            return
+        self.aim_previews.append(effect)
+        if len(self.aim_previews) > 4:
+            self.aim_previews = self.aim_previews[-4:]
+        self.ensure_visible()
+
     def add_drag(self, effect: DragEffect) -> None:
         self.drags.append(effect)
         if len(self.drags) > 4:
@@ -468,6 +665,15 @@ class _VisualInteractionCanvas(QWidget):
         self.typing_effects.append(effect)
         if len(self.typing_effects) > 4:
             self.typing_effects = self.typing_effects[-4:]
+        self.ensure_visible()
+
+    def add_scroll(self, effect: ScrollEffect) -> None:
+        # Replace previous scroll cue so rapid wheel ticks stay crisp and clean
+        self.scrolls = [effect]
+        self.ensure_visible()
+
+    def add_hotkey(self, effect: HotkeyEffect) -> None:
+        self.hotkeys = [effect]
         self.ensure_visible()
 
     def begin_fade_out(self, fade_s: float = 0.42, accent: Optional[QColor] = None) -> None:
@@ -503,10 +709,14 @@ class _VisualInteractionCanvas(QWidget):
                 next_rects.append(rect_fx)
         self.target_rects = next_rects
 
-        # 2. Click ripples
+        # 2. Click ripples & pre-click aim reticles
         self.ripples = [
             r for r in self.ripples
             if _advance_effect(r, dt) < r.duration_s
+        ]
+        self.aim_previews = [
+            a for a in self.aim_previews
+            if _advance_effect(a, dt) < a.duration_s
         ]
 
         # 3. Cursor trail
@@ -517,20 +727,69 @@ class _VisualInteractionCanvas(QWidget):
                 next_trail.append(pt)
         self.trail = next_trail
 
-        # 4. Drag effects
+        # 4. Drag, typing, scroll, and hotkey effects
         self.drags = [
             d for d in self.drags
             if _advance_effect(d, dt) < d.duration_s
         ]
-
-        # 5. Typing effects
         self.typing_effects = [
             t for t in self.typing_effects
             if _advance_effect(t, dt) < t.duration_s
         ]
+        self.scrolls = [
+            s for s in self.scrolls
+            if _advance_effect(s, dt) < s.duration_s
+        ]
+        self.hotkeys = [
+            h for h in self.hotkeys
+            if _advance_effect(h, dt) < h.duration_s
+        ]
+
+        # 5. Live cursor beacon spring smoothing & idle fade
+        beacon = self.cursor_beacon
+        if beacon.active:
+            if beacon.press_pulse > 0.0:
+                beacon.press_pulse = max(0.0, beacon.press_pulse - dt * 5.0)
+            # Non-Wayland fallback: keep live cursor synced with real pointer while Friday is active
+            if (
+                self.control_active
+                and not QGuiApplication.platformName().startswith(("wayland", "offscreen"))
+                and beacon.idle_s > 0.25
+            ):
+                try:
+                    gpos = QCursor.pos()
+                    beacon.target_pos = QPointF(float(gpos.x()), float(gpos.y()))
+                except Exception:
+                    pass
+            if beacon.target_pos is not None:
+                if beacon.current_pos is None or self._reduced_motion:
+                    beacon.current_pos = QPointF(beacon.target_pos)
+                else:
+                    lerp = min(1.0, dt * 22.0)
+                    nx = beacon.current_pos.x() + (beacon.target_pos.x() - beacon.current_pos.x()) * lerp
+                    ny = beacon.current_pos.y() + (beacon.target_pos.y() - beacon.current_pos.y()) * lerp
+                    beacon.current_pos = QPointF(nx, ny)
+            beacon.idle_s += dt
+            if self.control_active:
+                beacon.opacity = min(1.0, beacon.opacity + dt * 7.0)
+            else:
+                # Auto-fade smoothly when no full task session is holding control
+                if beacon.idle_s > 1.8:
+                    beacon.opacity = max(0.0, beacon.opacity - dt * 2.5)
+                    if beacon.opacity <= 0.01:
+                        beacon.active = False
+                        beacon.opacity = 0.0
+        elif beacon.opacity > 0.0:
+            beacon.opacity = max(0.0, beacon.opacity - dt * 5.0)
+
+        # 6. Ambient screen-edge glow fade
+        target_edge = 1.0 if (self.control_active and self.edge_glow_enabled) else 0.0
+        self._edge_opacity += (target_edge - self._edge_opacity) * min(1.0, dt * 7.0)
+        if target_edge == 0.0 and self._edge_opacity <= 0.01:
+            self._edge_opacity = 0.0
 
         active = self.has_active_effects()
-        if not active:
+        if self.capture_muted or not active:
             if self.isVisible():
                 self.hide()
         else:
@@ -540,9 +799,9 @@ class _VisualInteractionCanvas(QWidget):
                 self.update()
         return active
 
-    def _to_local_point(self, pt: QPoint) -> QPointF:
+    def _to_local_point(self, pt: Union[QPoint, QPointF]) -> QPointF:
         origin = self.geometry().topLeft()
-        return QPointF(float(pt.x() - origin.x()), float(pt.y() - origin.y()))
+        return QPointF(float(pt.x()) - float(origin.x()), float(pt.y()) - float(origin.y()))
 
     def _to_local_rect(self, rect: QRect) -> QRectF:
         origin = self.geometry().topLeft()
@@ -554,13 +813,15 @@ class _VisualInteractionCanvas(QWidget):
         )
 
     def paintEvent(self, _event) -> None:
-        if not self.has_active_effects():
+        if self.capture_muted or not self.has_active_effects():
             return
 
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
+        if self._edge_opacity > 0.01:
+            self._paint_edge_glow(p)
         self._paint_cursor_trail(p)
         for rect_fx in self.target_rects:
             self._paint_target_rect(p, rect_fx)
@@ -568,8 +829,38 @@ class _VisualInteractionCanvas(QWidget):
             self._paint_drag(p, drag_fx)
         for typing_fx in self.typing_effects:
             self._paint_typing(p, typing_fx)
+        for aim_fx in self.aim_previews:
+            self._paint_aim_preview(p, aim_fx)
         for ripple_fx in self.ripples:
             self._paint_ripple(p, ripple_fx)
+        for scroll_fx in self.scrolls:
+            self._paint_scroll(p, scroll_fx)
+        if self.cursor_beacon_enabled and self.cursor_beacon.opacity > 0.01 and self.cursor_beacon.current_pos is not None:
+            self._paint_cursor_beacon(p)
+        for hotkey_fx in self.hotkeys:
+            self._paint_hotkey(p, hotkey_fx)
+        if self.wayland_banner_text and QGuiApplication.platformName().startswith("wayland"):
+            self._paint_wayland_banner(p)
+
+    def _paint_edge_glow(self, p: QPainter) -> None:
+        """Subtle luminous perimeter frame signaling that Friday is actively driving the desktop."""
+        pulse = 0.0 if self._reduced_motion else (0.5 + 0.5 * math.sin(self._pulse_phase * 0.6))
+        alpha = max(0.0, min(1.0, self._edge_opacity))
+        p.save()
+        p.setOpacity(alpha)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        w, h = float(self.width()), float(self.height())
+        outer = QColor(_COLOR_ACCENT)
+        outer.setAlpha(int(34 + 18 * pulse))
+        p.setPen(QPen(outer, 10.0))
+        p.drawRect(QRectF(5.0, 5.0, max(1.0, w - 10.0), max(1.0, h - 10.0)))
+
+        inner = QColor(_COLOR_ACCENT)
+        inner.setAlpha(int(120 + 45 * pulse))
+        p.setPen(QPen(inner, 2.0))
+        p.drawRect(QRectF(1.0, 1.0, max(1.0, w - 2.0), max(1.0, h - 2.0)))
+        p.restore()
 
     def _paint_cursor_trail(self, p: QPainter) -> None:
         if len(self.trail) < 2:
@@ -583,25 +874,79 @@ class _VisualInteractionCanvas(QWidget):
             p0 = self._to_local_point(prev.point)
             p1 = self._to_local_point(curr.point)
 
-            # Soft outer glow
+            # Dark contrast backing for light backgrounds
+            shadow = QColor(_COLOR_CONTRAST_SHADOW)
+            shadow.setAlpha(int(115 * life))
+            p.setPen(QPen(shadow, 5.8 * life + 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(p0, p1)
+
+            # Luminous accent glow
             glow = QColor(_COLOR_ACCENT)
-            glow.setAlpha(int(55 * life))
-            p.setPen(QPen(glow, 4.5 * life + 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            glow.setAlpha(int(130 * life))
+            p.setPen(QPen(glow, 3.8 * life + 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawLine(p0, p1)
 
-            # Crisp inner monochrome filament
-            core = QColor(237, 237, 237, int(190 * life))
-            p.setPen(QPen(core, 1.6 * life + 0.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            # Crisp white inner filament
+            core = QColor(255, 255, 255, int(225 * life))
+            p.setPen(QPen(core, 1.6 * life + 0.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawLine(p0, p1)
 
-        # Leading pointer dot
-        head = self.trail[-1]
-        head_life = max(0.0, 1.0 - (head.age_s / max(0.05, head.max_age_s)))
-        if head_life > 0.05:
-            hp = self._to_local_point(head.point)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(237, 237, 237, int(220 * head_life)))
-            p.drawEllipse(hp, 3.0, 3.0)
+    def _paint_cursor_beacon(self, p: QPainter) -> None:
+        """High-contrast live cursor halo + crosshair ticks + compact 'Friday' tag."""
+        beacon = self.cursor_beacon
+        if beacon.current_pos is None:
+            return
+        center = self._to_local_point(beacon.current_pos)
+        pulse = 0.0 if self._reduced_motion else (0.5 + 0.5 * math.sin(self._pulse_phase))
+        press_scale = 1.0 - 0.24 * beacon.press_pulse
+        radius = (15.5 + 1.8 * pulse) * press_scale
+
+        p.save()
+        p.setOpacity(max(0.0, min(1.0, beacon.opacity)))
+
+        # Soft tinted interior fill so the ring reads as a clear spotlight
+        fill = QColor(beacon.accent)
+        fill.setAlpha(int(36 + 24 * beacon.press_pulse))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(fill)
+        p.drawEllipse(center, radius, radius)
+
+        # Dual-stroke ring: dark contrast halo + crisp bright accent
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 5.0))
+        p.drawEllipse(center, radius, radius)
+
+        ring_col = QColor(beacon.accent)
+        ring_col.setAlpha(248)
+        p.setPen(QPen(ring_col, 2.4))
+        p.drawEllipse(center, radius, radius)
+
+        # Four crisp N/E/S/W ticks pointing at the exact cursor hotspot
+        tick_inner = radius + 2.5
+        tick_outer = radius + 6.5
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            a = QPointF(center.x() + dx * tick_inner, center.y() + dy * tick_inner)
+            b = QPointF(center.x() + dx * tick_outer, center.y() + dy * tick_outer)
+            p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 3.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(a, b)
+            p.setPen(QPen(_COLOR_WHITE, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(a, b)
+
+        # Exact hotspot dot (dual-stroke)
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 1.8))
+        p.setBrush(_COLOR_WHITE)
+        p.drawEllipse(center, 2.8, 2.8)
+
+        # Compact floating "Friday" badge tucked cleanly bottom-right of cursor
+        tag_text = f"Friday · {beacon.action_tag}" if beacon.action_tag else "Friday"
+        self._paint_callout_badge(
+            p,
+            tag_text,
+            center.x() + radius + 10.0,
+            center.y() + radius + 6.0,
+            beacon.accent,
+        )
+        p.restore()
 
     def _paint_target_rect(self, p: QPainter, fx: TargetRectEffect) -> None:
         alpha = max(0.0, min(1.0, fx.opacity))
@@ -614,46 +959,80 @@ class _VisualInteractionCanvas(QWidget):
         p.save()
         p.setOpacity(alpha)
 
-        # Subtle luminous inner tint
+        # Luminous inner tint
         fill_color = QColor(fx.accent)
-        fill_color.setAlpha(int(14 + 10 * pulse))
+        fill_color.setAlpha(int(24 + 14 * pulse))
         path = QPainterPath()
         radius = min(8.0, r.width() * 0.25, r.height() * 0.25)
         path.addRoundedRect(r, radius, radius)
         p.fillPath(path, fill_color)
 
-        # Crisp thin monochrome perimeter
-        border = QColor(237, 237, 237, int(75 + 35 * pulse))
-        p.setPen(QPen(border, 1.0))
+        # Dual-stroke perimeter (dark outer + bright accent inner)
         p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(8, 10, 14, int(155 + 30 * pulse)), 3.2))
         p.drawPath(path)
 
-        # Animated luminous corner brackets
-        bracket_len = max(6.0, min(18.0, min(r.width(), r.height()) * 0.28))
-        bracket_color = QColor(fx.accent)
-        bracket_color.setAlpha(int(215 + 40 * pulse))
-        bpen = QPen(bracket_color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        p.setPen(bpen)
+        border = QColor(fx.accent)
+        border.setAlpha(int(175 + 45 * pulse))
+        p.setPen(QPen(border, 1.5))
+        p.drawPath(path)
 
+        # High-contrast animated corner brackets
+        bracket_len = max(8.0, min(20.0, min(r.width(), r.height()) * 0.30))
         left, top, right, bottom = r.left(), r.top(), r.right(), r.bottom()
-        # Top-left
-        p.drawLine(QPointF(left, top + bracket_len), QPointF(left, top))
-        p.drawLine(QPointF(left, top), QPointF(left + bracket_len, top))
-        # Top-right
-        p.drawLine(QPointF(right - bracket_len, top), QPointF(right, top))
-        p.drawLine(QPointF(right, top), QPointF(right, top + bracket_len))
-        # Bottom-left
-        p.drawLine(QPointF(left, bottom - bracket_len), QPointF(left, bottom))
-        p.drawLine(QPointF(left, bottom), QPointF(left + bracket_len, bottom))
-        # Bottom-right
-        p.drawLine(QPointF(right - bracket_len, bottom), QPointF(right, bottom))
-        p.drawLine(QPointF(right, bottom), QPointF(right, bottom - bracket_len))
+        corners = (
+            (QPointF(left, top + bracket_len), QPointF(left, top), QPointF(left + bracket_len, top)),
+            (QPointF(right - bracket_len, top), QPointF(right, top), QPointF(right, top + bracket_len)),
+            (QPointF(left, bottom - bracket_len), QPointF(left, bottom), QPointF(left + bracket_len, bottom)),
+            (QPointF(right - bracket_len, bottom), QPointF(right, bottom), QPointF(right, bottom - bracket_len)),
+        )
+        # Shadow pass
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 5.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for a, b, c in corners:
+            p.drawLine(a, b)
+            p.drawLine(b, c)
+        # Bright pass
+        bracket_color = QColor(fx.accent)
+        bracket_color.setAlpha(int(230 + 25 * pulse))
+        p.setPen(QPen(bracket_color, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for a, b, c in corners:
+            p.drawLine(a, b)
+            p.drawLine(b, c)
 
-        # Optional floating subagent callout pill anchored to target rect
+        # Floating callout pill anchored above target rect (flips below if near top edge)
         callout = fx.callout_text
         if callout:
-            self._paint_callout_badge(p, callout, r.left(), r.top() - 28.0, fx.accent)
+            badge_y = r.top() - 28.0 if r.top() >= 36.0 else r.bottom() + 6.0
+            self._paint_callout_badge(p, callout, r.left(), badge_y, fx.accent)
 
+        p.restore()
+
+    def _paint_aim_preview(self, p: QPainter, fx: AimPreviewEffect) -> None:
+        """Converging pre-click aim reticle guiding the eye to the exact click target."""
+        t = max(0.0, min(1.0, fx.elapsed_s / max(0.05, fx.duration_s)))
+        ease = 1.0 - (1.0 - t) ** 2
+        radius = fx.start_radius + (fx.end_radius - fx.start_radius) * ease
+        alpha = min(1.0, t * 4.0) * (1.0 if t < 0.8 else max(0.0, 1.0 - (t - 0.8) / 0.2))
+        center = self._to_local_point(fx.center)
+
+        p.save()
+        p.setOpacity(alpha)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        # Dual-stroke contracting dashed reticle
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 4.6, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        p.drawEllipse(center, radius, radius)
+
+        p.setPen(QPen(fx.accent, 2.2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        p.drawEllipse(center, radius, radius)
+
+        # Bright center target pip
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 2.0))
+        p.setBrush(_COLOR_WHITE)
+        p.drawEllipse(center, 3.2, 3.2)
+
+        if fx.label:
+            self._paint_callout_badge(p, fx.label, center.x() + 18.0, center.y() - 30.0, fx.accent)
         p.restore()
 
     def _paint_ripple(self, p: QPainter, fx: ClickRippleEffect) -> None:
@@ -663,34 +1042,52 @@ class _VisualInteractionCanvas(QWidget):
         center = self._to_local_point(fx.center)
 
         p.save()
-        # Primary expanding ring
-        r1 = 6.0 + (fx.max_radius - 6.0) * ease
-        glow = QColor(fx.accent)
-        glow.setAlpha(int(85 * fade))
+        # Primary expanding ring with high-contrast dark halo
+        r1 = 7.0 + (fx.max_radius - 7.0) * ease
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(glow, 4.0 * fade + 1.0))
+
+        shadow = QColor(_COLOR_CONTRAST_SHADOW)
+        shadow.setAlpha(int(170 * fade))
+        p.setPen(QPen(shadow, 6.0 * fade + 2.2))
         p.drawEllipse(center, r1, r1)
 
-        ring = QColor(237, 237, 237, int(235 * fade))
-        p.setPen(QPen(ring, 1.5))
+        accent_ring = QColor(fx.accent)
+        accent_ring.setAlpha(int(245 * fade))
+        p.setPen(QPen(accent_ring, 3.0 * fade + 1.4))
         p.drawEllipse(center, r1, r1)
+
+        inner_white = QColor(255, 255, 255, int(235 * fade))
+        p.setPen(QPen(inner_white, 1.2))
+        p.drawEllipse(center, max(2.0, r1 - 1.2), max(2.0, r1 - 1.2))
 
         # Second staggered ring for double-click
-        if fx.button == "double" and t > 0.18:
-            t2 = min(1.0, (t - 0.18) / 0.82)
-            r2 = 4.0 + (fx.max_radius * 0.82) * (1.0 - (1.0 - t2) ** 3)
+        if fx.button == "double" and t > 0.16:
+            t2 = min(1.0, (t - 0.16) / 0.84)
+            r2 = 5.0 + (fx.max_radius * 0.85) * (1.0 - (1.0 - t2) ** 3)
             fade2 = max(0.0, 1.0 - t2)
+            sh2 = QColor(_COLOR_CONTRAST_SHADOW)
+            sh2.setAlpha(int(155 * fade2))
+            p.setPen(QPen(sh2, 4.6 * fade2 + 1.6))
+            p.drawEllipse(center, r2, r2)
             ring2 = QColor(fx.accent)
-            ring2.setAlpha(int(210 * fade2))
-            p.setPen(QPen(ring2, 1.4))
+            ring2.setAlpha(int(240 * fade2))
+            p.setPen(QPen(ring2, 2.2))
             p.drawEllipse(center, r2, r2)
 
-        # Crisp center focus dot
-        dot_alpha = int(240 * max(0.0, 1.0 - t * 1.3))
-        if dot_alpha > 5:
+        # Lingering click pin dot so the user sees the exact spot even as the cursor leaves
+        pin_fade = 1.0 if t < 0.55 else max(0.0, 1.0 - (t - 0.55) / 0.45)
+        if pin_fade > 0.04:
+            p.setPen(QPen(QColor(8, 10, 14, int(220 * pin_fade)), 2.2))
+            p.setBrush(QColor(fx.accent.red(), fx.accent.green(), fx.accent.blue(), int(245 * pin_fade)))
+            p.drawEllipse(center, 4.5, 4.5)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, dot_alpha))
-            p.drawEllipse(center, 3.0, 3.0)
+            p.setBrush(QColor(255, 255, 255, int(245 * pin_fade)))
+            p.drawEllipse(center, 2.0, 2.0)
+
+        # Mini pill tag for right-click / double-click distinction
+        if fx.tag and pin_fade > 0.08:
+            p.setOpacity(pin_fade)
+            self._paint_callout_badge(p, fx.tag, center.x() + 16.0, center.y() - 28.0, fx.accent)
 
         p.restore()
 
@@ -703,27 +1100,35 @@ class _VisualInteractionCanvas(QWidget):
         p.save()
         p.setOpacity(fade)
 
-        # Origin ring
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(237, 237, 237, 210), 1.6))
-        p.drawEllipse(p0, 5.5, 5.5)
+        # Origin pin (dual-stroke)
+        p.setBrush(QColor(fx.accent))
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 2.6))
+        p.drawEllipse(p0, 6.0, 6.0)
+        p.setBrush(_COLOR_WHITE)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(p0, 2.5, 2.5)
 
-        # Dashed luminous vector line
-        line_pen = QPen(QColor(fx.accent), 1.8, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap)
-        p.setPen(line_pen)
+        # Dashed high-contrast vector line
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 4.8, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(p0, p1)
+        p.setPen(QPen(QColor(fx.accent), 2.4, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(p0, p1)
 
-        # Arrowhead at destination
+        # Destination ring + arrowhead
         dx = p1.x() - p0.x()
         dy = p1.y() - p0.y()
         dist = math.hypot(dx, dy)
         if dist > 4.0:
             ux, uy = dx / dist, dy / dist
-            head_len = 10.0
-            wing = 5.0
+            head_len = 12.0
+            wing = 6.0
             left_pt = QPointF(p1.x() - ux * head_len - uy * wing, p1.y() - uy * head_len + ux * wing)
             right_pt = QPointF(p1.x() - ux * head_len + uy * wing, p1.y() - uy * head_len - ux * wing)
-            p.setPen(QPen(QColor(237, 237, 237, 230), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 4.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(p1, left_pt)
+            p.drawLine(p1, right_pt)
+            p.setPen(QPen(_COLOR_WHITE, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawLine(p1, left_pt)
             p.drawLine(p1, right_pt)
 
@@ -732,13 +1137,13 @@ class _VisualInteractionCanvas(QWidget):
             bead_t = min(1.0, t * 1.4)
             bx = p0.x() + dx * bead_t
             by = p0.y() + dy * bead_t
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 235))
-            p.drawEllipse(QPointF(bx, by), 3.6, 3.6)
+            p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 2.2))
+            p.setBrush(_COLOR_WHITE)
+            p.drawEllipse(QPointF(bx, by), 4.2, 4.2)
 
         if fx.label:
             mid_x = (p0.x() + p1.x()) * 0.5 - 40.0
-            mid_y = min(p0.y(), p1.y()) - 28.0
+            mid_y = min(p0.y(), p1.y()) - 30.0
             self._paint_callout_badge(p, fx.label, mid_x, mid_y, fx.accent)
 
         p.restore()
@@ -751,27 +1156,170 @@ class _VisualInteractionCanvas(QWidget):
         p.save()
         p.setOpacity(fade)
 
-        # Subtle focus halo around target field/point
-        halo = QColor(fx.accent)
-        halo.setAlpha(120)
-        p.setBrush(QColor(137, 170, 255, 16))
-        p.setPen(QPen(halo, 1.4))
+        # High-contrast focus halo around target field/point
+        fill = QColor(fx.accent)
+        fill.setAlpha(24)
+        p.setBrush(fill)
+        p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 3.6))
         p.drawRoundedRect(r, 6.0, 6.0)
 
-        # Blinking vertical caret
+        halo = QColor(fx.accent)
+        halo.setAlpha(215)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(halo, 1.8))
+        p.drawRoundedRect(r, 6.0, 6.0)
+
+        # Blinking vertical caret (dual-stroke)
         caret_visible = True if self._reduced_motion else (int(fx.elapsed_s * 3.5) % 2 == 0)
         if caret_visible:
             cx = r.left() + 8.0
             cy1 = r.top() + 5.0
             cy2 = r.bottom() - 5.0
             if cy2 > cy1 + 2.0:
-                p.setPen(QPen(QColor(255, 255, 255, 240), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(cx, cy1), QPointF(cx, cy2))
+                p.setPen(QPen(_COLOR_WHITE, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(QPointF(cx, cy1), QPointF(cx, cy2))
 
-        badge_text = fx.label or (f'Type "{fx.text_preview}"' if fx.text_preview else "")
+        badge_text = fx.label or (f'Typing "{fx.text_preview}"' if fx.text_preview else "")
         if badge_text:
-            self._paint_callout_badge(p, badge_text, r.left(), r.top() - 28.0, fx.accent)
+            badge_y = r.top() - 28.0 if r.top() >= 36.0 else r.bottom() + 6.0
+            self._paint_callout_badge(p, badge_text, r.left(), badge_y, fx.accent)
 
+        p.restore()
+
+    def _paint_scroll(self, p: QPainter, fx: ScrollEffect) -> None:
+        """Animated directional chevrons indicating scroll up or scroll down at the cursor."""
+        t = max(0.0, min(1.0, fx.elapsed_s / max(0.05, fx.duration_s)))
+        fade = 1.0 if t < 0.68 else max(0.0, 1.0 - (t - 0.68) / 0.32)
+        center = self._to_local_point(fx.center)
+        is_up = str(fx.direction).lower() == "up"
+        sign = -1.0 if is_up else 1.0
+        drift = 0.0 if self._reduced_motion else (t * 14.0 * sign)
+
+        p.save()
+        p.setOpacity(fade)
+
+        # Draw 2 stacked high-contrast chevrons
+        for idx in range(2):
+            cy = center.y() + (idx * 9.0 - 4.5) * sign + drift
+            left = QPointF(center.x() - 9.0, cy - 5.0 * sign)
+            apex = QPointF(center.x(), cy + 3.0 * sign)
+            right = QPointF(center.x() + 9.0, cy - 5.0 * sign)
+
+            p.setPen(QPen(_COLOR_CONTRAST_SHADOW, 5.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(left, apex)
+            p.drawLine(apex, right)
+
+            c = QColor(fx.accent)
+            c.setAlpha(245 if idx == 1 else 190)
+            p.setPen(QPen(c, 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(left, apex)
+            p.drawLine(apex, right)
+
+        label = fx.label or ("Scrolling up" if is_up else "Scrolling down")
+        self._paint_callout_badge(p, label, center.x() + 18.0, center.y() - 12.0, fx.accent)
+        p.restore()
+
+    def _paint_hotkey(self, p: QPainter, fx: HotkeyEffect) -> None:
+        """Floating tactile keycaps anchored cleanly near bottom-center of the primary display."""
+        if not fx.keys:
+            return
+        t = max(0.0, min(1.0, fx.elapsed_s / max(0.05, fx.duration_s)))
+        fade = min(1.0, t * 7.0) * (1.0 if t < 0.72 else max(0.0, 1.0 - (t - 0.72) / 0.28))
+
+        p.save()
+        p.setOpacity(fade)
+        p.setFont(self._keycap_font)
+        fm = QFontMetricsF(self._keycap_font)
+
+        key_h = 32.0
+        pad_x = 12.0
+        plus_w = 18.0
+        widths = [max(32.0, fm.horizontalAdvance(k) + pad_x * 2.0) for k in fx.keys]
+        total_w = sum(widths) + plus_w * max(0, len(fx.keys) - 1)
+        box_pad_x = 14.0
+        box_pad_y = 8.0
+        tray_w = total_w + box_pad_x * 2.0
+        tray_h = key_h + box_pad_y * 2.0
+
+        # Anchor centered above the bottom taskbar on the primary screen
+        primary = _default_screen_geometry()
+        local_primary = self._to_local_rect(primary)
+        tray_x = local_primary.center().x() - tray_w * 0.5
+        tray_y = local_primary.bottom() - tray_h - 86.0
+        tray_x = max(12.0, min(max(12.0, float(self.width()) - tray_w - 12.0), tray_x))
+        tray_y = max(12.0, min(max(12.0, float(self.height()) - tray_h - 12.0), tray_y))
+
+        tray_rect = QRectF(tray_x, tray_y, tray_w, tray_h)
+        tray_path = QPainterPath()
+        tray_path.addRoundedRect(tray_rect, 11.0, 11.0)
+        p.fillPath(tray_path, QColor(12, 13, 17, 236))
+        p.setPen(QPen(QColor(72, 78, 94, 210), 1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(tray_path)
+
+        cur_x = tray_x + box_pad_x
+        key_y = tray_y + box_pad_y
+        for idx, (k_txt, kw) in enumerate(zip(fx.keys, widths)):
+            if idx > 0:
+                plus_rect = QRectF(cur_x, key_y, plus_w, key_h)
+                p.setPen(_COLOR_TEXT_SECONDARY)
+                p.drawText(plus_rect, Qt.AlignmentFlag.AlignCenter, "+")
+                cur_x += plus_w
+
+            k_rect = QRectF(cur_x, key_y, kw, key_h)
+            k_path = QPainterPath()
+            k_path.addRoundedRect(k_rect, 7.0, 7.0)
+            p.fillPath(k_path, QColor(32, 35, 44, 250))
+            p.setPen(QPen(QColor(110, 120, 142, 220), 1.2))
+            p.drawPath(k_path)
+
+            # Subtle bottom keycap bevel line
+            p.setPen(QPen(QColor(8, 10, 14, 180), 2.0))
+            p.drawLine(QPointF(cur_x + 4.0, key_y + key_h - 1.5), QPointF(cur_x + kw - 4.0, key_y + key_h - 1.5))
+
+            p.setPen(_COLOR_TEXT_PRIMARY)
+            p.drawText(k_rect, Qt.AlignmentFlag.AlignCenter, k_txt)
+            cur_x += kw
+
+        p.restore()
+
+    def _paint_wayland_banner(self, p: QPainter) -> None:
+        """Wayland-safe compact top-center status pill rendered directly inside the canvas."""
+        text = _strip_emojis(self.wayland_banner_text, fallback="")
+        if not text:
+            return
+        fm = QFontMetricsF(self._callout_font)
+        full_text = f"{text}  ·  Esc to stop"
+        elided = fm.elidedText(full_text, Qt.TextElideMode.ElideRight, 380.0)
+        pill_w = fm.horizontalAdvance(elided) + 34.0
+        pill_h = 30.0
+        primary = _default_screen_geometry()
+        local_primary = self._to_local_rect(primary)
+        px = local_primary.center().x() - pill_w * 0.5
+        py = local_primary.top() + 14.0
+        px = max(12.0, min(max(12.0, float(self.width()) - pill_w - 12.0), px))
+
+        rect = QRectF(px, py, pill_w, pill_h)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 9.0, 9.0)
+        p.save()
+        p.fillPath(path, _COLOR_PILL_BG)
+        p.setPen(QPen(QColor(96, 165, 250, 180), 1.2))
+        p.drawPath(path)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_COLOR_ACCENT)
+        p.drawEllipse(QPointF(rect.left() + 13.0, rect.center().y()), 3.5, 3.5)
+
+        p.setFont(self._callout_font)
+        p.setPen(_COLOR_TEXT_PRIMARY)
+        p.drawText(
+            QRectF(rect.left() + 24.0, rect.top(), rect.width() - 32.0, rect.height()),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            elided,
+        )
         p.restore()
 
     def _paint_callout_badge(
@@ -786,11 +1334,11 @@ class _VisualInteractionCanvas(QWidget):
         clean = _strip_emojis(text, fallback="")
         if not clean:
             return
-        max_text_w = 260.0
+        max_text_w = 270.0
         elided = fm.elidedText(clean, Qt.TextElideMode.ElideRight, max_text_w)
         text_w = fm.horizontalAdvance(elided)
-        badge_w = text_w + 24.0
-        badge_h = 22.0
+        badge_w = text_w + 26.0
+        badge_h = 24.0
 
         # Clamp inside canvas bounds
         clamped_x = max(8.0, min(max(8.0, float(self.width()) - badge_w - 8.0), x))
@@ -798,25 +1346,26 @@ class _VisualInteractionCanvas(QWidget):
 
         badge_rect = QRectF(clamped_x, clamped_y, badge_w, badge_h)
         path = QPainterPath()
-        path.addRoundedRect(badge_rect, 6.0, 6.0)
+        path.addRoundedRect(badge_rect, 7.0, 7.0)
 
+        # Subtle outer shadow ring for high legibility on white surfaces
         p.fillPath(path, _COLOR_SURFACE)
-        p.setPen(QPen(QColor(46, 46, 52), 1.0))
+        p.setPen(QPen(QColor(84, 92, 110, 210), 1.1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
 
-        # Tiny luminous indicator dot
+        # Luminous indicator dot
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(accent)
-        p.drawEllipse(QPointF(badge_rect.left() + 9.0, badge_rect.center().y()), 2.4, 2.4)
+        p.drawEllipse(QPointF(badge_rect.left() + 10.0, badge_rect.center().y()), 2.8, 2.8)
 
         # Crisp label text
         p.setFont(self._callout_font)
         p.setPen(_COLOR_TEXT_PRIMARY)
         text_rect = QRectF(
-            badge_rect.left() + 16.0,
+            badge_rect.left() + 18.0,
             badge_rect.top(),
-            badge_rect.width() - 20.0,
+            badge_rect.width() - 22.0,
             badge_rect.height(),
         )
         p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
@@ -855,6 +1404,9 @@ class ActionHudOverlay(QWidget):
         self._target_point: Optional[QPoint] = None
         self._display_controller: Optional[Any] = None
         self._reduced_motion = False
+        self._capture_muted = False
+        self._muted_restore_pill = False
+        self._muted_restore_target = False
 
         self._font = make_ui_font(12, QFont.Weight.Medium)
 
@@ -907,6 +1459,30 @@ class ActionHudOverlay(QWidget):
     def active_typing_effects(self) -> List[TypingEffect]:
         return list(self._canvas_layer.typing_effects)
 
+    @property
+    def active_aim_previews(self) -> List[AimPreviewEffect]:
+        return list(self._canvas_layer.aim_previews)
+
+    @property
+    def active_scrolls(self) -> List[ScrollEffect]:
+        return list(self._canvas_layer.scrolls)
+
+    @property
+    def active_hotkeys(self) -> List[HotkeyEffect]:
+        return list(self._canvas_layer.hotkeys)
+
+    @property
+    def live_cursor_beacon(self) -> LiveCursorBeacon:
+        return self._canvas_layer.cursor_beacon
+
+    @property
+    def is_capture_muted(self) -> bool:
+        return self._capture_muted
+
+    @property
+    def is_control_active(self) -> bool:
+        return self._canvas_layer.control_active
+
     # ------------------------------------------------------------------
     # Public API (Backwards Compatible + Live Visual Overlay Extensions)
     # ------------------------------------------------------------------
@@ -919,6 +1495,68 @@ class ActionHudOverlay(QWidget):
     def set_display_controller(self, controller: Optional[Any]) -> None:
         """Attach an optional `friday_harness.display.DisplayController` for coordinate mapping."""
         self._display_controller = controller
+
+    def set_cursor_beacon_enabled(self, enabled: bool) -> None:
+        """Enable or disable the live floating cursor halo."""
+        self._canvas_layer.cursor_beacon_enabled = bool(enabled)
+        if not enabled:
+            self._canvas_layer.cursor_beacon.active = False
+            self._canvas_layer.cursor_beacon.opacity = 0.0
+        self._canvas_layer.update()
+
+    def set_edge_glow_enabled(self, enabled: bool) -> None:
+        """Enable or disable the subtle screen-edge active control glow."""
+        self._canvas_layer.edge_glow_enabled = bool(enabled)
+        if not enabled:
+            self._canvas_layer._edge_opacity = 0.0
+        self._canvas_layer.update()
+
+    def set_control_active(self, active: bool, banner_text: str = "") -> None:
+        """Mark whether Friday is actively driving the desktop (drives edge glow & live cursor persistence)."""
+        self._canvas_layer.set_control_active(active)
+        if active:
+            if banner_text:
+                self._canvas_layer.wayland_banner_text = _strip_emojis(banner_text, fallback="")
+            self._ensure_anim_running()
+        else:
+            self._canvas_layer.wayland_banner_text = ""
+
+    def set_capture_muted(self, muted: bool) -> bool:
+        """
+        Temporarily hide the overlay during a screenshot capture frame WITHOUT
+        clearing active ripples, target rects, or the live cursor beacon.
+        Returns True if any overlay surface was visible when muted.
+        """
+        muted = bool(muted)
+        if self._capture_muted == muted:
+            return False
+        if muted:
+            was_visible = (
+                self.isVisible()
+                or self._target_highlight.isVisible()
+                or self._canvas_layer.isVisible()
+            )
+            self._muted_restore_pill = self.isVisible() and self._target_opacity > 0.01
+            self._muted_restore_target = self._target_highlight.isVisible()
+            self._capture_muted = True
+            self._canvas_layer.set_capture_muted(True)
+            self._target_highlight.hide()
+            if self.isVisible():
+                self.hide()
+            return was_visible
+
+        self._capture_muted = False
+        self._canvas_layer.set_capture_muted(False)
+        if self._muted_restore_pill and self._target_opacity > 0.01:
+            if not self.isVisible():
+                self.show()
+            if self._muted_restore_target:
+                self._sync_target_highlight()
+        self._muted_restore_pill = False
+        self._muted_restore_target = False
+        if self.isVisible() or self._canvas_layer.has_active_effects():
+            self._ensure_anim_running()
+        return False
 
     def set_reduced_motion(self, enabled: bool) -> None:
         """Apply the motion preference to the current and future HUD states."""
@@ -990,6 +1628,12 @@ class ActionHudOverlay(QWidget):
             self._opacity = 1.0
         elif not self._anim_timer.isActive():
             self._anim_timer.start()
+        if self._canvas_layer.control_active:
+            self._canvas_layer.wayland_banner_text = clean_label
+        if self._capture_muted:
+            self._muted_restore_pill = True
+            self._muted_restore_target = self._target_point is not None
+            return
         if not self.isVisible():
             self.show()
         self._sync_target_highlight()
@@ -1001,6 +1645,9 @@ class ActionHudOverlay(QWidget):
         self._pos_anim.stop()
         self._target_point = None
         self._target_highlight.hide()
+        self._muted_restore_pill = False
+        self._muted_restore_target = False
+        self._canvas_layer.set_control_active(False)
         self._canvas_layer.begin_fade_out(fade_s=0.35)
         self._target_opacity = 0.0
         if (not self.isVisible() and not self._canvas_layer.has_active_effects()) or self._reduced_motion:
@@ -1025,6 +1672,10 @@ class ActionHudOverlay(QWidget):
         self._target_point = None
         self._target_opacity = 0.0
         self._opacity = 0.0
+        self._capture_muted = False
+        self._muted_restore_pill = False
+        self._muted_restore_target = False
+        self._canvas_layer.capture_muted = False
         self._target_highlight.hide()
         self._canvas_layer.clear_all()
         self.hide()
@@ -1127,6 +1778,136 @@ class ActionHudOverlay(QWidget):
         self._ensure_anim_running()
         return mapped
 
+    def update_cursor_position(
+        self,
+        point: Any,
+        *,
+        state: str = "moving",
+        action_tag: str = "",
+        canvas_w: int = 1024,
+        canvas_h: int = 576,
+        is_model_coords: bool = False,
+        record_trail: bool = True,
+    ) -> QPoint:
+        """Update the live cursor beacon to follow Friday's real-time pointer."""
+        px, py = self._coerce_point_coords(point)
+        mapped = self.map_model_point(
+            px, py,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+            is_model_coords=is_model_coords,
+        )
+        self._canvas_layer.update_cursor(
+            mapped,
+            state=state,
+            action_tag=action_tag,
+            record_trail=record_trail,
+        )
+        self._ensure_anim_running()
+        return mapped
+
+    def show_aim_effect(
+        self,
+        point: Any,
+        *,
+        button: str = "left",
+        label: str = "",
+        canvas_w: int = 1024,
+        canvas_h: int = 576,
+        is_model_coords: bool = False,
+        duration_ms: int = 420,
+    ) -> QPoint:
+        """Render a converging pre-click aim reticle guiding the eye to the upcoming target."""
+        px, py = self._coerce_point_coords(point)
+        mapped = self.map_model_point(
+            px, py,
+            canvas_w=canvas_w,
+            canvas_h=canvas_h,
+            is_model_coords=is_model_coords,
+        )
+        aim = AimPreviewEffect(
+            center=mapped,
+            label=_strip_emojis(label, fallback="") if label else "",
+            button=str(button or "left").strip().lower(),
+            duration_s=max(0.12, float(duration_ms) / 1000.0),
+        )
+        self._canvas_layer.add_aim_preview(aim)
+        self._ensure_anim_running()
+        return mapped
+
+    def show_scroll_effect(
+        self,
+        direction: str = "down",
+        *,
+        point: Optional[Any] = None,
+        label: str = "",
+        agent: str = "",
+        canvas_w: int = 1024,
+        canvas_h: int = 576,
+        is_model_coords: bool = False,
+        duration_ms: int = 950,
+    ) -> QPoint:
+        """Render animated directional scroll chevrons near the current cursor."""
+        if point is not None:
+            px, py = self._coerce_point_coords(point)
+            mapped = self.map_model_point(
+                px, py,
+                canvas_w=canvas_w,
+                canvas_h=canvas_h,
+                is_model_coords=is_model_coords,
+            )
+        elif self._canvas_layer.cursor_beacon.current_pos is not None:
+            cp = self._canvas_layer.cursor_beacon.current_pos
+            mapped = QPoint(int(round(cp.x())), int(round(cp.y())))
+        else:
+            screen_geo, _ = self._get_screen_bounds()
+            mapped = screen_geo.center()
+
+        dir_norm = "up" if str(direction or "").strip().lower() == "up" else "down"
+        clean_label = _strip_emojis(label, fallback="") if label else ("Scrolling up" if dir_norm == "up" else "Scrolling down")
+        effect = ScrollEffect(
+            center=mapped,
+            direction=dir_norm,
+            label=clean_label,
+            duration_s=max(0.25, float(duration_ms) / 1000.0),
+        )
+        self._canvas_layer.add_scroll(effect)
+        self._canvas_layer.update_cursor(mapped, state="scrolling", action_tag=clean_label, record_trail=False)
+        callout = format_action_callout(agent, clean_label) if (agent or clean_label) else clean_label
+        self.show_action(
+            callout,
+            screen_x=mapped.x(),
+            screen_y=mapped.y(),
+            is_model_coords=False,
+        )
+        self._ensure_anim_running()
+        return mapped
+
+    def show_hotkey_effect(
+        self,
+        keys: Sequence[str],
+        *,
+        label: str = "",
+        agent: str = "",
+        duration_ms: int = 1450,
+    ) -> List[str]:
+        """Render tactile floating keycaps (e.g., Ctrl + L, Enter) at the bottom-center."""
+        clean_keys = [_strip_emojis(str(k), fallback="") for k in keys if str(k or "").strip()]
+        clean_keys = [k for k in clean_keys if k][:5]
+        if not clean_keys:
+            return []
+        plain = _strip_emojis(label, fallback="") if label else f"Pressing {' + '.join(clean_keys)}"
+        effect = HotkeyEffect(
+            keys=clean_keys,
+            label=plain,
+            duration_s=max(0.35, float(duration_ms) / 1000.0),
+        )
+        self._canvas_layer.add_hotkey(effect)
+        callout = format_action_callout(agent, plain)
+        self.show_action(callout)
+        self._ensure_anim_running()
+        return clean_keys
+
     def show_click_effect(
         self,
         point: Any,
@@ -1137,9 +1918,9 @@ class ActionHudOverlay(QWidget):
         canvas_w: int = 1024,
         canvas_h: int = 576,
         is_model_coords: bool = False,
-        duration_ms: int = 650,
+        duration_ms: int = 850,
     ) -> QPoint:
-        """Render an expanding click ripple ring and record the point on the cursor trail."""
+        """Render an expanding high-contrast click ripple ring and record the point on the cursor trail."""
         px, py = self._coerce_point_coords(point)
         mapped = self.map_model_point(
             px, py,
@@ -1153,9 +1934,12 @@ class ActionHudOverlay(QWidget):
             center=mapped,
             button=btn,
             duration_s=max(0.15, float(duration_ms) / 1000.0),
-            max_radius=38.0 if btn == "double" else 32.0,
+            max_radius=46.0 if btn == "double" else 40.0,
         )
         self._canvas_layer.add_ripple(ripple)
+        if self._canvas_layer.control_active:
+            click_tag = "Double-clicking" if btn == "double" else ("Right-clicking" if btn == "right" else "Clicking")
+            self._canvas_layer.update_cursor(mapped, state="clicking", action_tag=click_tag, record_trail=False)
 
         if label or agent:
             callout = format_action_callout(agent, label)
@@ -1279,6 +2063,9 @@ class ActionHudOverlay(QWidget):
         rect: Optional[Any] = None,
         text: str = "",
         button: str = "left",
+        keys: Optional[Sequence[str]] = None,
+        scroll_direction: str = "",
+        show_aim: bool = False,
         canvas_w: int = 1024,
         canvas_h: int = 576,
         is_model_coords: bool = True,
@@ -1298,11 +2085,11 @@ class ActionHudOverlay(QWidget):
                 is_model_coords=is_model_coords,
             )
 
-        if act in ("drag", "mouse_drag", "drag_and_drop") and point is not None and end_point is not None:
+        if act in ("drag", "mouse_drag", "drag_and_drop", "drag_to") and point is not None and end_point is not None:
             self.show_drag_effect(
                 point,
                 end_point,
-                label=label or "Drag",
+                label=label or "Dragging",
                 agent=agent,
                 canvas_w=canvas_w,
                 canvas_h=canvas_h,
@@ -1312,7 +2099,32 @@ class ActionHudOverlay(QWidget):
                 self._auto_hide_timer.start(auto_hide_ms)
             return
 
-        if act in ("type", "type_text", "write", "keyboard_type", "input_text") and (rect is not None or point is not None):
+        if act in ("scroll", "scroll_up", "scroll_down"):
+            direction = scroll_direction or ("up" if act == "scroll_up" else "down")
+            self.show_scroll_effect(
+                direction,
+                point=point,
+                label=label,
+                agent=agent,
+                canvas_w=canvas_w,
+                canvas_h=canvas_h,
+                is_model_coords=is_model_coords,
+            )
+            if auto_hide_ms > 0:
+                self._auto_hide_timer.start(auto_hide_ms)
+            return
+
+        if act in ("hotkey", "press", "press_key", "key", "shortcut") and keys:
+            self.show_hotkey_effect(
+                keys,
+                label=label,
+                agent=agent,
+            )
+            if auto_hide_ms > 0:
+                self._auto_hide_timer.start(auto_hide_ms)
+            return
+
+        if act in ("type", "type_text", "type_into_element", "write", "keyboard_type", "input_text") and (rect is not None or point is not None):
             self.show_typing_effect(
                 rect if rect is not None else point,
                 text=text,
@@ -1326,8 +2138,19 @@ class ActionHudOverlay(QWidget):
                 self._auto_hide_timer.start(auto_hide_ms)
             return
 
-        if act in ("click", "left_click", "right_click", "double_click", "mouse_click", "gui_click") and point is not None:
-            inferred_btn = "double" if "double" in act else ("right" if "right" in act else button)
+        if act in (
+            "click", "left_click", "right_click", "double_click", "middle_click",
+            "click_at", "click_element", "double_click_element", "mouse_click", "gui_click",
+        ) and point is not None:
+            inferred_btn = "double" if "double" in act else ("right" if "right" in act else ("middle" if "middle" in act else button))
+            if show_aim:
+                self.show_aim_effect(
+                    point,
+                    button=inferred_btn,
+                    canvas_w=canvas_w,
+                    canvas_h=canvas_h,
+                    is_model_coords=is_model_coords,
+                )
             self.show_click_effect(
                 point,
                 button=inferred_btn,
@@ -1339,6 +2162,24 @@ class ActionHudOverlay(QWidget):
             )
             if auto_hide_ms > 0:
                 self._auto_hide_timer.start(auto_hide_ms)
+            return
+
+        if act in ("move", "move_mouse", "mouse_move", "hover") and point is not None:
+            mapped = self.update_cursor_position(
+                point,
+                state="moving",
+                action_tag=label or "Moving",
+                canvas_w=canvas_w,
+                canvas_h=canvas_h,
+                is_model_coords=is_model_coords,
+            )
+            self.show_action(
+                callout,
+                screen_x=mapped.x(),
+                screen_y=mapped.y(),
+                is_model_coords=False,
+                auto_hide_ms=auto_hide_ms,
+            )
             return
 
         # Default: show HUD pill (with mapped coordinates if provided)
@@ -1405,6 +2246,23 @@ class ActionHudOverlay(QWidget):
             or ""
         ).strip()
 
+        if ev_type == "cursor_moved":
+            pt = self._extract_point_from_mapping(payload)
+            if pt is None:
+                return False
+            space = str(payload.get("coordinate_space") or "physical").strip().lower()
+            is_model = space == "model"
+            state = str(payload.get("state") or "moving").strip().lower()
+            tag = str(payload.get("label") or payload.get("action_tag") or "").strip()
+            self.update_cursor_position(
+                pt,
+                state=state,
+                action_tag=tag,
+                is_model_coords=is_model,
+                record_trail=(state in ("moving", "dragging")),
+            )
+            return True
+
         if ev_type == "task_finished":
             self.hide_hud()
             return True
@@ -1416,7 +2274,7 @@ class ActionHudOverlay(QWidget):
             if passed is None:
                 passed = payload.get("success")
             verified = bool(passed) if passed is not None else None
-            self.complete_action_feedback(fade_ms=420, verified=verified)
+            self.complete_action_feedback(fade_ms=650, verified=verified)
             return True
 
         if ev_type == "subagent_started":
@@ -1496,8 +2354,12 @@ class ActionHudOverlay(QWidget):
             elif isinstance(raw_ep, (list, tuple)) and len(raw_ep) == 2 and _is_finite_number(raw_ep[0]) and _is_finite_number(raw_ep[1]):
                 end_point = (float(raw_ep[0]), float(raw_ep[1]))
         text_val = str(args.get("text") or args.get("query") or args.get("content") or "").strip()
+        if args.get("sensitive"):
+            text_val = ""
         target_label = str(
-            overlay_meta.get("label")
+            overlay_meta.get("element_name")
+            or overlay_meta.get("plain_label")
+            or overlay_meta.get("label")
             or args.get("target")
             or args.get("label")
             or args.get("element")
@@ -1506,12 +2368,40 @@ class ActionHudOverlay(QWidget):
         ).strip()
 
         overlay_label = str(overlay_meta.get("label") or "").strip()
-        if overlay_label:
+        plain_label = str(overlay_meta.get("plain_label") or "").strip()
+        if plain_label:
+            human_action = plain_label
+        elif overlay_label:
             # Strip duplicate leading "<agent> · " if already formatted by build_overlay_metadata
             prefix = f"{agent} · " if agent else ""
             human_action = overlay_label[len(prefix):] if prefix and overlay_label.startswith(prefix) else overlay_label
         else:
             human_action = self._humanize_tool_action(tool_name, target_label=target_label, text_val=text_val)
+
+        # Extract scroll direction and keycaps if present
+        scroll_direction = str(overlay_meta.get("direction") or "").strip().lower()
+        if not scroll_direction:
+            raw_clicks = overlay_meta.get("scroll_delta", args.get("clicks", args.get("delta")))
+            if _is_finite_number(raw_clicks):
+                scroll_direction = "up" if float(raw_clicks) >= 0 else "down"
+
+        raw_keys = overlay_meta.get("keys")
+        if raw_keys is None:
+            raw_keys = args.get("keys") or args.get("key") or args.get("combo")
+        keys_list: Optional[List[str]] = None
+        if isinstance(raw_keys, (list, tuple)):
+            keys_list = [str(k).strip() for k in raw_keys if str(k or "").strip()]
+        elif isinstance(raw_keys, str) and raw_keys.strip():
+            keys_list = [p.strip() for p in re.split(r"[+\s,]+", raw_keys.strip()) if p.strip()]
+
+        btn = str(overlay_meta.get("button") or args.get("button") or "left")
+
+        # Mark desktop control active on interactive GUI actions so live cursor & border stay crisp
+        action_kind = str(overlay_meta.get("action_kind") or "").strip().lower()
+        if action_kind in ("click", "double_click", "right_click", "middle_click", "move", "drag", "scroll", "type", "hotkey"):
+            self._canvas_layer.set_control_active(True)
+            self._canvas_layer.wayland_banner_text = human_action
+
         self.show_action_feedback(
             action=tool_name,
             agent=agent,
@@ -1520,7 +2410,10 @@ class ActionHudOverlay(QWidget):
             end_point=end_point,
             rect=rect,
             text=text_val,
-            button=str(args.get("button") or "left"),
+            button=btn,
+            keys=keys_list,
+            scroll_direction=scroll_direction,
+            show_aim=True,
             canvas_w=canvas_w,
             canvas_h=canvas_h,
             is_model_coords=is_model_coords,
@@ -1742,13 +2635,14 @@ class ActionHudOverlay(QWidget):
             self._target_highlight.hide()
 
     def hideEvent(self, event) -> None:
-        self._target_point = None
-        self._target_highlight.hide()
-        self._canvas_layer.clear_all()
-        self._auto_hide_timer.stop()
-        self._anim_timer.stop()
-        self._pos_anim.stop()
-        self._opacity = self._target_opacity = 0.0
+        if not self._capture_muted:
+            self._target_point = None
+            self._target_highlight.hide()
+            self._canvas_layer.clear_all()
+            self._auto_hide_timer.stop()
+            self._anim_timer.stop()
+            self._pos_anim.stop()
+            self._opacity = self._target_opacity = 0.0
         super().hideEvent(event)
 
     def _update_pill_geometry(self, clean_label: str) -> None:

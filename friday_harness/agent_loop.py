@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Optional, Callable, Dict, Any, List, Set, Tuple, Union
 
 from .computer import FridayComputer
+from .os_control import OsController
 from .action_parser import ActionParser, ActionResult
 from .prompt_builder import HermesPromptBuilder, EnvironmentSnapshot, TaskContract
 from .auditor import DeterministicAuditor, AuditReport
@@ -657,6 +658,7 @@ class FridayAgentLoop:
                                     "model_resolution",
                                     None,
                                 ),
+                                active_elements=getattr(self.computer, "_active_elements", None),
                             ),
                         )
                         emitter.emit_event(
@@ -755,6 +757,7 @@ class FridayAgentLoop:
                                 None,
                             ),
                             result=action_res.output,
+                            active_elements=getattr(self.computer, "_active_elements", None),
                         ),
                     )
                     emitter.emit_event(
@@ -1371,19 +1374,16 @@ class FridayAgentLoop:
 
         tool_history: List[Dict[str, Any]] = []
         vis_step_counter = [0]
+        pending_started: List[Optional[Tuple[str, Optional[Dict[str, Any]]]]] = [None]
 
-        def _vis_on_step(v_step: int, raw_reply: str, action_str: str, out_text: str) -> None:
+        def _vis_on_action_start(
+            v_step: int,
+            parsed_tool: str,
+            action_str: str,
+            safe_args: Dict[str, Any],
+        ) -> None:
             vis_step_counter[0] += 1
             trace_id = f"{step.id}_v{vis_step_counter[0]}"
-            parsed_tool, parsed_args = self._parse_visual_action_call(action_str)
-            safe_args = redact_secrets(parsed_args)
-            safe_out = ActionParser.strip_emojis(str(redact_secrets(out_text)))
-            low_out = safe_out.lower()
-            action_ok = not (
-                low_out.startswith(("error:", "rejected:", "blocked:", "fail"))
-                or low_out == "fail"
-            )
-
             emitter.emit_event(
                 AgentEventType.PHASE_CHANGED,
                 task_id,
@@ -1404,6 +1404,7 @@ class FridayAgentLoop:
                     "model_resolution",
                     None,
                 ),
+                active_elements=getattr(self.computer, "_active_elements", None),
             )
             vis_started_payload: Dict[str, Any] = {
                 "tool": parsed_tool,
@@ -1421,6 +1422,63 @@ class FridayAgentLoop:
                 trace_id=trace_id,
                 payload=vis_started_payload,
             )
+            pending_started[0] = (trace_id, vis_overlay)
+
+        def _vis_on_step(v_step: int, raw_reply: str, action_str: str, out_text: str) -> None:
+            parsed_tool, parsed_args = self._parse_visual_action_call(action_str)
+            safe_args = redact_secrets(parsed_args)
+            safe_out = ActionParser.strip_emojis(str(redact_secrets(out_text)))
+            low_out = safe_out.lower()
+            action_ok = not (
+                low_out.startswith(("error:", "rejected:", "blocked:", "fail"))
+                or low_out == "fail"
+            )
+
+            pre = pending_started[0]
+            pending_started[0] = None
+            if pre is not None:
+                trace_id, vis_overlay = pre
+            else:
+                vis_step_counter[0] += 1
+                trace_id = f"{step.id}_v{vis_step_counter[0]}"
+                emitter.emit_event(
+                    AgentEventType.PHASE_CHANGED,
+                    task_id,
+                    phase=AgentPhase.TOOL_RUNNING,
+                    step_id=step.id,
+                    subagent_role=step.subagent_role,
+                    subagent_name=step.subagent_name,
+                    trace_id=trace_id,
+                    payload={"phase": AgentPhase.TOOL_RUNNING.value, "tool": parsed_tool},
+                )
+                vis_overlay = build_overlay_metadata(
+                    parsed_tool,
+                    safe_args,
+                    subagent_name=step.subagent_name,
+                    subagent_role=step.subagent_role,
+                    canvas_size=getattr(
+                        getattr(self.computer, "display", None),
+                        "model_resolution",
+                        None,
+                    ),
+                    active_elements=getattr(self.computer, "_active_elements", None),
+                )
+                vis_started_payload: Dict[str, Any] = {
+                    "tool": parsed_tool,
+                    "args": safe_args,
+                    "action": action_str,
+                }
+                attach_overlay_metadata(vis_started_payload, vis_overlay)
+                emitter.emit_event(
+                    AgentEventType.TOOL_STARTED,
+                    task_id,
+                    phase=AgentPhase.TOOL_RUNNING,
+                    step_id=step.id,
+                    subagent_role=step.subagent_role,
+                    subagent_name=step.subagent_name,
+                    trace_id=trace_id,
+                    payload=vis_started_payload,
+                )
             emitter.emit_event(
                 AgentEventType.PHASE_CHANGED,
                 task_id,
@@ -1513,6 +1571,7 @@ class FridayAgentLoop:
             vlm_callable=active_vlm,
             grounding_mode=visual_grounding_mode,
             on_step=_vis_on_step,
+            on_action_start=_vis_on_action_start,
             human_hook=active_hook,
             safety_policy=active_policy,
             run_dir=step_run_dir,
@@ -3420,6 +3479,8 @@ class FridayAgentLoop:
         grounding_mode: str = "coordinates",
         max_image_history: int = 0,
         on_step: Optional[Callable[[int, str, str, str], None]] = None,
+        on_action_start: Optional[Callable[[int, str, str, Dict[str, Any]], None]] = None,
+        pre_action_delay_s: Optional[float] = None,
         human_hook: Optional[HumanConfirmHook] = None,
         safety_policy: Optional[SafetyPolicy] = None,
         run_dir: Optional[Union[str, Path]] = None,
@@ -3501,6 +3562,39 @@ class FridayAgentLoop:
         )
         trajectory = TrajectoryRecorder(mode=save_traces_mode)
         traj_messages: List[Dict[str, Any]] = [{"role": "user", "content": instruction}]
+        _POINTER_AIM_TOOLS = frozenset({
+            "click",
+            "left_click",
+            "right_click",
+            "double_click",
+            "middle_click",
+            "click_element",
+            "double_click_element",
+            "type_into_element",
+            "drag",
+            "drag_to",
+            "drag_and_drop",
+        })
+        if pre_action_delay_s is not None:
+            eff_pre_delay_s = max(0.0, float(pre_action_delay_s))
+        elif execute_fn is not None or OsController.is_headless():
+            eff_pre_delay_s = 0.0
+        else:
+            raw_delay_ms = os.environ.get("FRIDAY_PRE_ACTION_CUE_MS", "").strip()
+            if raw_delay_ms.isdigit():
+                eff_pre_delay_s = max(0.0, min(0.5, int(raw_delay_ms) / 1000.0))
+            else:
+                eff_pre_delay_s = 0.18
+
+        def _notify_action_start(v_step: int, tool_name: str, act_str: str, args_dict: Dict[str, Any]) -> None:
+            if on_action_start is not None:
+                try:
+                    on_action_start(v_step, tool_name, act_str, dict(args_dict))
+                except Exception as exc:
+                    logger.debug("Visual step on_action_start callback error: %s", exc)
+            if eff_pre_delay_s > 0.0 and tool_name in _POINTER_AIM_TOOLS:
+                time.sleep(eff_pre_delay_s)
+
         _session_stack = None
         if session_guard is not None:
             from contextlib import ExitStack
@@ -3641,6 +3735,12 @@ class FridayAgentLoop:
                                         time.sleep(0.15)
                                 except Exception:
                                     pass
+                                _notify_action_start(
+                                    step,
+                                    "click",
+                                    det_action,
+                                    {"x": px, "y": py, "target": "Play"},
+                                )
                                 ok_det, out_det = self._default_visual_execute(det_action)
                                 executed_actions.append(det_action)
                                 outcomes.append(out_det)
@@ -4053,6 +4153,10 @@ class FridayAgentLoop:
                             telemetry_flushed = True
                     return blocked_res
 
+                safe_pre_action = "agent.type('[REDACTED]')" if is_sensitive_type else str(redact_secrets(action_str))
+                safe_pre_args = redact_secrets(parsed_args) if isinstance(parsed_args, dict) else {}
+                _notify_action_start(step, parsed_tool, safe_pre_action, safe_pre_args)
+
                 if execute_fn is not None:
                     ok, out_text = execute_fn(action_str)
                 else:
@@ -4101,7 +4205,11 @@ class FridayAgentLoop:
                         contract.verified_facts["browser_opened"] = True
                     if parsed_tool in ("type_text", "type_into_element") and not is_sensitive_type and (parsed_args.get("enter") or out_low.startswith("searched ")):
                         contract.verified_facts["search_query"] = parsed_args.get("text") or out_text
-                    if execute_fn is not None:
+                    safe_pre_action = "agent.type('[REDACTED]')" if is_sensitive_type else str(redact_secrets(action_str))
+                safe_pre_args = redact_secrets(parsed_args) if isinstance(parsed_args, dict) else {}
+                _notify_action_start(step, parsed_tool, safe_pre_action, safe_pre_args)
+
+                if execute_fn is not None:
                         if out_low.startswith(("playing ", "paused=false")):
                             contract.verified_facts["playback_started"] = True
                             contract.verified_facts["playback_verified"] = True
