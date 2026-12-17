@@ -48,7 +48,7 @@ class ScriptedWorker(QObject):
 
     def __init__(
         self, query, task_id, *, attachments=(), conversation_history=(),
-        include_screen=False, read_only=False, native_chat=False,
+        include_screen=False, read_only=False, native_chat=False, **_kwargs,
     ):
         super().__init__()
         self.query = query
@@ -550,3 +550,64 @@ def test_hud_enabled_gate_and_capture_mute_wiring(window):
     })
     assert win.action_hud.live_cursor_beacon.active is False
     assert win.action_hud.canvas_overlay.isVisible() is False
+
+
+def test_privacy_settings_decoupled_local_and_remote_toggles_and_open_folder(window, tmp_path, monkeypatch):
+    from Interface.friday_ui.ui import desktop_window as dw_mod
+
+    win = window
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    # Navigate from Settings -> Improving Friday sub-view
+    win.desktop.open_settings()
+    assert win.desktop._settings_stack.currentWidget() is win.desktop._settings_main_page
+    win.desktop._open_privacy_button.click()
+    assert win.desktop._settings_stack.currentWidget() is win.desktop._privacy_settings_page
+
+    # All local & remote toggles default to False (strict opt-in)
+    assert win.config.save_local_metrics is False
+    assert win.config.save_local_logs is False
+    assert win.config.telemetry_share_usage is False
+    assert win.config.telemetry_share_crashes is False
+    assert win.config.telemetry_share_conversations is False
+    assert win.desktop._local_metrics_control.isChecked() is False
+    assert win.desktop._local_logs_control.isChecked() is False
+    assert win.desktop._share_metrics_control.isChecked() is False
+    assert win.desktop._share_logs_chats_control.isChecked() is False
+
+    # Enabling local metrics/logs NEVER enables remote sharing
+    win.desktop.setting_changed.emit("save_local_metrics", True)
+    win.desktop.setting_changed.emit("save_local_logs", True)
+    assert win.config.save_local_metrics is True
+    assert win.config.save_local_logs is True
+    assert win.config.telemetry_share_usage is False
+    assert win.config.telemetry_share_crashes is False
+    assert win.config.telemetry_share_conversations is False
+    assert win.desktop._local_metrics_control.isChecked() is True
+    assert win.desktop._local_logs_control.isChecked() is True
+    assert win.desktop._share_metrics_control.isChecked() is False
+    assert win.desktop._share_logs_chats_control.isChecked() is False
+
+    # Enabling remote sharing toggles updates only the remote telemetry flags
+    win.desktop.setting_changed.emit("share_remote_metrics", True)
+    assert win.config.telemetry_share_usage is True
+    assert win.config.telemetry_share_crashes is True
+    assert win.config.telemetry_share_conversations is False
+    assert win.desktop._share_metrics_control.isChecked() is True
+    assert win.desktop._share_logs_chats_control.isChecked() is False
+
+    win.desktop.setting_changed.emit("share_remote_logs", True)
+    assert win.config.telemetry_share_conversations is True
+    assert win.desktop._share_logs_chats_control.isChecked() is True
+
+    # Clicking Open folder invokes QDesktopServices.openUrl on XDGPaths.runs_dir()
+    opened_urls = []
+    monkeypatch.setattr(dw_mod.QDesktopServices, "openUrl", lambda url: opened_urls.append(url.toLocalFile()) or True)
+    win.desktop._open_logs_folder_button.click()
+    expected_runs = tmp_path / "state" / "friday" / "runs"
+    assert expected_runs.is_dir()
+    assert opened_urls == [str(expected_runs)]
+
+    # Back button returns to main Settings page
+    win.desktop._privacy_back_button.click()
+    assert win.desktop._settings_stack.currentWidget() is win.desktop._settings_main_page

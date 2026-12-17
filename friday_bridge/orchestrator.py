@@ -56,7 +56,7 @@ class FridayOrchestrator:
         from friday_harness.subagents import SubAgentRegistry
         from friday_harness.tool_registry import ToolRegistry
 
-        self.tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "legacy").strip().lower()
+        self.tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "core").strip().lower()
         self.tool_registry = ToolRegistry(profile=self.tool_profile)
         self.subagent_registry = SubAgentRegistry(
             tool_profile=self.tool_profile,

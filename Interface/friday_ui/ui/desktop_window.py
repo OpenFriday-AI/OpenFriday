@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from PyQt6.QtCore import QEvent, QLocale, QRect, Qt, QTimer, pyqtSignal, pyqtSlot
+    from PyQt6.QtCore import QEvent, QLocale, QRect, Qt, QTimer, QUrl, pyqtSignal, pyqtSlot
+    from PyQt6.QtGui import QDesktopServices
     from PyQt6.QtWidgets import QFileDialog, QMenu, QSizeGrip, QWidget
 except ImportError:
-    from PySide6.QtCore import QEvent, QLocale, QRect, Qt, QTimer, Signal as pyqtSignal, Slot as pyqtSlot
+    from PySide6.QtCore import QEvent, QLocale, QRect, Qt, QTimer, QUrl, Signal as pyqtSignal, Slot as pyqtSlot
+    from PySide6.QtGui import QDesktopServices
     from PySide6.QtWidgets import QFileDialog, QMenu, QSizeGrip, QWidget
 
 from ..core.config import ConfigManager
@@ -224,6 +226,7 @@ class DesktopAssistantWindow(AssistantWindow):
         view.screen_permission_check_requested.connect(
             lambda: self._verify_screen_permission_async(silent_on_ok=False)
         )
+        view.open_logs_folder_requested.connect(self._open_logs_folder)
         view.submitted.connect(self._submit)
         view.suggestion_requested.connect(self._suggestion)
         view.approval_decided.connect(self._resolve_active_approval)
@@ -443,6 +446,13 @@ class DesktopAssistantWindow(AssistantWindow):
             reduced_motion=self.config.reduced_motion,
             screen_enabled=self._share_screen,
             screen_always_on=self.config.screen_context_always_on and self._screen_context_available,
+            save_local_metrics=bool(self.config.save_local_metrics),
+            save_local_logs=bool(self.config.save_local_logs),
+            share_metrics=bool(
+                self.config.telemetry_share_usage
+                or self.config.telemetry_share_crashes
+            ),
+            share_logs_and_chats=bool(self.config.telemetry_share_conversations),
         )
         reduce_hud_motion = getattr(self.action_hud, "set_reduced_motion", None)
         if callable(reduce_hud_motion):
@@ -460,8 +470,49 @@ class DesktopAssistantWindow(AssistantWindow):
             self._set_screen_sharing(enabled)
             if enabled:
                 self._verify_screen_permission_async(silent_on_ok=False)
-        elif key in {"theme", "reduced_motion", "ui_zoom"}:
+        elif key == "share_remote_metrics":
+            enabled = bool(value)
+            self.config_manager.update(
+                telemetry_share_usage=enabled,
+                telemetry_share_crashes=enabled,
+            )
+        elif key == "share_remote_logs":
+            enabled = bool(value)
+            self.config_manager.update(
+                telemetry_share_conversations=enabled,
+            )
+        elif key == "share_metrics":
+            enabled = bool(value)
+            self.config_manager.update(
+                save_local_metrics=enabled,
+                telemetry_share_usage=enabled,
+                telemetry_share_crashes=enabled,
+            )
+        elif key == "share_logs_and_chats":
+            enabled = bool(value)
+            self.config_manager.update(
+                save_local_logs=enabled,
+                telemetry_share_conversations=enabled,
+            )
+        elif key in {
+            "theme",
+            "reduced_motion",
+            "ui_zoom",
+            "save_local_metrics",
+            "save_local_logs",
+            "telemetry_share_crashes",
+            "telemetry_share_usage",
+            "telemetry_share_conversations",
+        }:
             self.config_manager.update(**{key: value})
+
+    def _open_logs_folder(self) -> None:
+        runs_dir = XDGPaths.runs_dir()
+        opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(runs_dir)))
+        if not opened and self.desktop is not None:
+            self.desktop.show_notice(
+                self.tr("Saved data folder: {0}").format(str(runs_dir))
+            )
 
     def _verify_screen_permission_async(self, *, silent_on_ok: bool = False) -> None:
         """Probe desktop screen capture permission off the UI thread."""
@@ -585,10 +636,14 @@ class DesktopAssistantWindow(AssistantWindow):
             (turn.user, turn.assistant)
             for turn in conversation.turns[:-1] if turn.assistant and turn.status == "done"
         )[-8:]
+        save_metrics = bool(self.config.save_local_metrics)
+        save_logs = bool(self.config.save_local_logs)
+        run_dir = (XDGPaths.runs_dir() / task_id) if (save_metrics or save_logs) else None
         return HarnessExecutionWorker(
             query, task_id=task_id, attachments=exchange.attachments,
             conversation_history=history, include_screen=exchange.include_screen,
             read_only=exchange.read_only, native_chat=True,
+            run_dir=run_dir, save_metrics=save_metrics, save_logs=save_logs,
         )
 
     def _request_voice(self) -> None:

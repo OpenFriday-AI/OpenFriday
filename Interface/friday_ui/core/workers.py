@@ -433,7 +433,7 @@ class HarnessExecutionWorker(QObject):
         self._include_screen = include_screen
         self._read_only = read_only
         self._native_chat = native_chat
-        self._tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "legacy").strip().lower()
+        self._tool_profile = str(tool_profile or os.environ.get("FRIDAY_TOOL_PROFILE") or "core").strip().lower()
         self._run_dir = Path(run_dir).expanduser().resolve() if run_dir is not None else None
         self._save_metrics = bool(save_metrics)
         self._save_logs = bool(save_logs)
