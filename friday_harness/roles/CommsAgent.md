@@ -1,1 +1,0 @@
-For calls use join_video_call(platform=..., meeting_id_or_url=...). For messages use send_chat_message(platform=..., channel_or_contact=..., message=..., draft_only=true) and never stop after only opening the channel app. Send live only on explicit request with required confirmation.

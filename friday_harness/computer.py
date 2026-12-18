@@ -27,12 +27,8 @@ from .os_control import OsController
 from .terminal import TerminalController
 from .files import FileController
 from .browser import BrowserController
-from .email_manager import EmailController
 from .documents import DocumentController
-from .communications import CommunicationController
-from .calendar_todo import CalendarTodoController
 from .media import MediaController
-from .daily_tools import DailyToolsController
 from .safety import SafetyPolicy, _parse_bool
 
 
@@ -113,31 +109,12 @@ class FridayComputer:
         from pathlib import Path
         base_store = Path(storage_root).expanduser().resolve() if storage_root else None
         self.storage_root: Optional[str] = str(base_store) if base_store else None
-        self.email = EmailController(
-            storage_dir=str(base_store / "mailbox") if base_store else None,
-            os_controller=self.os,
-            safety_policy=safety_policy,
-            human_hook=human_hook,
-            headless=headless,
-        )
         self.documents = DocumentController(
             default_docs_dir=str(base_store / "documents") if base_store else None,
             default_notes_dir=str(base_store / "notes") if base_store else None,
             os_controller=self.os
         )
-        self.communications = CommunicationController(os_controller=self.os)
-        self.planner = CalendarTodoController(
-            storage_dir=str(base_store / "planner") if base_store else None,
-            os_controller=self.os
-        )
         self.media = MediaController(os_controller=self.os)
-        self.daily = DailyToolsController(
-            storage_root=storage_root,
-            os_controller=self.os,
-            browser_controller=self.browser,
-            safety_policy=safety_policy,
-            human_hook=human_hook,
-        )
 
     @contextmanager
     def _policy_context(

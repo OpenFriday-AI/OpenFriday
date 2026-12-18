@@ -22,7 +22,12 @@ import urllib.error
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 
-from friday_harness.role_prompts import assistant_history, assistant_prefix
+def assistant_prefix(thinking: bool = False) -> str:
+    return "<|im_start|>assistant\n<think>\n" if thinking else "<|im_start|>assistant\n"
+
+
+def assistant_history(text: str, thinking: bool = False) -> str:
+    return f"{assistant_prefix(thinking)}{text}<|im_end|>\n"
 
 try:
     import readline  # Enable arrow keys, line editing, and history in input()

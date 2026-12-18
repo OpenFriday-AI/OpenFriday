@@ -128,12 +128,12 @@ python3 scripts/download_models.py
 ## How It Works
 
 ```text
-Voice / Hotkey / CLI  ──►  Planner  ──►  Specialist Agent  ──►  Safety Approval Gate  ──►  Disk / UI Verifier
+Screen Mode / Friday Mode / CLI  ──►  RuntimeBridge  ──►  FridayRuntimeService (EventBus · PolicyBroker · TurnRunner)  ──►  Core Tools / MCP / OS Sandbox  ──►  Outcome Verifier
 ```
 
-1. **Plan** — Breaks your request into clear steps and routes each step to a specialist role (files, email, calendar, code, media, web, or GUI control).
-2. **Execute with Guardrails** — Runs typed local tools or screen-aware UI actions, pausing on risky operations for your **Approve / Deny** decision.
-3. **Verify** — Checks real outputs (files on disk, exit codes, or screen state) before reporting completion.
+1. **Shared Persistent Runtime** — Both **Screen Mode** (docked sidebar) and **Friday Mode** (detached floating orb/pill) attach to a single persistent `FridayRuntimeService` (`OmniAdapter`, `MemoryCore`, `PolicyBroker`, `PerceptionService`, `AudioService`). Switching modes never drops context or active tasks.
+2. **Execute with Guardrails** — Runs the 24 core local primitives, knowledge tools (`memory_search`, `web_search`, `fetch_page`, `local_doc_search`), and dynamically connected MCP servers under fail-closed `PolicyBroker` + OS sandboxing (`bwrap` / `sandbox-exec`), pausing for your single-authority **Approve / Deny** decision on mutating or external actions.
+3. **Verify & Remember** — Checks real outputs (files on disk, exit codes, coordinate-bound screen state) before reporting completion, and stores redacted episodic outcomes in local SQLite WAL + FTS5 memory.
 
 <details>
 <summary><strong>Hardware Support & Repository Layout</strong></summary>
@@ -151,14 +151,14 @@ Voice / Hotkey / CLI  ──►  Planner  ──►  Specialist Agent  ──►
 
 ```text
 OpenFriday/
-├── Interface/               # PyQt6/PySide6 dark sidebar UI, acoustic wave orb & HUD overlay
-├── friday_bridge/           # Cross-platform IPC, wake-word detection, Whisper STT & orchestrator
-├── friday_harness/          # Planner, role prompts, specialist agents, safety policy & verifier
+├── Interface/               # PyQt6/PySide6 Screen Mode sidebar, Friday Mode orb/pill, RuntimeBridge & HUD
+├── friday_bridge/           # OmniAdapter (llama.cpp), AudioService (16k/24k + AEC + barge-in), Whisper STT & CLI
+├── friday_harness/          # Persistent FridayRuntime, PolicyBroker, MemoryCore, PerceptionService, MCP & OS sandbox
 ├── lfm3_inference_engines/  # Local llama.cpp GGUF inference runner
-├── scripts/                 # OS installers, runners, model/llama.cpp downloaders & eval scripts
+├── scripts/                 # OS installers, runners, model/llama.cpp downloaders, capability probe & passive updater
 ├── packaging/               # .deb, .rpm, Arch PKGBUILD, macOS .dmg & Windows Inno Setup
-├── docs/                    # Benchmarks and harness engineering guides
-└── tests/                   # Cross-platform headless pytest suite
+├── docs/                    # Benchmarks and architecture guides
+└── tests/                   # Cross-platform headless pytest suite & entrypoint-reachability guardrail
 ```
 
 For deep architecture notes and benchmark results, see [`friday_harness/README.md`](friday_harness/README.md), [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and [`docs/harness_guides/README.md`](docs/harness_guides/README.md).

@@ -31,7 +31,6 @@ from friday_bridge.audio_pipeline import (
     BargeInController,
 )
 from friday_bridge.omni_adapter import AUDIO_IN_SAMPLE_RATE, AUDIO_OUT_SAMPLE_RATE
-from friday_harness.runtime.events import EventPriority
 
 logger = logging.getLogger("FridayAudioService")
 
@@ -211,6 +210,8 @@ class AudioService:
         self._device_available = False
 
     async def _emit_degraded(self, reason: str) -> None:
+        from friday_harness.runtime.events import EventPriority
+
         with contextlib.suppress(Exception):
             await self.runtime.emit(
                 "degraded.component",

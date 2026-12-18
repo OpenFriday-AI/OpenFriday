@@ -15,8 +15,260 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
-from .prompt import get_action_schema
 from .safety import RiskTier
+
+
+_CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "bash",
+        "description": "Executes a shell command in the system terminal (bash, zsh, powershell).",
+        "parameters": {
+            "type": "object",
+            "properties": {"command": {"type": "string", "description": "Shell command to run"}},
+            "required": ["command"],
+        },
+    },
+    {
+        "name": "click",
+        "description": "Clicks at the specified screen coordinate.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer", "description": "X pixel coordinate"},
+                "y": {"type": "integer", "description": "Y pixel coordinate"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "name": "double_click",
+        "description": "Double-clicks at the specified screen coordinates.",
+        "parameters": {
+            "type": "object",
+            "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}},
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "name": "drag",
+        "description": "Drags the mouse cursor to the specified target coordinates.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to_x": {"type": "integer"},
+                "to_y": {"type": "integer"},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+            },
+            "required": ["to_x", "to_y"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": "Replaces exact occurrences of old text with new text in a file.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to file"},
+                "old_str": {"type": "string", "description": "Target text to be replaced"},
+                "new_str": {"type": "string", "description": "Replacement text"},
+            },
+            "required": ["path", "old_str", "new_str"],
+        },
+    },
+    {
+        "name": "find_files",
+        "description": "Finds files matching a glob pattern sorted by most recently modified.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "default": "*"},
+                "base_dir": {"type": "string"},
+                "max_results": {"type": "integer", "default": 10},
+            },
+        },
+    },
+    {
+        "name": "focus_window",
+        "description": "Focuses an open desktop application window matching the query.",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_web_content",
+        "description": "Fetches readable text content from a web URL.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "hotkey",
+        "description": "Presses a keyboard shortcut combination such as ctrl+s.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keys": {"type": "string", "description": "Key combination separated by +, e.g. ctrl+s"}
+            },
+            "required": ["keys"],
+        },
+    },
+    {
+        "name": "move_file",
+        "description": "Moves a file to a structured target directory.",
+        "parameters": {
+            "type": "object",
+            "properties": {"src_path": {"type": "string"}, "dest_dir": {"type": "string"}},
+            "required": ["src_path", "dest_dir"],
+        },
+    },
+    {
+        "name": "move_to_trash",
+        "description": "Moves a file to the OS Trash non-destructively.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "trash_dir": {"type": "string"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "open_app",
+        "description": "Launches a desktop application or opens a URL.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "app_name": {"type": "string", "description": "Application name or URL (e.g. spotify, chrome)"}
+            },
+            "required": ["app_name"],
+        },
+    },
+    {
+        "name": "open_file",
+        "description": "Opens a local file in its desktop application.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "app": {"type": "string", "default": "auto"},
+            },
+            "required": ["file_path"],
+        },
+    },
+    {
+        "name": "open_url",
+        "description": "Opens a URL in the desktop web browser.",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "press_key",
+        "description": "Presses a single keyboard key.",
+        "parameters": {
+            "type": "object",
+            "properties": {"key": {"type": "string", "description": "Key name (enter, esc, tab, etc.)"}},
+            "required": ["key"],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": "Reads contents of a file.",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Path to file to read"}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "right_click",
+        "description": "Right-clicks at the specified screen coordinates.",
+        "parameters": {
+            "type": "object",
+            "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}},
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "name": "scroll",
+        "description": "Scrolls the mouse wheel (negative scrolls down, positive scrolls up).",
+        "parameters": {
+            "type": "object",
+            "properties": {"clicks": {"type": "integer"}},
+            "required": ["clicks"],
+        },
+    },
+    {
+        "name": "search",
+        "description": "Performs a web search via the browser controller.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "max_results": {"type": "integer", "default": 5},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "search_text",
+        "description": "Searches text or regex matches inside files under a directory, skipping binary and VCS directories.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Text or regex pattern to search for"},
+                "path": {"type": "string", "default": ".", "description": "File or directory to search"},
+                "file_pattern": {"type": "string", "default": "*", "description": "Filename glob filter, e.g. *.py"},
+                "regex": {"type": "boolean", "default": False},
+                "case_sensitive": {"type": "boolean", "default": False},
+                "max_results": {"type": "integer", "default": 25},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "take_screenshot",
+        "description": "Captures a screenshot of the active desktop canvas.",
+        "parameters": {
+            "type": "object",
+            "properties": {"save_path": {"type": "string"}},
+        },
+    },
+    {
+        "name": "type_text",
+        "description": "Types text into the active field.",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "Text to type"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "wait",
+        "description": "Waits for the specified number of seconds.",
+        "parameters": {
+            "type": "object",
+            "properties": {"seconds": {"type": "number", "default": 2.0}},
+        },
+    },
+    {
+        "name": "write_file",
+        "description": "Writes text content to a file, creating or overwriting it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Target file path"},
+                "content": {"type": "string", "description": "Text content to write"},
+            },
+            "required": ["path", "content"],
+        },
+    },
+)
 
 
 # ---------------------------------------------------------------------------
@@ -208,17 +460,16 @@ class ToolRegistry:
     """
 
     def __init__(self, *, profile: str = "core") -> None:
-        if profile not in ("core", "legacy"):
-            raise ValueError(f"Unsupported tool profile: {profile!r}. Expected 'core' or 'legacy'.")
+        if profile not in ("core",):
+            raise ValueError(f"Unsupported tool profile: {profile!r}. Expected 'core'.")
         self.profile = profile
         self._tools: Dict[str, ToolSpec] = {}
         self._mcp_servers: Dict[str, List[str]] = {}
         self._load_builtins(profile)
 
     def _load_builtins(self, profile: str) -> None:
-        raw_schemas = {entry["name"]: entry for entry in get_action_schema()}
-        allowed_names = CORE_TOOL_NAMES if profile == "core" else tuple(raw_schemas.keys())
-        for name in allowed_names:
+        raw_schemas = {entry["name"]: entry for entry in _CORE_TOOL_SCHEMAS}
+        for name in CORE_TOOL_NAMES:
             entry = raw_schemas.get(name)
             if entry is None:
                 continue
@@ -226,7 +477,7 @@ class ToolRegistry:
                 name=name,
                 description=str(entry.get("description") or f"Execute {name}."),
                 parameters=_normalize_parameters_schema(entry.get("parameters")),
-                category=_CORE_CATEGORY_BY_NAME.get(name, "legacy"),
+                category=_CORE_CATEGORY_BY_NAME.get(name, "general"),
                 risk_tier=_BUILTIN_RISK_TIERS.get(name, RiskTier.LOCAL_MUTATION),
                 source="builtin",
                 example=entry.get("example"),

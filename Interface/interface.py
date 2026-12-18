@@ -132,25 +132,24 @@ def main():
     runtime_thread = None
     runtime_bridge = None
 
-    from friday_harness.runtime.flags import resolve_runtime_engine
-
     window = DesktopAssistantWindow()
-    runtime_engine_enabled = resolve_runtime_engine(
-        getattr(window.config, "runtime_engine", "legacy")
-    ) == "runtime"
 
-    # 0. Shared persistent runtime bridge (opt-in via FRIDAY_RUNTIME_ENGINE=runtime)
-    if runtime_engine_enabled:
-        from friday_ui.core.runtime_bridge import RuntimeBridge
-        from friday_harness.runtime.service import FridayRuntimeService
+    # 0. Shared persistent runtime bridge (sole production engine for Screen Mode & Friday Mode)
+    from friday_ui.core.runtime_bridge import RuntimeBridge
+    from friday_harness.runtime.service import FridayRuntimeService
 
-        runtime_service = FridayRuntimeService(project_root=PROJECT_ROOT)
-        runtime_bridge = RuntimeBridge(service=runtime_service)
-        runtime_thread = QThread()
-        runtime_bridge.moveToThread(runtime_thread)
-        runtime_thread.started.connect(runtime_bridge.start)
-        window.set_runtime_bridge(runtime_bridge)
-        runtime_thread.start()
+    runtime_service = FridayRuntimeService(
+        project_root=PROJECT_ROOT,
+        telemetry_collector=getattr(window, "_telemetry_collector", None),
+        telemetry_client=getattr(window, "_telemetry_client", None),
+        excluded_apps=getattr(window.config, "excluded_apps", ()),
+    )
+    runtime_bridge = RuntimeBridge(service=runtime_service)
+    runtime_thread = QThread()
+    runtime_bridge.moveToThread(runtime_thread)
+    runtime_thread.started.connect(runtime_bridge.start)
+    window.set_runtime_bridge(runtime_bridge)
+    runtime_thread.start()
 
     # 1. Setup D-Bus Single Instance & Global IPC
     existing_method = "Show"

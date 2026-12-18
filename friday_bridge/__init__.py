@@ -1,22 +1,47 @@
 """
-Friday Assistant Bridge Package
-==============================
-Connects Desktop Interface with Multimodal Inference and Real-Time Wake Word Trigger.
+Friday Bridge — Multimodal Adapter, Audio Service & Runtime CLI
+===============================================================
+Provides the `OmniAdapter` abstraction (`LlamaServerOmniAdapter` / `FakeOmniAdapter`),
+the 16 kHz / 24 kHz `AudioService` + `BargeInController`, `InferenceConnector`,
+and the thin headless `openfriday` CLI over `FridayRuntimeService`.
 """
 
-from .wake_word import WakeWordDetector, AudioFeatureExtractor
-from .interface_client import InterfaceClient
-from .ipc_channel import IPCChannel
+from .audio_pipeline import (
+    AcousticEchoCanceller,
+    AudioBlockEvent,
+    AudioCapturePipeline,
+    AudioPlaybackPipeline,
+    BargeInController,
+)
+from .audio_service import AudioService
 from .inference_connector import InferenceConnector
-from .orchestrator import FridayOrchestrator
-from .whisper_transcriber import WhisperTranscriber
+from .omni_adapter import (
+    CapabilityMatrix,
+    ContextBudget,
+    FakeOmniAdapter,
+    LlamaServerOmniAdapter,
+    OmniAdapter,
+    OmniChunk,
+    OmniSession,
+    SessionConfig,
+    TurnInputs,
+)
 
 __all__ = [
-    "WakeWordDetector",
-    "AudioFeatureExtractor",
-    "InterfaceClient",
-    "IPCChannel",
+    "AcousticEchoCanceller",
+    "AudioBlockEvent",
+    "AudioCapturePipeline",
+    "AudioPlaybackPipeline",
+    "AudioService",
+    "BargeInController",
+    "CapabilityMatrix",
+    "ContextBudget",
+    "FakeOmniAdapter",
     "InferenceConnector",
-    "FridayOrchestrator",
-    "WhisperTranscriber",
+    "LlamaServerOmniAdapter",
+    "OmniAdapter",
+    "OmniChunk",
+    "OmniSession",
+    "SessionConfig",
+    "TurnInputs",
 ]

@@ -16,8 +16,23 @@ from typing import Optional, Callable, Dict, Any, Generator
 from pathlib import Path
 
 from friday_harness.metrics import is_thinking_enabled
-from friday_harness.role_prompts import assistant_prefix
-from friday_harness.prompt import LFM3_COMPACT_SYSTEM_PROMPT, get_compact_system_prompt
+
+DEFAULT_COMPACT_SYSTEM_PROMPT = (
+    "You are Friday, a privacy-first on-device desktop assistant. "
+    "Be concise, helpful, and respond in the user's language. "
+    "Use tools only when needed and never invent tool outputs or verified facts."
+)
+
+
+def assistant_prefix(thinking: bool = False) -> str:
+    return "<|im_start|>assistant\n<think>\n" if thinking else "<|im_start|>assistant\n"
+
+
+def get_compact_system_prompt() -> str:
+    return DEFAULT_COMPACT_SYSTEM_PROMPT
+
+
+LFM3_COMPACT_SYSTEM_PROMPT = DEFAULT_COMPACT_SYSTEM_PROMPT
 
 logger = logging.getLogger("FridayInferenceConnector")
 

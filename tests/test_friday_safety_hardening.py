@@ -486,30 +486,7 @@ class TestActionParserHardening(unittest.TestCase):
                 self.assertNotIn(skip_d, snap)
                 self.assertNotIn(f"{skip_d}/ignored.txt", snap)
 
-        # 7. EmailController send_email: default hard-blocked, allowed ONLY when allow_send_email=True AND hook approves
-        with tempfile.TemporaryDirectory() as mail_tmp:
-            comp_allow = FridayComputer(
-                storage_root=mail_tmp,
-                safety_policy=SafetyPolicy(allow_send_email=True),
-                human_hook=None,
-            )
-            res_no_hook = comp_allow.dispatch_tool("send_email", to="a@b.com", subject="Hi", body="Test")
-            self.assertFalse(res_no_hook["success"])
-            self.assertTrue(res_no_hook.get("requires_confirmation"))
-
-            comp_approved = FridayComputer(
-                storage_root=mail_tmp,
-                safety_policy=SafetyPolicy(allow_send_email=True),
-                human_hook=lambda *a: True,
-            )
-            res_sent = comp_approved.dispatch_tool("send_email", to="a@b.com", subject="Hi", body="Test")
-            self.assertTrue(res_sent["success"])
-            self.assertTrue(res_sent["sent"])
-            self.assertTrue(Path(res_sent["sent_path"]).is_file())
-
-    def test_iteration3a_safety_redaction_files_email_and_timeout_fixes(self):
-        from friday_harness import EmailController, DailyToolsController
-
+    def test_iteration3a_safety_redaction_and_files_fixes(self):
         # 1. redact_secrets preserves boolean metadata flags and nested metadata dicts
         sample = {
             "password_looked_up": True,
@@ -560,28 +537,6 @@ class TestActionParserHardening(unittest.TestCase):
             plain_f = Path(tmp) / "plain.txt"
             plain_f.write_text("hello", encoding="utf-8")
             self.assertTrue(fc_free.edit(str(plain_f), "hello", "world")["success"])
-
-            # 4. DailyToolsController._run_subprocess catches TimeoutExpired cleanly
-            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["git", "status"], timeout=1.0)):
-                timeout_res = DailyToolsController._run_subprocess(["git", "status"], timeout=1.0)
-                self.assertEqual(timeout_res, {"success": False, "exit_code": -1, "error": "Command timed out"})
-                dt = DailyToolsController(storage_root=tmp)
-                st_res = dt.git_status(tmp)
-                self.assertFalse(st_res["success"])
-                self.assertIn("timed out", st_res["error"].lower())
-
-            # 5. EmailController respects open_composer=False and FRIDAY_HEADLESS=1
-            mock_os = MagicMock()
-            em = EmailController(storage_dir=str(Path(tmp) / "mail1"), os_controller=mock_os)
-            em.draft_email(to="a@b.com", subject="S", body="B", open_composer=False)
-            mock_os.open_file.assert_not_called()
-            mock_os.open_folder.assert_not_called()
-
-            with patch.dict(os.environ, {"FRIDAY_HEADLESS": "1"}):
-                em.check_email()
-                em.draft_email(to="a@b.com", subject="S2", body="B2", open_composer=True)
-                mock_os.open_file.assert_not_called()
-                mock_os.open_folder.assert_not_called()
 
     def test_security_hardening_regression_guards(self):
         policy = SafetyPolicy()

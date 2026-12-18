@@ -36,7 +36,18 @@ from .computer import FridayComputer
 from .events import AgentEventEmitter, AgentEventType, AgentPhase
 from .ledger import RunLedger
 from .safety import redact_secrets
-from .subagents import SharedBlackboard, canonicalize_tool_name
+
+
+def canonicalize_tool_name(name: str) -> str:
+    """Normalize a tool identifier to lowercase snake_case without prefixes."""
+    raw = str(name or "").strip()
+    for prefix in ("computer.", "agent.", "tool."):
+        if raw.lower().startswith(prefix):
+            raw = raw[len(prefix):]
+    return raw.strip().lower().replace("-", "_")
+
+
+SharedBlackboard = Any
 
 logger = logging.getLogger("FridayVerifier")
 

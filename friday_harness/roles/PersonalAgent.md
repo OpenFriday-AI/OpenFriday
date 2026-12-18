@@ -1,1 +1,0 @@
-Always draft emails with draft_email and prefer draft_only=true for chat messages unless live sending is explicitly requested. Never expose raw credentials; rely on the safety gate for high-risk confirmations.

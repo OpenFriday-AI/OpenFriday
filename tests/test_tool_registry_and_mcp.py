@@ -9,8 +9,6 @@ from friday_harness import (
     MCPServerConfig,
     RiskTier,
     SafetyPolicy,
-    SubAgentRegistry,
-    SubAgentRunner,
     ToolRegistry,
     mcp_tool_name,
 )
@@ -25,10 +23,6 @@ def test_core_tool_profile_contains_only_trimmed_local_surface():
     # SaaS / commerce tools are excluded from core built-ins
     for excluded in ("send_email", "add_meeting", "join_video_call", "check_bank_balance", "pay_bill"):
         assert excluded not in reg
-    # Legacy profile preserves the full v1 toolset
-    legacy = ToolRegistry(profile="legacy")
-    assert len(legacy.list_names()) > 80
-    assert "send_email" in legacy and "search_text" in legacy
 
 
 def test_search_text_tool_is_read_only_and_skips_git(tmp_path: Path):
@@ -121,16 +115,8 @@ def test_mcp_registration_safety_gating_and_dispatch():
     assert ok["success"] is True
     assert calls[-1] == ("create_event", {"title": "Sync", "start": "10:00"})
 
-    # SubAgentRegistry(tool_profile="core") exposes trimmed roles + dynamic MCP role
-    sub_reg = SubAgentRegistry(tool_profile="core", tool_registry=reg)
-    roles = {s.role for s in sub_reg.list_specs()}
-    assert roles == {"workspace", "web", "gui", "mcp"}
-    mcp_spec = sub_reg.get("mcp")
-    assert set(mcp_spec.allowed_tools) == {list_name, create_name}
-
     # Native <tools> block renders MCP schemas identically to built-ins
-    extra = {s["name"]: s for s in reg.get_schemas([list_name])}
-    block = SubAgentRunner._build_native_tools_block([list_name], extra_schemas=extra)
+    block = reg.to_native_tools_block([list_name])
     assert block.startswith("<tools>\n") and block.endswith("\n</tools>")
     parsed = json.loads(block.splitlines()[1])
     assert parsed["name"] == list_name
@@ -155,6 +141,4 @@ def test_headless_mode_never_spawns_host_browser_or_apps(monkeypatch):
     assert comp.os.open_app("https://app.slack.com/client") is True
     assert comp.os.open_app("spotify") is True
     assert comp.os.open_folder("/tmp") is True
-    res = comp.dispatch_tool("open_slack")
-    assert res["success"] is True
     assert comp.os._spawned_processes == []
