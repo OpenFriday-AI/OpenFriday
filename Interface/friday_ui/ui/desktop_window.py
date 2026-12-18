@@ -169,10 +169,43 @@ class DesktopAssistantWindow(AssistantWindow):
         self._history_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FridayHistory")
         self._write_future = None
         self._shutting_down = False
+        self._telemetry_collector = None
+        self._telemetry_client = None
+        try:
+            from friday_harness.telemetry import (
+                RuntimeTelemetryCollector,
+                TelemetryClient,
+                TelemetryConfig,
+            )
+
+            self._telemetry_collector = RuntimeTelemetryCollector(tool_profile="core")
+            cfg = self.config
+            t_cfg = TelemetryConfig(
+                endpoint=getattr(cfg, "telemetry_endpoint", ""),
+                share_crashes=bool(getattr(cfg, "telemetry_share_crashes", False)),
+                share_usage=bool(getattr(cfg, "telemetry_share_usage", False)),
+                share_conversations=bool(getattr(cfg, "telemetry_share_conversations", False)),
+                install_id=getattr(cfg, "telemetry_install_id", ""),
+            )
+
+            def _persist_install_id(new_id: str) -> None:
+                try:
+                    self.config_manager.update(telemetry_install_id=new_id)
+                except Exception:
+                    pass
+
+            self._telemetry_client = TelemetryClient(
+                t_cfg, on_install_id_generated=_persist_install_id
+            )
+        except Exception:
+            self._telemetry_collector = None
+            self._telemetry_client = None
+
         self._friday_mode = FridayModeController(
             wave=self.wave,
             hud_overlay=getattr(self, "action_hud", None),
             on_unattended_disabled=self._on_friday_mode_ui_failed,
+            telemetry_collector=self._telemetry_collector,
         )
 
         self._render_timer = QTimer(self)
@@ -352,7 +385,11 @@ class DesktopAssistantWindow(AssistantWindow):
         if not self._runtime_enabled():
             return None
         try:
-            bridge = RuntimeBridge()
+            bridge = RuntimeBridge(
+                telemetry_collector=self._telemetry_collector,
+                telemetry_client=self._telemetry_client,
+                excluded_apps=getattr(self.config, "excluded_apps", ()),
+            )
         except Exception:
             return None
         self._owns_runtime_bridge = True

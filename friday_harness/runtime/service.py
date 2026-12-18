@@ -35,6 +35,12 @@ from friday_harness.perception import DEFAULT_EXCLUDED_APPS
 from friday_harness.safety import redact_secrets
 from friday_harness.sandbox import SandboxConfig
 from friday_harness.tool_registry import ToolRegistry
+from friday_harness.updater import (
+    ReleaseManifest,
+    atomic_install_model,
+    check_for_updates,
+    verify_manifest_signature,
+)
 
 from .context import ContextBuilder, estimate_tokens
 from .events import EventPriority, RuntimeEvent
@@ -1083,6 +1089,108 @@ class FridayRuntimeService:
 
     def delete_memory(self, record_id: str) -> bool:
         return self.runtime.memory.delete(record_id)
+
+    # ------------------------------------------------------------------
+    # Passive on-demand updater & observability diagnostics (Phase 6)
+    # ------------------------------------------------------------------
+
+    def check_updates_passive(
+        self,
+        manifest: Any,
+        *,
+        current_app_version: str = "0.4.0",
+        installed_model_versions: Optional[Dict[str, str]] = None,
+        public_key_bytes: Optional[bytes] = None,
+        verifier: Optional[Callable[[bytes, bytes, bytes], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Passive on-demand update check (never polls in background)."""
+        parsed = (
+            manifest
+            if isinstance(manifest, ReleaseManifest)
+            else ReleaseManifest.from_dict(dict(manifest))
+        )
+        if public_key_bytes is not None:
+            sig_ok = verify_manifest_signature(parsed, public_key_bytes, verifier=verifier)
+            if not sig_ok:
+                return {
+                    "verified": False,
+                    "app_update_available": False,
+                    "model_updates_available": False,
+                    "error": "Manifest signature verification failed.",
+                }
+        res = check_for_updates(
+            parsed,
+            current_app_version=current_app_version,
+            installed_model_versions=dict(installed_model_versions or {}),
+        )
+        return {"verified": public_key_bytes is not None, **res}
+
+    def install_model_update(
+        self,
+        staged_file: Path,
+        target_path: Path,
+        expected_sha256: str,
+        *,
+        health_check: Callable[[Path], bool],
+    ) -> Tuple[bool, str]:
+        """Atomically verify, swap, health-check, or roll back a model artifact."""
+        return atomic_install_model(
+            Path(staged_file),
+            Path(target_path),
+            expected_sha256,
+            health_check=health_check,
+        )
+
+    def diagnostics_snapshot(self) -> Dict[str, Any]:
+        """Return a structured observability snapshot across runtime, perception, audio, and MCP."""
+        snap = self.telemetry_collector.snapshot()
+        state = self.runtime.state
+        rss_mb: Optional[float] = None
+        try:
+            import resource
+            import sys
+
+            usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            rss_mb = round(usage / (1024.0 * 1024.0) if sys.platform == "darwin" else usage / 1024.0, 2)
+        except Exception:
+            rss_mb = None
+
+        return {
+            "telemetry_v2": snap.to_dict(),
+            "runtime": {
+                "state_version": state.version,
+                "ui_mode": state.ui_mode,
+                "autonomy_mode": state.mode,
+                "emergency_stopped": state.emergency_stopped,
+                "degraded_components": list(state.degraded_components),
+                "active_tasks": len([t for t in state.tasks if t.status.value in ("running", "waiting_approval")]),
+                "recovered_tasks": len(self.recovered_tasks),
+                "queue_depth": self.runtime.bus.pending_count(),
+                "dropped_frames": self.runtime.bus.dropped_frames,
+            },
+            "capabilities": self.capabilities.to_dict() if self.capabilities is not None else None,
+            "mcp": {
+                "registered_tools": list(self.mcp_registered_tools),
+                "errors": dict(self.mcp_errors),
+            },
+            "perception": {
+                "consent_enabled": self.perception.consent_enabled,
+                "accepted_frames": self.perception.buffer.accepted_count,
+                "excluded_frames": self.perception.buffer.excluded_count,
+                "suppressed_idle_frames": self.perception.buffer.suppressed_idle_count,
+                "coordinates_valid": state.environment.coordinates_valid,
+            },
+            "audio": {
+                "device_available": self.audio_service.device_available,
+                "queued_playback_chunks": self.audio_service.playback.queued_chunks(),
+                "flush_count": self.audio_service.playback.flush_count,
+                "last_barge_in_ms": self.audio_service.barge_in.last_barge_in_ms,
+                "last_eos_to_first_audio_ms": self.audio_service.barge_in.last_eos_to_first_audio_ms,
+            },
+            "system": {
+                "rss_mb": rss_mb,
+            },
+        }
 
     # ------------------------------------------------------------------
     # Approvals
