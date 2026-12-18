@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from friday_bridge.audio_service import AudioService
 from friday_bridge.omni_adapter import (
     CapabilityMatrix,
     OmniAdapter,
@@ -202,6 +203,12 @@ class FridayRuntimeService:
             excluded_apps=excluded_apps,
             frame_capture_fn=frame_capture_fn,
             accessibility_provider=accessibility_provider,
+        )
+
+        self.audio_service = AudioService(
+            runtime=self.runtime,
+            on_utterance=self._on_audio_utterance,
+            telemetry_collector=self.telemetry_collector,
         )
 
         self.tool_executor = ToolExecutor(
@@ -770,8 +777,28 @@ class FridayRuntimeService:
         self.mcp_errors = dict(errors)
         return tools, errors
 
+    async def feed_mic_block(self, pcm_raw: bytes) -> Any:
+        """Feed one 10-20 ms microphone PCM block into `AudioService` / `BargeInController`."""
+        return await self._run_on_loop(self.audio_service.feed_mic_block, pcm_raw)
+
+    async def _on_audio_utterance(self, pcm_16k: bytes) -> None:
+        """Auto-route completed voice utterances from `AudioService` into the runtime."""
+        if not pcm_16k or self._stopping:
+            return
+        with contextlib.suppress(Exception):
+            await self._submit_audio_impl(
+                pcm_16k,
+                audio_path=None,
+                text="",
+                task_id=None,
+                max_new_tokens=256,
+                request_speech_out=True,
+                metadata={"source": "audio_service", "ui_mode": self.runtime.state.ui_mode},
+            )
+
     async def _stop_impl(self, reason: str) -> WorldState:
         self._deny_pending_approvals(reason)
+        self.audio_service.flush_playback()
         state = await self.runtime.emit(
             "user.stop",
             {"reason": reason},
@@ -782,6 +809,7 @@ class FridayRuntimeService:
 
     async def _emergency_stop_impl(self, reason: str) -> Tuple[WorldState, float]:
         self._deny_pending_approvals(reason)
+        self.audio_service.flush_playback()
         state, latency_ms = await self.runtime.trigger_emergency_stop(reason=reason)
         return state, float(latency_ms)
 
@@ -917,6 +945,7 @@ class FridayRuntimeService:
                 self._notify("token", tok)
 
             def _emit_audio(pcm: bytes, chunk_meta: Dict[str, Any]) -> None:
+                self.audio_service.enqueue_playback_24k(pcm)
                 self._notify(
                     "audio",
                     {
@@ -1229,6 +1258,8 @@ class FridayRuntimeService:
     async def _shutdown_async(self, reason: str) -> None:
         self._stopping = True
         self._deny_pending_approvals(reason)
+        with contextlib.suppress(Exception):
+            self.audio_service.stop_device_io()
         with contextlib.suppress(Exception):
             await self.perception.stop_loop()
         with contextlib.suppress(Exception):

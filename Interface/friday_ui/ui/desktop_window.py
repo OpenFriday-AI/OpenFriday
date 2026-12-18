@@ -980,7 +980,7 @@ class DesktopAssistantWindow(AssistantWindow):
             shown = f"{shown}\n{self.tr('Attached: {0}').format(names)}".lstrip()
         exchange = Exchange(
             shown, attachments=attached, include_screen=self._share_screen,
-            speak_reply=self._voice_draft and self.config.voice_replies,
+            speak_reply=bool(self.is_friday_mode or (self._voice_draft and self.config.voice_replies)),
         )
         query = cleaned or self.tr("Help me with the attached files.")
         if self._launch(exchange, query):
@@ -1060,6 +1060,7 @@ class DesktopAssistantWindow(AssistantWindow):
             cleaned = text.strip()
             if cleaned:
                 self._friday_mode.clear_answer()
+                self._voice_draft = True
                 self._submit(cleaned)
             return
         draft = self.desktop.draft()
@@ -1082,7 +1083,7 @@ class DesktopAssistantWindow(AssistantWindow):
             self._speech_engine.stop()
 
     def _speak_reply(self, text: str) -> None:
-        if not text or not self.isVisible():
+        if not text or (not self.isVisible() and not self.is_friday_mode):
             return
         if self._speech_engine is None:
             try:
