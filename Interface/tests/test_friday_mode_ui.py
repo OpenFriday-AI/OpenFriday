@@ -250,9 +250,14 @@ def test_friday_mode_no_false_safe_mode_and_resume_after_emergency_stop(qapp, tm
     cfg = ConfigManager(config_path=tmp_path / "config2.json")
     win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history2.json")
     try:
+        # Show the sidebar first so enter_friday_mode() -> self.hide() triggers hideEvent().
+        win.show()
+        qapp.processEvents()
         assert win.enter_friday_mode() is True
+        qapp.processEvents()
         pill = win.friday_mode_controller.pill
         assert pill is not None
+        assert win.wave.state == AssistantState.LISTENING
         assert pill.phase == "listening"
         assert pill._status_label.text() == "Listening"
         assert pill._stop_btn.mode == "pause"

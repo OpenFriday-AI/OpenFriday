@@ -709,7 +709,7 @@ class DesktopAssistantWindow(AssistantWindow):
     def hideEvent(self, event) -> None:
         if self.desktop is not None:
             self.desktop.dismiss_overlay()
-            if not self._stealth_hidden:
+            if not self._stealth_hidden and not self.is_friday_mode:
                 self.cancel_pending_approval()
                 if self.wave.state == AssistantState.LISTENING:
                     self.set_state(AssistantState.IDLE)
