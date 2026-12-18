@@ -1282,7 +1282,6 @@ class SubAgentRunner:
         registry: Optional[SubAgentRegistry] = None,
         workspace_root: Optional[Union[str, Path]] = None,
         top_k_tools: Optional[int] = 6,
-        episodic_memory: Optional[Any] = None,
         visual_handoff_available: Optional[bool] = None,
     ):
         self.computer = computer
@@ -1295,10 +1294,8 @@ class SubAgentRunner:
             Path(workspace_root).expanduser().resolve() if workspace_root is not None else None
         )
         self.top_k_tools: Optional[int] = top_k_tools
-        self.episodic_memory: Optional[Any] = episodic_memory
         self.visual_handoff_available = visual_handoff_available
         self._step_initial_active_window: Dict[Tuple[str, str, str], str] = {}
-        self._step_memory_hint: Dict[Tuple[str, str, str], str] = {}
 
     @staticmethod
     def _build_allowed_set(allowed_tools: Iterable[str]) -> Set[str]:
@@ -1677,31 +1674,6 @@ class SubAgentRunner:
             return ""
         return ActionParser.strip_emojis(str(redact_secrets(hint))).replace("\n", " ").strip()
 
-    def _retrieve_memory_hint(self, step: "PlanStep", spec: SubAgentSpec) -> str:
-        """
-        Retrieves up to 2 verified episodic recipes for the step and formats them
-        as a compact, secret-redacted, emoji-free hint for Turn-1 user injection.
-        Any memory error is swallowed so execution is never disrupted.
-        """
-        if self.episodic_memory is None:
-            return ""
-        try:
-            query = f"{step.title} {step.description}".strip()
-            recipes = self.episodic_memory.retrieve(
-                query=query,
-                capability=spec.role,
-                top_k=2,
-            )
-            if not recipes:
-                return ""
-            formatted = self.episodic_memory.format_for_prompt(recipes, max_chars=450)
-            if not formatted:
-                return ""
-            return ActionParser.strip_emojis(str(redact_secrets(str(formatted)))).strip()
-        except Exception as exc:
-            logger.debug("Episodic memory retrieval skipped due to error: %s", exc)
-            return ""
-
     def _step_tools(self, step: "PlanStep", spec: SubAgentSpec) -> List[str]:
         """Use the same candidate set for tool retrieval and permission checks."""
         tools = list(step.allowed_tools or spec.allowed_tools)
@@ -1723,16 +1695,14 @@ class SubAgentRunner:
         prefill_thought: bool,
         *,
         initial_active_window: Optional[str] = None,
-        memory_hint: Optional[str] = None,
     ) -> str:
         """
         Constructs a native LFM3-Omni-2B ChatML prompt aligned with
         `models/LFM3-Omni-2B/chat_template.jinja` with KV-cache prefix stability:
-        - System turn is 100% static across turns of a step (no volatile ActiveWindow
-          or episodic memory), with Top-K retrieved tools rendered in deterministic
-          alphabetical order.
+        - System turn is 100% static across turns of a step (no volatile ActiveWindow),
+          with Top-K retrieved tools rendered in deterministic alphabetical order.
         - Initial user turn is 100% static across turns of a step (capturing Turn 1's
-          Active Window and frozen episodic memory hint, never mutating on subsequent turns).
+          Active Window, never mutating on subsequent turns).
         - Subsequent `<|im_start|>tool` observations carry live `Active Window: ...`
           at the tail of the prompt.
         """
@@ -1773,16 +1743,6 @@ class SubAgentRunner:
         else:
             turn1_window = self._step_initial_active_window.get(step_key, "")
 
-        if memory_hint is not None:
-            resolved_memory_hint = ActionParser.strip_emojis(
-                str(redact_secrets(str(memory_hint or "")))
-            ).strip()
-        elif is_turn_1:
-            resolved_memory_hint = self._retrieve_memory_hint(step, spec)
-            self._step_memory_hint[step_key] = resolved_memory_hint
-        else:
-            resolved_memory_hint = self._step_memory_hint.get(step_key, "")
-
         bb_text = blackboard.render_for_subagent(max_chars=1200)
         user_parts: List[str] = [
             f"Current Step ({step.id}): {step.title}",
@@ -1792,8 +1752,6 @@ class SubAgentRunner:
             user_parts.append(f"Verification Target: {step.verification_hint}")
         if bb_text:
             user_parts.append(f"Prior Step Context:\n{bb_text}")
-        if resolved_memory_hint:
-            user_parts.append(resolved_memory_hint)
         user_parts.append(
             "Execute ONLY this step using your allowed tools. Once verified complete, respond briefly with no tool call."
         )
@@ -2131,7 +2089,6 @@ class SubAgentRunner:
 
         max_turns = max(1, int(spec.default_max_steps))
         initial_active_window = env.active_window
-        frozen_memory_hint = self._retrieve_memory_hint(step, spec)
 
         for turn in range(1, max_turns + 1):
             if abort_event is not None and abort_event.is_set():
@@ -2152,7 +2109,6 @@ class SubAgentRunner:
                 observation=observation_feedback,
                 prefill_thought=prefill_thought,
                 initial_active_window=initial_active_window,
-                memory_hint=frozen_memory_hint,
             )
 
             img_b64 = pending_screen_b64

@@ -87,6 +87,7 @@ class FridayConfig:
     telemetry_share_usage: bool = False
     telemetry_share_conversations: bool = False
     telemetry_install_id: str = ""
+    runtime_engine: str = "legacy"
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -129,6 +130,8 @@ class FridayConfig:
         self.telemetry_install_id = (
             str(self.telemetry_install_id).strip() if self.telemetry_install_id is not None else ""
         )
+        engine = str(self.runtime_engine).strip().lower() if self.runtime_engine is not None else "legacy"
+        self.runtime_engine = engine if engine in ("legacy", "runtime") else "legacy"
 
 
 class ConfigManager(QObject):

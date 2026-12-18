@@ -95,7 +95,6 @@ class FridayAgentLoop:
         workspace_root: Optional[Union[str, Path]] = None,
         use_thought_prefill: bool = True,
         max_new_tokens: int = 512,
-        episodic_memory: Optional[Any] = None,
     ):
         self.computer = computer
         self.inference = inference
@@ -114,7 +113,6 @@ class FridayAgentLoop:
         self.max_steps = max_steps
         self.use_thought_prefill = bool(use_thought_prefill)
         self.max_new_tokens = max(64, int(max_new_tokens))
-        self.episodic_memory: Optional[Any] = episodic_memory
         self._last_vision_usage: Optional[Dict[str, Any]] = None
 
     def _build_metrics_collector(
@@ -1857,7 +1855,6 @@ class FridayAgentLoop:
         verifier_secret_canaries: Optional[List[str]] = None,
         single_pass_fast_path: Optional[bool] = None,
         max_verification_repairs: int = 1,
-        episodic_memory: Optional[Any] = None,
         metrics_collector: Optional[RunMetricsCollector] = None,
         save_traces_mode: Optional[str] = None,
         save_logs: bool = True,
@@ -1884,7 +1881,6 @@ class FridayAgentLoop:
             active_vlm = active_inference.chat_vision
         active_policy = safety_policy if safety_policy is not None else self.safety_policy
         active_hook = human_hook if human_hook is not None else self.human_hook
-        active_memory = episodic_memory if episodic_memory is not None else self.episodic_memory
         active_run_dir = Path(run_dir).expanduser().resolve() if run_dir is not None else self.run_dir
         active_ws_root = Path(workspace_root).expanduser().resolve() if workspace_root is not None else self.workspace_root
         active_task_id = task_id or f"task_{uuid.uuid4().hex[:8]}"
@@ -1931,7 +1927,6 @@ class FridayAgentLoop:
             policy=active_policy,
             registry=active_registry,
             workspace_root=active_ws_root,
-            episodic_memory=active_memory,
         )
         blackboard = SharedBlackboard(
             objective=clean_goal,
@@ -2520,33 +2515,6 @@ class FridayAgentLoop:
                 else:
                     status = "complete"
                     overall_ok = not needs_human_confirmation
-
-            if (
-                active_memory is not None
-                and verif_report is not None
-                and verif_report.passed is True
-                and status == "complete"
-                and isinstance(final_audit, dict)
-                and final_audit.get("integrity") == "clean"
-            ):
-                primary_capability = "workspace"
-                for sr in subagent_results:
-                    if sr.subagent_role:
-                        primary_capability = str(sr.subagent_role)
-                        break
-                else:
-                    if plan is not None and plan.steps and plan.steps[0].subagent_role:
-                        primary_capability = str(plan.steps[0].subagent_role)
-                    elif contract.domains:
-                        primary_capability = str(contract.domains[0])
-                try:
-                    active_memory.record_success(
-                        objective=clean_goal,
-                        capability=primary_capability,
-                        tool_history=list(combined_tool_history),
-                    )
-                except Exception as exc:
-                    logger.debug("Episodic memory record_success skipped due to error: %s", exc)
 
             terminal_phase = (
                 AgentPhase.COMPLETED if status == "complete"

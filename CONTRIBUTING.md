@@ -33,6 +33,27 @@ OpenFriday is committed to providing a welcoming, inclusive, and harassment-free
 
 ---
 
+## Runtime Engine Transition Flag
+
+During the v0.4 wiring transition both execution paths can be selected with the
+`FRIDAY_RUNTIME_ENGINE` environment variable:
+
+- `legacy` (default through Phase 6) — existing `HarnessExecutionWorker` path.
+- `runtime` — shared persistent `FridayRuntime` via `RuntimeBridge` (used by
+  tests and opt-in builds until Phase 7 flips the default).
+
+The environment variable overrides the persisted `runtime_engine` setting in
+`~/.config/friday/config.json`. Example:
+
+```bash
+FRIDAY_RUNTIME_ENGINE=runtime python3 Interface/interface.py
+```
+
+Run `python3 scripts/probe_omni_backend.py` to print the verified
+`LlamaServerOmniAdapter` / reference capability matrix as JSON.
+
+---
+
 ## Development Environment Setup
 
 OpenFriday targets **Python 3.10+** across Linux, macOS, and Windows.
