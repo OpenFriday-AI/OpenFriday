@@ -786,6 +786,7 @@ class FridayModePill(QWidget):
         cap_layout.addWidget(self._status_label)
 
         self._stop_btn = StopCircleButton(self._capsule)
+        self._stop_btn.set_mode("pause")
         self._stop_btn.clicked.connect(self._on_stop_or_resume_clicked)
         cap_layout.addWidget(self._stop_btn)
 
