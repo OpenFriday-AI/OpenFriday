@@ -1,5 +1,5 @@
 Name:           openfriday
-Version:        %{?_version}%{!?_version:0.2.2}
+Version:        %{?_version}%{!?_version:0.4.0}
 Release:        1%{?dist}
 Summary:        Offline-first multimodal desktop AI assistant with OLED sidebar UI
 

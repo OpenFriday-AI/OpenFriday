@@ -1,6 +1,6 @@
 # Maintainer: OpenFriday Contributors <maintainers@openfriday.dev>
 pkgname=openfriday
-pkgver=0.2.2
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Offline-first multimodal desktop AI assistant with OLED sidebar UI and local GGUF inference"
 arch=('x86_64' 'aarch64')
