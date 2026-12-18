@@ -22,6 +22,7 @@ from friday_bridge.omni_adapter import (
     SessionConfig,
     TurnInputs,
 )
+from friday_harness.telemetry import RuntimeTelemetryCollector, TelemetryClient
 
 from .events import EventPriority, RuntimeEvent, RuntimeEventBus
 from .memory import MemoryCore
@@ -42,6 +43,9 @@ class FridayRuntime:
         memory_db_path: Optional[Path] = None,
         policy_broker: Optional[PolicyBroker] = None,
         max_queue_per_priority: int = 64,
+        telemetry_collector: Optional[RuntimeTelemetryCollector] = None,
+        telemetry_client: Optional[TelemetryClient] = None,
+        tool_profile: str = "core",
     ) -> None:
         self.adapter = adapter
         self.bus = RuntimeEventBus(max_queue_per_priority=max_queue_per_priority)
@@ -50,9 +54,14 @@ class FridayRuntime:
         self.attention = AttentionEngine()
         self.scheduler = PriorityScheduler(self.policy)
         self.memory = MemoryCore(db_path=memory_db_path)
+        self.telemetry_collector = telemetry_collector or RuntimeTelemetryCollector(
+            tool_profile=tool_profile
+        )
+        self.telemetry_client = telemetry_client
 
         self._session: Optional[OmniSession] = None
         self._last_attention: Optional[AttentionDecision] = None
+        self._last_event_ns: Optional[int] = None
         self._barge_in_callbacks: List[Callable[[], Any]] = []
         self._state_listeners: List[Callable[[WorldState], Any]] = []
 
@@ -91,6 +100,14 @@ class FridayRuntime:
             await self.adapter.cancel(self._session)
 
     async def _on_event(self, event: RuntimeEvent) -> None:
+        now_ns = time.monotonic_ns()
+        self._last_event_ns = now_ns
+        if event.monotonic_ns > 0:
+            self.telemetry_collector.record_latency(
+                "capture_to_event_ms",
+                max(0.0, (now_ns - event.monotonic_ns) / 1_000_000.0),
+            )
+
         # 1. Immediate authority revocation for emergency stop or user input override
         if event.kind == "user.stop":
             await self.scheduler.emergency_stop(reason=str(event.payload.get("reason") or "user.stop"))
@@ -103,6 +120,14 @@ class FridayRuntime:
 
         # 2. Apply single-writer state reducer
         new_state = self.reducer.apply(event)
+
+        # Record non-blocking O(1) runtime health metrics
+        self.telemetry_collector.record_runtime_health(
+            queue_depth=self.bus.pending_count(),
+            dropped_frames=self.bus.dropped_frames,
+            mode=new_state.ui_mode,
+            autonomy_mode=new_state.mode,
+        )
 
         # 3. Persist durable task transitions to SQLite prospective_tasks
         if event.kind in ("task.created", "task.transitioned", "user.stop", "user.input_override"):
@@ -129,6 +154,7 @@ class FridayRuntime:
                 await res
 
     async def _trigger_barge_in(self) -> None:
+        start_ns = time.monotonic_ns()
         await self._cancel_active_session()
         self.policy.gui_lease.revoke(reason="barge_in")
         for cb in list(self._barge_in_callbacks):
@@ -138,6 +164,8 @@ class FridayRuntime:
                     await res
             except Exception:
                 pass
+        cancel_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+        self.telemetry_collector.record_barge_in(cancel_ms=cancel_ms)
 
     async def emit(
         self,
@@ -287,12 +315,35 @@ class FridayRuntime:
         grant_id: Optional[str] = None,
     ) -> Tuple[PolicyDecision, Optional[Dict[str, Any]]]:
         """Run a ToolProposal through the pre-side-effect guard and PolicyBroker."""
-        return await self.scheduler.execute_side_effect(
+        start_ns = time.monotonic_ns()
+        decision, result = await self.scheduler.execute_side_effect(
             proposal,
             get_state=lambda: self.state,
             executor=executor,
             grant_id=grant_id,
         )
+        elapsed_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+        is_gui = proposal.tool.startswith("gui.") or proposal.tool in (
+            "click",
+            "double_click",
+            "right_click",
+            "drag",
+            "scroll",
+            "type_text",
+            "keypress",
+            "observe",
+        )
+        stale_frame = (not decision.allowed) and ("stale" in decision.reason.lower())
+        if is_gui or stale_frame:
+            grounded = bool(decision.allowed and (result is None or result.get("success", True)))
+            self.telemetry_collector.record_gui_action(
+                grounded=grounded,
+                stale_frame=stale_frame,
+                action_to_verified_ms=elapsed_ms if decision.allowed else None,
+            )
+        elif decision.allowed:
+            self.telemetry_collector.record_latency("action_to_verified_state_ms", elapsed_ms)
+        return decision, result
 
     async def run_turn(
         self,
@@ -307,6 +358,14 @@ class FridayRuntime:
         assert self._session is not None
 
         self.scheduler.clear_stop()
+        self.telemetry_collector.set_loop_depth(loop_depth)
+        turn_start_ns = time.monotonic_ns()
+        if self._last_event_ns is not None:
+            self.telemetry_collector.record_latency(
+                "event_to_inference_ms",
+                max(0.0, (turn_start_ns - self._last_event_ns) / 1_000_000.0),
+            )
+
         job_id = f"turn-{self._session.turn_count + 1}"
         await self.emit(
             "cognition.started",
@@ -317,10 +376,17 @@ class FridayRuntime:
 
         chunks: List[OmniChunk] = []
         interrupted = False
+        first_chunk_recorded = False
         try:
             async for chunk in self.adapter.generate(
                 self._session, inputs, mode=self.state.mode, loop_depth=loop_depth
             ):
+                if not first_chunk_recorded:
+                    first_chunk_recorded = True
+                    self.telemetry_collector.record_latency(
+                        "prefill_ms",
+                        (time.monotonic_ns() - turn_start_ns) / 1_000_000.0,
+                    )
                 chunks.append(chunk)
                 if on_chunk is not None:
                     res = on_chunk(chunk)
@@ -330,10 +396,18 @@ class FridayRuntime:
                     interrupted = True
                     break
         finally:
+            turn_duration_ms = (time.monotonic_ns() - turn_start_ns) / 1_000_000.0
             await self.emit(
                 "cognition.interrupted" if interrupted else "cognition.finished",
                 {"job_id": job_id},
                 source="runtime",
                 priority=EventPriority.LIVE_CONVERSATION,
             )
+            if self.telemetry_client is not None:
+                self.telemetry_client.send_runtime_snapshot(
+                    self.telemetry_collector,
+                    task_category="friday_mode" if self.state.ui_mode == "friday_mode" else "docked",
+                    success=not interrupted,
+                    duration_ms=round(turn_duration_ms, 3),
+                )
         return chunks

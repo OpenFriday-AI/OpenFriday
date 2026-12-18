@@ -11,8 +11,11 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from friday_harness.telemetry import (
+    TELEMETRY_SCHEMA_VERSION,
+    RuntimeTelemetryCollector,
     TelemetryClient,
     TelemetryConfig,
+    TelemetryV2Metrics,
     install_crash_hook,
     scrub_payload,
     scrub_text,
@@ -258,3 +261,146 @@ def test_config_manager_telemetry_defaults_and_persistence(tmp_path: Path) -> No
     assert reloaded.config.telemetry_share_usage is True
     assert reloaded.config.telemetry_share_conversations is False
     assert reloaded.config.telemetry_install_id == "11111111-2222-4333-8444-555555555555"
+
+
+def test_schema_v2_fields_and_runtime_collector_snapshot() -> None:
+    collector = RuntimeTelemetryCollector(tool_profile="core")
+    collector.record_latency("capture_to_event_ms", 4.2)
+    collector.record_latency("event_to_inference_ms", 12.5)
+    collector.record_latency("prefill_ms", 88.3)
+    collector.record_latency("end_of_speech_to_first_audio_ms", 410.0)
+    collector.record_runtime_health(
+        queue_depth=3,
+        dropped_frames=1,
+        ram_mb=1520.5,
+        vram_mb=1340.0,
+        mode="friday_mode",
+        autonomy_mode="interactive",
+    )
+    collector.set_loop_depth(2)
+    collector.record_knowledge_call("web_search", offline=False, success=True)
+    collector.record_knowledge_call("web_search", offline=True, success=False)
+    collector.record_factual_query(delegated=False, abstained=False)
+    collector.record_gui_action(grounded=True, stale_frame=False, action_to_verified_ms=145.6)
+    collector.record_gui_action(grounded=False, stale_frame=True, recovered=True)
+    collector.record_barge_in(cancel_ms=28.4)
+
+    snap = collector.snapshot()
+    assert isinstance(snap, TelemetryV2Metrics)
+    assert snap.capture_to_event_ms == 4.2
+    assert snap.event_to_inference_ms == 12.5
+    assert snap.prefill_ms == 88.3
+    assert snap.end_of_speech_to_first_audio_ms == 410.0
+    assert snap.action_to_verified_state_ms == 145.6
+    assert snap.barge_in_cancel_ms == 28.4
+    assert snap.queue_depth == 3
+    assert snap.dropped_frames == 1
+    assert snap.ram_mb == 1520.5
+    assert snap.vram_mb == 1340.0
+    assert snap.mode == "friday_mode"
+    assert snap.autonomy_mode == "interactive"
+    assert snap.loop_depth_used == 2
+    assert snap.knowledge_delegation_rate == round(2 / 3, 4)
+    assert snap.abstention_count == 1
+    assert snap.gui_grounding_accuracy == 0.5
+    assert snap.recovery_success_rate == 1.0
+    assert snap.stale_frame_rejections == 1
+    assert snap.barge_in_count == 1
+    assert snap.tool_profile == "core"
+
+    # Opt-out gating: send_runtime_snapshot must do nothing when share_usage is False
+    disabled_client = TelemetryClient(
+        TelemetryConfig(share_usage=False, endpoint="https://metrics.openfriday.example")
+    )
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        assert disabled_client.send_runtime_snapshot(collector) is False
+        mock_urlopen.assert_not_called()
+        assert disabled_client._worker is None
+
+    # Opt-in send: verify full Schema v2 payload & PII scrubbing
+    captured: list[dict[str, Any]] = []
+
+    def fake_urlopen(req: Any, timeout: float = 5.0) -> Any:
+        captured.append(json.loads(req.data.decode("utf-8")))
+        cm = MagicMock()
+        cm.__enter__.return_value.read.return_value = b'{"status":"accepted","id":1}'
+        return cm
+
+    enabled_client = TelemetryClient(
+        TelemetryConfig(
+            share_usage=True,
+            endpoint="https://metrics.openfriday.example",
+            app_version="0.3.0",
+        )
+    )
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        assert (
+            enabled_client.send_runtime_snapshot(
+                collector,
+                task_category="friday_mode",
+                success=True,
+                duration_ms=520.0,
+                model_name="LFM3-Omni-2B",
+                metadata={"note": "Ran from /home/alice/project with alice@example.com"},
+            )
+            is True
+        )
+        assert enabled_client.flush(timeout=3.0) is True
+        enabled_client.close(timeout=2.0)
+
+    assert len(captured) == 1
+    body = captured[0]
+    assert body["schema_version"] == TELEMETRY_SCHEMA_VERSION
+    assert body["barge_in_cancel_ms"] == 28.4
+    assert body["end_of_speech_to_first_audio_ms"] == 410.0
+    assert body["action_to_verified_state_ms"] == 145.6
+    assert body["knowledge_delegation_rate"] == round(2 / 3, 4)
+    assert body["abstention_count"] == 1
+    assert body["gui_grounding_accuracy"] == 0.5
+    assert body["recovery_success_rate"] == 1.0
+    assert body["stale_frame_rejections"] == 1
+    assert body["barge_in_count"] == 1
+    assert body["loop_depth_used"] == 2
+    assert body["mode"] == "friday_mode"
+    assert body["autonomy_mode"] == "interactive"
+    assert body["tool_profile"] == "core"
+    assert "alice" not in json.dumps(body)
+
+
+def test_runtime_and_knowledge_tools_wire_v2_telemetry() -> None:
+    import asyncio
+    from friday_bridge.omni_adapter import FakeOmniAdapter, TurnInputs
+    from friday_harness.knowledge_tools import register_knowledge_tools
+    from friday_harness.runtime.runtime import FridayRuntime
+    from friday_harness.tool_registry import ToolRegistry
+
+    async def _run() -> None:
+        adapter = FakeOmniAdapter(responses=["Done!"], token_delay_sec=0.0)
+        rt = FridayRuntime(adapter=adapter, tool_profile="core")
+        await rt.start()
+        await rt.switch_ui_mode("friday_mode")
+        await rt.run_turn(TurnInputs(text="hello"), loop_depth=2)
+
+        reg = ToolRegistry(profile="core")
+        fake_browser = MagicMock()
+        fake_browser.search.return_value = {
+            "results": [{"title": "T", "url": "https://example.com", "snippet": "S"}]
+        }
+        register_knowledge_tools(
+            reg, browser=fake_browser, telemetry_collector=rt.telemetry_collector
+        )
+        spec = reg.get("web_search")
+        assert spec is not None and spec.handler is not None
+        res = spec.handler(query="openfriday")
+        assert res["success"] is True
+
+        snap = rt.telemetry_collector.snapshot()
+        assert snap.mode == "friday_mode"
+        assert snap.loop_depth_used == 2
+        assert snap.prefill_ms is not None and snap.prefill_ms >= 0.0
+        assert snap.capture_to_event_ms is not None and snap.capture_to_event_ms >= 0.0
+        assert snap.knowledge_delegation_rate == 1.0
+        assert snap.tool_profile == "core"
+        await rt.shutdown()
+
+    asyncio.run(_run())

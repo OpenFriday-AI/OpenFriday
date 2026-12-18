@@ -986,11 +986,13 @@ class FridayModeController:
         pill_factory: Optional[Callable[[], FridayModePill]] = None,
         hud_overlay: Optional[Any] = None,
         on_unattended_disabled: Optional[Callable[[str], None]] = None,
+        telemetry_collector: Optional[Any] = None,
     ) -> None:
         self._wave = wave
         self._pill_factory = pill_factory or (lambda: FridayModePill(wave=self._wave))
         self._hud_overlay = hud_overlay
         self._on_unattended_disabled = on_unattended_disabled
+        self._telemetry = telemetry_collector
         self.pill: Optional[FridayModePill] = None
         self.active: bool = False
         self.unattended_allowed: bool = True
@@ -1015,6 +1017,11 @@ class FridayModeController:
             self.pill.set_phase("listening")
             self.pill.show()
             self.active = True
+            if self._telemetry is not None:
+                try:
+                    self._telemetry.record_runtime_health(mode="friday_mode")
+                except Exception:
+                    pass
             return True
         except Exception as exc:
             self.active = False
@@ -1024,6 +1031,11 @@ class FridayModeController:
     def exit(self) -> None:
         """Return to Docked Sidebar mode while keeping all runtime/task state intact."""
         self.active = False
+        if self._telemetry is not None:
+            try:
+                self._telemetry.record_runtime_health(mode="docked")
+            except Exception:
+                pass
         if self.pill is not None:
             try:
                 self.pill.hide()

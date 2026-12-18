@@ -290,10 +290,16 @@ class BargeInController:
         runtime: Any,
         capture: Optional[AudioCapturePipeline] = None,
         playback: Optional[AudioPlaybackPipeline] = None,
+        telemetry_collector: Optional[Any] = None,
     ) -> None:
         self.runtime = runtime
         self.capture = capture or AudioCapturePipeline()
         self.playback = playback or AudioPlaybackPipeline()
+        self._telemetry = (
+            telemetry_collector
+            if telemetry_collector is not None
+            else getattr(runtime, "telemetry_collector", None)
+        )
         self.last_barge_in_ms: Optional[float] = None
         self.last_eos_to_first_audio_ms: Optional[float] = None
         self.captured_utterances: List[bytes] = []
@@ -323,6 +329,8 @@ class BargeInController:
             )
             if was_active:
                 self.last_barge_in_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+                if self._telemetry is not None:
+                    self._telemetry.record_latency("barge_in_cancel_ms", self.last_barge_in_ms)
 
         elif evt.kind == "speech.ended":
             self._eos_ns = time.monotonic_ns()
@@ -346,4 +354,9 @@ class BargeInController:
         if self._eos_ns is not None:
             self.last_eos_to_first_audio_ms = (time.monotonic_ns() - self._eos_ns) / 1_000_000.0
             self._eos_ns = None
+            if self._telemetry is not None:
+                self._telemetry.record_latency(
+                    "end_of_speech_to_first_audio_ms",
+                    self.last_eos_to_first_audio_ms,
+                )
         self.playback.enqueue(pcm_24k)

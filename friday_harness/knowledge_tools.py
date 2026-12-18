@@ -35,11 +35,31 @@ _TEXT_DOC_EXTS = frozenset(
 )
 
 
+def _record_knowledge_telemetry(
+    telemetry_collector: Optional[Any],
+    tool_name: str,
+    result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Non-blocking O(1) Schema v2 hook for knowledge-delegation calls."""
+    if telemetry_collector is not None:
+        try:
+            telemetry_collector.record_knowledge_call(
+                tool_name,
+                offline=bool(result.get("offline", False)),
+                success=bool(result.get("success", False)),
+                abstained=bool(result.get("offline", False)),
+            )
+        except Exception:
+            pass
+    return result
+
+
 def web_search(
     query: str,
     *,
     max_results: int = 5,
     browser: Optional[BrowserController] = None,
+    telemetry_collector: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Structured web search with citation contract and honest offline reporting."""
     clean_q = " ".join(str(query or "").split()).strip()
@@ -68,30 +88,38 @@ def web_search(
     ]
 
     if not citations:
-        return {
-            "success": False,
-            "action": "web_search",
-            "query": clean_q,
-            "offline": True,
-            "untrusted": True,
-            "citations": [],
-            "error": "No live web search results available (offline or search endpoint unreachable).",
-            "summary": "Live web search unavailable; abstain from guessing unverified facts.",
-        }
+        return _record_knowledge_telemetry(
+            telemetry_collector,
+            "web_search",
+            {
+                "success": False,
+                "action": "web_search",
+                "query": clean_q,
+                "offline": True,
+                "untrusted": True,
+                "citations": [],
+                "error": "No live web search results available (offline or search endpoint unreachable).",
+                "summary": "Live web search unavailable; abstain from guessing unverified facts.",
+            },
+        )
 
     summary = "\n".join(
         f"[{i + 1}] {c['title']} ({c['source']}): {c['snippet']}" for i, c in enumerate(citations)
     )
-    return {
-        "success": True,
-        "action": "web_search",
-        "query": clean_q,
-        "offline": False,
-        "untrusted": True,
-        "count": len(citations),
-        "citations": citations,
-        "summary": summary,
-    }
+    return _record_knowledge_telemetry(
+        telemetry_collector,
+        "web_search",
+        {
+            "success": True,
+            "action": "web_search",
+            "query": clean_q,
+            "offline": False,
+            "untrusted": True,
+            "count": len(citations),
+            "citations": citations,
+            "summary": summary,
+        },
+    )
 
 
 def fetch_page(
@@ -290,6 +318,7 @@ def register_knowledge_tools(
     memory_core: Optional[MemoryCore] = None,
     doc_roots: Optional[Iterable[Path]] = None,
     browser: Optional[BrowserController] = None,
+    telemetry_collector: Optional[Any] = None,
 ) -> List[str]:
     """Register structured read-only knowledge-delegation tools into a `ToolRegistry`."""
     roots = list(doc_roots or ())
@@ -310,7 +339,12 @@ def register_knowledge_tools(
             category="knowledge",
             risk_tier=RiskTier.READ_ONLY,
             source="knowledge",
-            handler=lambda query, max_results=5: web_search(query, max_results=max_results, browser=browser),
+            handler=lambda query, max_results=5: web_search(
+                query,
+                max_results=max_results,
+                browser=browser,
+                telemetry_collector=telemetry_collector,
+            ),
         ),
         ToolSpec(
             name="fetch_page",
@@ -326,7 +360,9 @@ def register_knowledge_tools(
             category="knowledge",
             risk_tier=RiskTier.READ_ONLY,
             source="knowledge",
-            handler=lambda url, max_chars=4000: fetch_page(url, max_chars=max_chars),
+            handler=lambda url, max_chars=4000: _record_knowledge_telemetry(
+                telemetry_collector, "fetch_page", fetch_page(url, max_chars=max_chars)
+            ),
         ),
         ToolSpec(
             name="local_doc_search",
@@ -342,7 +378,11 @@ def register_knowledge_tools(
             category="knowledge",
             risk_tier=RiskTier.READ_ONLY,
             source="knowledge",
-            handler=lambda query, max_results=5: local_doc_search(query, roots=roots, max_results=max_results),
+            handler=lambda query, max_results=5: _record_knowledge_telemetry(
+                telemetry_collector,
+                "local_doc_search",
+                local_doc_search(query, roots=roots, max_results=max_results),
+            ),
         ),
     ]
 
@@ -362,7 +402,11 @@ def register_knowledge_tools(
                 category="knowledge",
                 risk_tier=RiskTier.READ_ONLY,
                 source="knowledge",
-                handler=lambda query, limit=5: memory_search(query, memory_core=memory_core, limit=limit),
+                handler=lambda query, limit=5: _record_knowledge_telemetry(
+                    telemetry_collector,
+                    "memory_search",
+                    memory_search(query, memory_core=memory_core, limit=limit),
+                ),
             )
         )
 
