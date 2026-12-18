@@ -918,6 +918,8 @@ class FridayRuntimeService:
         async with self._turn_lock:
             started_ns = time.monotonic_ns()
             task_goal = clean_text or "Spoken request"
+            # Explicit new user turn always clears any prior emergency-stop latch.
+            self.runtime.scheduler.clear_stop()
 
             await self._ensure_task_running(task_id, task_goal)
             await self.runtime.emit(

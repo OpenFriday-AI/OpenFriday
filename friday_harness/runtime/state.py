@@ -251,7 +251,17 @@ class WorldStateReducer:
             self._state = replace(
                 s,
                 version=next_version,
-                user=replace(s.user, speaking=False),
+                user=replace(s.user, speaking=False, override=False, last_input_monotonic_ns=event.monotonic_ns),
+                emergency_stopped=False,
+            )
+            return self._state
+
+        if kind == "user.message":
+            self._state = replace(
+                s,
+                version=next_version,
+                user=replace(s.user, override=False, last_input_monotonic_ns=event.monotonic_ns),
+                emergency_stopped=False,
             )
             return self._state
 

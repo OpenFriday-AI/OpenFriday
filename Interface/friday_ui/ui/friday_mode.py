@@ -149,7 +149,7 @@ _STYLE_SILHOUETTE_PALETTES: dict[WaveStyle, Tuple[Tuple[int, int, int], ...]] = 
 }
 
 _PHASE_LABELS = {
-    "idle": "Ready",
+    "idle": "Paused",
     "listening": "Listening",
     "prefilling": "Listening",
     "generating": "Thinking",
@@ -197,31 +197,38 @@ def split_answer_bubbles(text: str, *, max_chars: int = 720) -> List[str]:
 
 class StopCircleButton(QPushButton):
     """
-    Razor-sharp custom-painted circular white Stop / Play button:
-    - Active mode (`"stop"`): mathematically centered dark rounded square.
+    Razor-sharp custom-painted circular white Play / Pause / Stop button:
     - Paused mode (`"play"`): optically centered dark rounded play triangle.
+    - Listening mode (`"pause"`): centered dark vertical pause bars.
+    - Active task/speaking mode (`"stop"`): centered dark rounded square.
     Zero font or subpixel fringing on any DPI.
     """
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("fridayStopBtn")
-        self.setToolTip("Stop / Pause Friday")
+        self.setToolTip("Resume listening")
         self.setFixedSize(22, 22)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFlat(True)
         self._hovered = False
-        self._mode: str = "stop"  # "stop" | "play"
+        self._mode: str = "play"  # "play" | "pause" | "stop"
 
     @property
     def mode(self) -> str:
         return self._mode
 
     def set_mode(self, mode: str) -> None:
-        norm = "play" if str(mode).strip().lower() == "play" else "stop"
+        raw = str(mode).strip().lower()
+        norm = raw if raw in ("play", "pause", "stop") else "stop"
         if norm != self._mode:
             self._mode = norm
-            self.setToolTip("Resume Friday" if norm == "play" else "Stop / Pause Friday")
+            tooltips = {
+                "play": "Resume listening",
+                "pause": "Pause listening",
+                "stop": "Stop active task",
+            }
+            self.setToolTip(tooltips[norm])
             self.update()
 
     def enterEvent(self, event) -> None:
@@ -258,6 +265,20 @@ class StopCircleButton(QPushButton):
             tri.lineTo(left_x, cy + half_h)
             tri.closeSubpath()
             painter.drawPath(tri)
+        elif self._mode == "pause":
+            bar_w = 2.4
+            bar_h = 8.2
+            gap = 2.4
+            painter.drawRoundedRect(
+                QRectF(cx - gap * 0.5 - bar_w, cy - bar_h * 0.5, bar_w, bar_h),
+                1.0,
+                1.0,
+            )
+            painter.drawRoundedRect(
+                QRectF(cx + gap * 0.5, cy - bar_h * 0.5, bar_w, bar_h),
+                1.0,
+                1.0,
+            )
         else:
             sq = 7.4
             painter.drawRoundedRect(
@@ -846,16 +867,22 @@ class FridayModePill(QWidget):
         self._orb_widget.set_reduced_motion(enabled)
 
     def set_phase(self, phase: str, detail: Optional[str] = None) -> None:
-        self._phase = str(phase or "idle").strip().lower()
+        self._phase = str(phase or "paused").strip().lower()
         text = detail if detail else _PHASE_LABELS.get(self._phase, self._phase.title())
         self._status_label.setText(html.escape(text))
-        self._stop_btn.set_mode("play" if self._phase in ("paused", "interrupted") else "stop")
+        if self._phase in ("paused", "interrupted", "idle"):
+            btn_mode = "play"
+        elif self._phase in ("listening", "prefilling"):
+            btn_mode = "pause"
+        else:
+            btn_mode = "stop"
+        self._stop_btn.set_mode(btn_mode)
         self._orb_widget.set_phase(self._phase)
         self._stage.sync_geometry()
         self._relayout_preserve_bottom()
 
     def _on_stop_or_resume_clicked(self) -> None:
-        if self._phase in ("paused", "interrupted"):
+        if self._phase in ("paused", "interrupted", "idle"):
             self.resume_requested.emit()
         else:
             self.emergency_stop_requested.emit()

@@ -112,6 +112,9 @@ class FridayRuntime:
         # 1. Immediate authority revocation for emergency stop or user input override
         if event.kind == "user.stop":
             await self.scheduler.emergency_stop(reason=str(event.payload.get("reason") or "user.stop"))
+        elif event.kind in ("user.message", "speech.ended"):
+            # Explicit new user input resumes the runtime cleanly after any prior stop.
+            self.scheduler.clear_stop()
         elif event.kind == "user.input_override":
             self.policy.gui_lease.revoke(reason=str(event.payload.get("reason") or "user_input"))
         elif event.kind == "speech.started":

@@ -315,6 +315,8 @@ class DesktopAssistantWindow(AssistantWindow):
             pill._desktop_wired = True  # type: ignore[attr-defined]
         if pill is not None and self._approval_id is not None:
             pill.show_approval(self._approval_id, self.tr("Action requires your approval"))
+        if pill is not None and not self._is_running():
+            pill.set_phase("listening" if self.wave.state == AssistantState.LISTENING else "paused")
         self._notify_runtime_ui_mode("friday_mode")
         self.hide()
         return True
@@ -572,7 +574,7 @@ class DesktopAssistantWindow(AssistantWindow):
             phase = "thinking"
         elif isinstance(state.get("active_tool"), dict):
             phase = "generating"
-        elif state.get("degraded_components"):
+        elif state.get("unattended_allowed") is False:
             phase = "degraded"
         elif phase_raw in ("generating", "prefilling", "thinking"):
             phase = "generating"
@@ -588,13 +590,24 @@ class DesktopAssistantWindow(AssistantWindow):
                 isinstance(t, dict) and str(t.get("status")) in ("running", "waiting_approval", "verifying")
                 for t in tasks
             )
-            phase = "generating" if running else "idle"
+            if running:
+                phase = "generating"
+            elif self.wave.state == AssistantState.LISTENING:
+                phase = "listening"
+            else:
+                phase = "paused"
         pill.set_phase(phase)
 
     def _on_runtime_degraded(self, payload: dict[str, Any]) -> None:
         if isinstance(payload, dict):
             self._runtime_degraded.append(dict(payload))
-            if self.is_friday_mode and self._friday_mode.pill is not None:
+            inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else payload
+            is_critical = bool(
+                inner.get("critical")
+                or payload.get("critical")
+                or payload.get("kind") == "ui.failed"
+            )
+            if is_critical and self.is_friday_mode and self._friday_mode.pill is not None:
                 self._friday_mode.pill.set_phase("degraded")
 
     def _on_runtime_error(self, message: str) -> None:
@@ -621,16 +634,26 @@ class DesktopAssistantWindow(AssistantWindow):
         return self.enter_friday_mode()
 
     def _on_friday_mode_orb_clicked(self) -> None:
-        pill = self._friday_mode.pill
-        if pill is not None and pill.phase in ("paused", "interrupted"):
+        # Clicking the orb has one concrete meaning in every state:
+        # - Running/speaking -> barge-in (stop task/speech and start listening)
+        # - Listening -> pause listening
+        # - Paused -> resume listening
+        if self._is_running():
+            self._on_friday_mode_emergency_stop()
             self._on_friday_mode_resume()
             return
-        self._request_voice()
+        if self.wave.state == AssistantState.LISTENING:
+            self.set_state(AssistantState.IDLE)
+            if self._friday_mode.pill is not None:
+                self._friday_mode.pill.set_phase("paused")
+            return
+        self._on_friday_mode_resume()
 
     def _on_friday_mode_emergency_stop(self) -> None:
         self._stop_speech()
+        was_running = self._is_running()
         bridge = self._runtime_bridge
-        if bridge is not None and (self._runtime_active_task_id or self._runtime_enabled()):
+        if was_running and bridge is not None and (self._runtime_active_task_id or self._runtime_enabled()):
             if self._runtime_active_task_id:
                 self._stopped_task = self._runtime_active_task_id
             try:
@@ -648,10 +671,12 @@ class DesktopAssistantWindow(AssistantWindow):
             self._friday_mode.pill.set_phase("paused")
 
     def _on_friday_mode_resume(self) -> None:
-        if self.audio_worker is not None and not self._is_running():
-            self.set_state(AssistantState.LISTENING)
-        elif self._friday_mode.pill is not None:
-            self._friday_mode.pill.set_phase("idle")
+        if not self._is_running():
+            if self.audio_worker is not None:
+                self.set_state(AssistantState.LISTENING)
+            elif self._friday_mode.pill is not None:
+                # Even without a live mic worker in headless tests, reflect explicit Listening toggle.
+                self._friday_mode.pill.set_phase("listening")
 
     # Native window lifecycle
 
@@ -1157,12 +1182,12 @@ class DesktopAssistantWindow(AssistantWindow):
         super().set_state(state)
         if self.is_friday_mode:
             phase_map = {
-                AssistantState.IDLE: "idle",
+                AssistantState.IDLE: "paused",
                 AssistantState.LISTENING: "listening",
                 AssistantState.THINKING: "generating",
                 AssistantState.SPEAKING: "speaking",
             }
-            self._friday_mode.set_phase(phase_map.get(state, "idle"))
+            self._friday_mode.set_phase(phase_map.get(state, "paused"))
         if self.desktop is not None:
             self.desktop.set_listening(state == AssistantState.LISTENING)
             self._sync_task_views()

@@ -146,9 +146,14 @@ def test_stop_circle_button_and_orb_capsule_overlap(qapp):
         pill.emergency_stop_requested.connect(lambda: stopped.append(True))
 
         pill.set_phase("listening")
-        assert pill._stop_btn.mode == "stop"
+        assert pill._stop_btn.mode == "pause"
         pill._stop_btn.click()
         assert len(stopped) == 1
+
+        pill.set_phase("generating")
+        assert pill._stop_btn.mode == "stop"
+        pill._stop_btn.click()
+        assert len(stopped) == 2
 
         pill.set_phase("paused")
         assert pill._stop_btn.mode == "play"
@@ -235,3 +240,81 @@ def test_friday_mode_controller_disables_unattended_on_ui_or_hud_failure(qapp):
     assert ctrl2.unattended_allowed is True
     assert ctrl2.update_from_hud_event({"kind": "click"}) is False
     assert ctrl2.unattended_allowed is False
+
+
+def test_friday_mode_no_false_safe_mode_and_resume_after_emergency_stop(qapp, tmp_path: Path):
+    import asyncio
+    from friday_bridge.omni_adapter import FakeOmniAdapter
+    from friday_harness.runtime.service import FridayRuntimeService
+
+    cfg = ConfigManager(config_path=tmp_path / "config2.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history2.json")
+    try:
+        assert win.enter_friday_mode() is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+        assert pill.phase == "listening"
+        assert pill._status_label.text() == "Listening"
+        assert pill._stop_btn.mode == "pause"
+
+        # Clicking Pause switches to concrete Paused state with Play triangle
+        pill._stop_btn.click()
+        assert pill.phase == "paused"
+        assert pill._status_label.text() == "Paused"
+        assert pill._stop_btn.mode == "play"
+
+        # Clicking Play resumes Listening with Pause bars
+        pill._stop_btn.click()
+        assert pill.phase == "listening"
+        assert pill._status_label.text() == "Listening"
+        assert pill._stop_btn.mode == "pause"
+
+        # Non-critical degraded component (like speech_out_24k) must NOT trigger Safe Mode
+        win._on_runtime_degraded({"component": "speech_out_24k", "critical": False})
+        win._on_runtime_state_changed(
+            {
+                "emergency_stopped": False,
+                "unattended_allowed": True,
+                "degraded_components": ["speech_out_24k"],
+                "cognition": {"phase": "idle"},
+                "tasks": [],
+            }
+        )
+        assert pill.phase != "degraded"
+        assert pill._status_label.text() != "Safe Mode"
+
+        # Critical UI failure DOES trigger Safe Mode
+        win._on_runtime_state_changed(
+            {
+                "emergency_stopped": False,
+                "unattended_allowed": False,
+                "degraded_components": ["hud"],
+                "cognition": {"phase": "idle"},
+                "tasks": [],
+            }
+        )
+        assert pill.phase == "degraded"
+        assert pill._status_label.text() == "Safe Mode"
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+    # Runtime turn after emergency_stop must clear stop latch and complete normally
+    async def _run() -> None:
+        service = FridayRuntimeService(
+            adapter=FakeOmniAdapter(),
+            memory_db_path=tmp_path / "mem.db",
+            project_root=tmp_path,
+            enable_mcp=False,
+        )
+        service.start()
+        try:
+            await service.emergency_stop("user_hotkey")
+            assert service.runtime.scheduler.is_stopped is True
+            res = await service.submit_text("Hello after stop")
+            assert res["status"] == "completed"
+            assert service.runtime.scheduler.is_stopped is False
+        finally:
+            service.shutdown()
+
+    asyncio.run(_run())
