@@ -9,6 +9,7 @@ from .events import (
     RuntimeEventBus,
 )
 from .memory import MemoryCore, MemoryRecord, SensoryItem, SensoryRingBuffer
+from .perception_service import PerceptionService
 from .policy import (
     ApprovalGrant,
     GuiLease,
@@ -53,6 +54,7 @@ __all__ = [
     "MemoryRecord",
     "NEVER_DROP_EVENT_KINDS",
     "ParsedToolCall",
+    "PerceptionService",
     "PolicyBroker",
     "PolicyDecision",
     "PriorityScheduler",

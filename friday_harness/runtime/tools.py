@@ -353,13 +353,18 @@ class ToolExecutor:
         if x is None or y is None:
             return None
         try:
-            ok, msg = binder.validate(frame_id=frame_id, window_id=window_id, x=int(x), y=int(y))
+            ok, msg = binder.validate_action(
+                frame_id=frame_id,
+                window_id=window_id or None,
+                x=int(x),
+                y=int(y),
+            )
         except Exception as exc:
             return f"Coordinate binder validation error: {exc}"
         if not ok:
             if self.telemetry_collector is not None:
                 with contextlib.suppress(Exception):
-                    self.telemetry_collector.record_stale_frame_rejection()
+                    self.telemetry_collector.record_gui_action(grounded=False, stale_frame=True)
             return msg
         return None
 
@@ -609,7 +614,7 @@ class ToolExecutor:
 
             if self.telemetry_collector is not None:
                 with contextlib.suppress(Exception):
-                    self.telemetry_collector.record_latency("action_to_verified_ms", duration_ms)
+                    self.telemetry_collector.record_latency("action_to_verified_state_ms", duration_ms)
 
             await self.runtime.emit(
                 "tool.result",

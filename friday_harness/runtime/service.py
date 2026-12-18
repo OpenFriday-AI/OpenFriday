@@ -29,12 +29,15 @@ from friday_bridge.omni_adapter import (
     TurnInputs,
 )
 from friday_harness.knowledge_tools import register_knowledge_tools
+from friday_harness.mcp_client import MCPManager
+from friday_harness.perception import DEFAULT_EXCLUDED_APPS
 from friday_harness.safety import redact_secrets
 from friday_harness.sandbox import SandboxConfig
 from friday_harness.tool_registry import ToolRegistry
 
 from .context import ContextBuilder, estimate_tokens
 from .events import EventPriority, RuntimeEvent
+from .perception_service import PerceptionService
 from .policy import (
     PolicyBroker,
     PolicyDecision,
@@ -123,6 +126,12 @@ class FridayRuntimeService:
         max_turn_steps: int = TurnRunner.DEFAULT_MAX_STEPS,
         max_turn_retries: int = TurnRunner.DEFAULT_MAX_RETRIES,
         turn_deadline_sec: float = TurnRunner.DEFAULT_DEADLINE_SEC,
+        mcp_config_path: Optional[Path] = None,
+        enable_mcp: bool = True,
+        excluded_apps: Iterable[str] = DEFAULT_EXCLUDED_APPS,
+        frame_capture_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
+        accessibility_provider: Optional[Any] = None,
+        perception_fps: float = 2.0,
     ) -> None:
         self.project_root = project_root or Path(__file__).resolve().parents[2]
         if adapter is None:
@@ -148,6 +157,10 @@ class FridayRuntimeService:
         self.tool_names = list(tool_names) if tool_names is not None else None
         self.knowledge_doc_roots = list(knowledge_doc_roots or ())
         self.enable_knowledge_tools = bool(enable_knowledge_tools)
+        self.enable_mcp = bool(enable_mcp)
+        self.mcp_manager = MCPManager(self.registry, config_path=mcp_config_path)
+        self.mcp_registered_tools: List[str] = []
+        self.mcp_errors: Dict[str, str] = {}
         self.sandbox_config = sandbox_config or SandboxConfig(
             workspace_root=self.project_root,
             allow_network=False,
@@ -183,12 +196,22 @@ class FridayRuntimeService:
             max_memory_items=self.memory_retrieval_limit,
         )
 
+        self.perception = PerceptionService(
+            runtime=self.runtime,
+            active_fps=perception_fps,
+            excluded_apps=excluded_apps,
+            frame_capture_fn=frame_capture_fn,
+            accessibility_provider=accessibility_provider,
+        )
+
         self.tool_executor = ToolExecutor(
             runtime=self.runtime,
             registry=self.registry,
             computer=computer,
             approval_requester=self._request_approval_for_tool,
             sandbox_config=self.sandbox_config,
+            coordinate_binder=self.perception.binder,
+            accessibility_provider=self.perception.accessibility,
             telemetry_collector=self.telemetry_collector,
         )
         self.turn_runner = TurnRunner(
@@ -487,6 +510,30 @@ class FridayRuntimeService:
             )
 
         self._pump_task = asyncio.create_task(self._scheduler_pump())
+
+        # Phase 4A: Connect configured MCP servers off the GUI thread
+        if self.enable_mcp:
+            try:
+                mcp_tools, mcp_errors = await asyncio.to_thread(self.mcp_manager.connect_all)
+                self.mcp_registered_tools = list(mcp_tools)
+                self.mcp_errors = dict(mcp_errors)
+                for srv_name, err_msg in self.mcp_errors.items():
+                    with contextlib.suppress(Exception):
+                        await self.runtime.emit(
+                            "degraded.component",
+                            {
+                                "component": f"mcp:{srv_name}",
+                                "reason": f"MCP server '{srv_name}' failed: {err_msg}",
+                                "critical": False,
+                            },
+                            source="mcp",
+                            priority=EventPriority.FOREGROUND_TASK,
+                        )
+            except Exception as exc:
+                logger.debug("MCP connect_all failed: %s", exc, exc_info=True)
+
+        # Phase 4B: Start consent-gated <=2 FPS perception loop
+        self.perception.start_loop()
         return session
 
     async def _scheduler_pump(self) -> None:
@@ -704,12 +751,24 @@ class FridayRuntimeService:
 
     async def _set_screen_capture_impl(self, enabled: bool) -> WorldState:
         self.screen_capture_enabled = bool(enabled)
+        self.perception.set_consent(self.screen_capture_enabled)
         return await self.runtime.emit(
             "screen.capture",
             {"enabled": bool(enabled)},
             source="perception",
             priority=EventPriority.BACKGROUND_TASK,
         )
+
+    async def reload_mcp_servers(self) -> Tuple[List[str], Dict[str, str]]:
+        """Close and reconnect all configured MCP servers off the GUI thread."""
+        return await self._run_on_loop(self._reload_mcp_servers_impl)
+
+    async def _reload_mcp_servers_impl(self) -> Tuple[List[str], Dict[str, str]]:
+        await asyncio.to_thread(self.mcp_manager.close_all)
+        tools, errors = await asyncio.to_thread(self.mcp_manager.connect_all)
+        self.mcp_registered_tools = list(tools)
+        self.mcp_errors = dict(errors)
+        return tools, errors
 
     async def _stop_impl(self, reason: str) -> WorldState:
         self._deny_pending_approvals(reason)
@@ -1170,6 +1229,10 @@ class FridayRuntimeService:
     async def _shutdown_async(self, reason: str) -> None:
         self._stopping = True
         self._deny_pending_approvals(reason)
+        with contextlib.suppress(Exception):
+            await self.perception.stop_loop()
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(self.mcp_manager.close_all)
         if self._pump_task is not None and not self._pump_task.done():
             self._pump_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

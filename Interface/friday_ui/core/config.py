@@ -9,9 +9,9 @@ import json
 import math
 import os
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 try:
     from PyQt6.QtCore import QObject, pyqtSignal
@@ -88,6 +88,19 @@ class FridayConfig:
     telemetry_share_conversations: bool = False
     telemetry_install_id: str = ""
     runtime_engine: str = "legacy"
+    excluded_apps: List[str] = field(
+        default_factory=lambda: [
+            "1password",
+            "bitwarden",
+            "keepassxc",
+            "keepass",
+            "keychain",
+            "seahorse",
+            "gnome-keyring",
+            "lastpass",
+            "dashlane",
+        ]
+    )
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -132,6 +145,15 @@ class FridayConfig:
         )
         engine = str(self.runtime_engine).strip().lower() if self.runtime_engine is not None else "legacy"
         self.runtime_engine = engine if engine in ("legacy", "runtime") else "legacy"
+        if isinstance(self.excluded_apps, (list, tuple, set)):
+            seen: list[str] = []
+            for item in self.excluded_apps:
+                norm = str(item or "").strip().lower()
+                if norm and norm not in seen:
+                    seen.append(norm)
+            self.excluded_apps = seen
+        else:
+            self.excluded_apps = []
 
 
 class ConfigManager(QObject):
