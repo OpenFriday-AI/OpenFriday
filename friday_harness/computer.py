@@ -154,6 +154,8 @@ class FridayComputer:
         finally:
             self._policy_tls.active = prev
 
+    policy_context = _policy_context
+
     # =========================================================================
     # 1. Checking & Managing Email (NEVER allowing send)
     # =========================================================================
@@ -956,9 +958,19 @@ class FridayComputer:
         """Checks if an application process is active in the OS."""
         return self.os.is_app_running(app_name)
 
-    def bash(self, cmd: str) -> Dict[str, Any]:
+    def bash(
+        self,
+        cmd: str,
+        *,
+        sandbox_config: Optional[Any] = None,
+        external_policy_checked: bool = False,
+    ) -> Dict[str, Any]:
         """Runs a bash or powershell command safely."""
-        return self.terminal.run(cmd)
+        return self.terminal.run(
+            cmd,
+            sandbox_config=sandbox_config,
+            external_policy_checked=external_policy_checked,
+        )
 
     def run_command(self, cmd: str) -> Dict[str, Any]:
         """Runs a bash or powershell command safely."""
@@ -1169,21 +1181,38 @@ class FridayComputer:
         if reg_spec is not None and "tool_risk_tier" not in policy_ctx:
             policy_ctx["tool_risk_tier"] = reg_spec.risk_tier
 
-        decision = active_policy.authorize(
-            name,
-            auth_args,
-            human_hook=active_hook,
-            context=policy_ctx or None,
-        )
-        if not decision.allowed:
-            return {
-                "success": False,
-                "action": name,
-                "error": decision.reason,
-                "blocked_by_policy": decision.blocked_by_policy,
-                "requires_confirmation": decision.requires_confirmation,
-                "risk_tier": decision.tier.value,
-            }
+        external_checked = bool(policy_ctx.get("external_policy_checked", False))
+        if external_checked:
+            # Runtime PolicyBroker is the single approval authority; still enforce
+            # unconditional catastrophic bash blocking without double-prompting.
+            if name in ("bash", "run_command", "terminal", "shell", "exec", "run_bash_command", "bash_command"):
+                is_cat, cat_reason = SafetyPolicy.is_catastrophic_bash(str(auth_args.get("command") or ""))
+                if is_cat:
+                    return {
+                        "success": False,
+                        "action": name,
+                        "error": f"Blocked by safety policy: {cat_reason}",
+                        "blocked_by_policy": True,
+                        "requires_confirmation": False,
+                        "risk_tier": "destructive_local",
+                    }
+            decision = None
+        else:
+            decision = active_policy.authorize(
+                name,
+                auth_args,
+                human_hook=active_hook,
+                context=policy_ctx or None,
+            )
+            if not decision.allowed:
+                return {
+                    "success": False,
+                    "action": name,
+                    "error": decision.reason,
+                    "blocked_by_policy": decision.blocked_by_policy,
+                    "requires_confirmation": decision.requires_confirmation,
+                    "risk_tier": decision.tier.value,
+                }
 
         # --- 0. Handler-backed ToolRegistry tools (e.g. MCP servers & plugins) ---
         if reg_spec is not None and reg_spec.handler is not None:
@@ -1191,7 +1220,9 @@ class FridayComputer:
 
         # --- 1. Email tools (draft-only by default; send allowed only with allow_send_email + human_hook) ---
         if name in ("send_email", "email.send", "email_send", "mail_send", "deliver_email", "dispatch_email"):
-            if active_policy.allow_send_email and decision.allowed and decision.requires_confirmation:
+            if active_policy.allow_send_email and (
+                external_checked or (decision is not None and decision.allowed and decision.requires_confirmation)
+            ):
                 return self.email._send_email_authorized(**kwargs)
             return self.send_email(**kwargs)
 
@@ -1594,7 +1625,11 @@ class FridayComputer:
             cmd = kwargs.get("command") or kwargs.get("cmd") or ""
             if not cmd and kwargs:
                 cmd = list(kwargs.values())[0]
-            return self.bash(str(cmd))
+            return self.bash(
+                str(cmd),
+                sandbox_config=policy_ctx.get("sandbox_config"),
+                external_policy_checked=external_checked,
+            )
 
         # --- GUI / Desktop Primitives ---
         elif name == "click":

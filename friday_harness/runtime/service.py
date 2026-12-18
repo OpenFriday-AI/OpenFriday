@@ -28,7 +28,9 @@ from friday_bridge.omni_adapter import (
     SessionConfig,
     TurnInputs,
 )
+from friday_harness.knowledge_tools import register_knowledge_tools
 from friday_harness.safety import redact_secrets
+from friday_harness.sandbox import SandboxConfig
 from friday_harness.tool_registry import ToolRegistry
 
 from .context import ContextBuilder, estimate_tokens
@@ -42,6 +44,8 @@ from .policy import (
 )
 from .runtime import FridayRuntime
 from .state import InvalidStateTransitionError, TaskRecord, TaskStatus, WorldState
+from .tools import ToolExecutor
+from .turns import TurnRunner
 
 logger = logging.getLogger("FridayRuntimeService")
 
@@ -113,6 +117,12 @@ class FridayRuntimeService:
         on_audio: Optional[Callable[[bytes, Dict[str, Any]], Any]] = None,
         on_agent_event: Optional[Callable[[Dict[str, Any]], Any]] = None,
         knowledge_doc_roots: Optional[Iterable[Path]] = None,
+        enable_knowledge_tools: bool = True,
+        computer: Optional[Any] = None,
+        sandbox_config: Optional[SandboxConfig] = None,
+        max_turn_steps: int = TurnRunner.DEFAULT_MAX_STEPS,
+        max_turn_retries: int = TurnRunner.DEFAULT_MAX_RETRIES,
+        turn_deadline_sec: float = TurnRunner.DEFAULT_DEADLINE_SEC,
     ) -> None:
         self.project_root = project_root or Path(__file__).resolve().parents[2]
         if adapter is None:
@@ -137,6 +147,11 @@ class FridayRuntimeService:
         self.memory_retrieval_limit = max(0, int(memory_retrieval_limit))
         self.tool_names = list(tool_names) if tool_names is not None else None
         self.knowledge_doc_roots = list(knowledge_doc_roots or ())
+        self.enable_knowledge_tools = bool(enable_knowledge_tools)
+        self.sandbox_config = sandbox_config or SandboxConfig(
+            workspace_root=self.project_root,
+            allow_network=False,
+        )
 
         self.runtime = FridayRuntime(
             adapter=self.adapter,
@@ -149,11 +164,40 @@ class FridayRuntimeService:
         self.telemetry_collector = self.runtime.telemetry_collector
         self.telemetry_client = telemetry_client
 
+        self.registered_knowledge_tools: List[str] = []
+        if self.enable_knowledge_tools:
+            try:
+                self.registered_knowledge_tools = register_knowledge_tools(
+                    self.registry,
+                    memory_core=self.runtime.memory,
+                    doc_roots=self.knowledge_doc_roots,
+                    telemetry_collector=self.telemetry_collector,
+                )
+            except Exception:
+                logger.debug("Failed to register knowledge tools at startup", exc_info=True)
+
         self.context_builder = ContextBuilder(
             registry=self.registry,
             memory=self.runtime.memory,
             system_contract=system_contract,
             max_memory_items=self.memory_retrieval_limit,
+        )
+
+        self.tool_executor = ToolExecutor(
+            runtime=self.runtime,
+            registry=self.registry,
+            computer=computer,
+            approval_requester=self._request_approval_for_tool,
+            sandbox_config=self.sandbox_config,
+            telemetry_collector=self.telemetry_collector,
+        )
+        self.turn_runner = TurnRunner(
+            runtime=self.runtime,
+            context_builder=self.context_builder,
+            tool_executor=self.tool_executor,
+            max_steps=max_turn_steps,
+            max_retries=max_turn_retries,
+            deadline_sec=turn_deadline_sec,
         )
 
         self.capabilities: Optional[CapabilityMatrix] = None
@@ -781,13 +825,6 @@ class FridayRuntimeService:
         async with self._turn_lock:
             started_ns = time.monotonic_ns()
             task_goal = clean_text or "Spoken request"
-            error_message = ""
-            tokens: List[str] = []
-            done_text = ""
-            audio_chunks: List[bytes] = []
-            cancelled = False
-            chunks: List[OmniChunk] = []
-            status = "completed"
 
             await self._ensure_task_running(task_id, task_goal)
             await self.runtime.emit(
@@ -811,89 +848,55 @@ class FridayRuntimeService:
                 },
             )
 
-            frame = self.runtime.state.environment
             speech_out = (
                 bool(request_speech_out)
                 if request_speech_out is not None
                 else bool(self.session_config.enable_speech_out)
             )
-            inputs = self.context_builder.build(
-                text=clean_text,
-                history=self._history[-self.max_history_turns :],
-                memory_query=clean_text,
-                frame=frame,
-                tool_names=self.tool_names,
-                audio_16k_pcm=audio_16k_pcm,
-                audio_path=audio_path,
-                image_path=image_path,
-                image_base64=image_base64,
-                max_new_tokens=max_new_tokens,
-                request_speech_out=speech_out,
-                metadata=meta,
-            )
-            memory_ids = list(inputs.metadata.get("memory_ids") or ())
-            if memory_ids:
-                with contextlib.suppress(Exception):
-                    await self.runtime.emit(
-                        "memory.retrieved",
-                        {"memory_ids": memory_ids, "task_id": task_id},
-                        source="memory",
-                        priority=EventPriority.BACKGROUND_TASK,
-                        task_id=task_id,
-                    )
 
-            async def _on_chunk(chunk: OmniChunk) -> None:
-                nonlocal done_text, cancelled, error_message
-                if chunk.kind == "text":
-                    if chunk.text:
-                        tokens.append(chunk.text)
-                        self._notify("token", chunk.text)
-                elif chunk.kind == "done":
-                    done_text = chunk.text or done_text
-                elif chunk.kind == "audio_24k":
-                    if chunk.audio_24k_pcm:
-                        audio_chunks.append(chunk.audio_24k_pcm)
-                        self._notify(
-                            "audio",
-                            {
-                                "data": chunk.audio_24k_pcm,
-                                "task_id": task_id,
-                                "sample_rate": 24_000,
-                                "metadata": dict(chunk.metadata or {}),
-                            },
-                        )
-                elif chunk.kind == "cancelled":
-                    cancelled = True
-                elif chunk.kind == "error":
-                    error_message = chunk.text or "Generation failed."
-                    status = "failed"
+            def _emit_token(tok: str) -> None:
+                self._notify("token", tok)
+
+            def _emit_audio(pcm: bytes, chunk_meta: Dict[str, Any]) -> None:
+                self._notify(
+                    "audio",
+                    {
+                        "data": pcm,
+                        "task_id": task_id,
+                        "sample_rate": 24_000,
+                        "metadata": dict(chunk_meta or {}),
+                    },
+                )
 
             current = asyncio.current_task()
             self._active_turn_task = current
             try:
-                chunks = await self.runtime.run_turn(inputs, on_chunk=_on_chunk)
+                turn_res = await self.turn_runner.run(
+                    task_id=task_id,
+                    text=clean_text,
+                    history=self._history[-self.max_history_turns :],
+                    tool_names=self.tool_names,
+                    audio_16k_pcm=audio_16k_pcm,
+                    audio_path=audio_path,
+                    image_path=image_path,
+                    image_base64=image_base64,
+                    max_new_tokens=max_new_tokens,
+                    request_speech_out=speech_out,
+                    metadata=meta,
+                    on_token=_emit_token,
+                    on_audio=_emit_audio,
+                )
             except asyncio.CancelledError:
-                cancelled = True
-                status = "cancelled"
                 raise
-            except Exception as exc:
-                error_message = str(exc)
-                status = "failed"
-                logger.exception("Runtime turn failed")
             finally:
                 if self._active_turn_task is current:
                     self._active_turn_task = None
 
-            if cancelled or self.runtime.state.emergency_stopped:
-                status = "cancelled"
-            elif status != "failed" and error_message:
-                status = "failed"
-
-            answer_text = "".join(tokens) if tokens else done_text
-            if status == "completed" and not answer_text and not error_message:
-                # Empty output is reported honestly as a failure, never invented.
-                status = "failed"
-                error_message = "Model returned an empty response."
+            status = turn_res.status
+            error_message = turn_res.error
+            answer_text = turn_res.text
+            chunks = turn_res.chunks
+            audio_chunks = turn_res.audio_chunks
 
             if self.runtime.state.get_task(task_id) is not None:
                 target_status = {
@@ -953,6 +956,7 @@ class FridayRuntimeService:
                         "final_response": answer_text,
                         "final_text": answer_text,
                         "error": error_message,
+                        "tool_calls": len(turn_res.tool_results),
                     },
                 },
             )
@@ -963,14 +967,34 @@ class FridayRuntimeService:
                 "error": error_message,
                 "chunks": chunks,
                 "audio_chunks": len(audio_chunks),
+                "tool_results": [r.to_dict() for r in turn_res.tool_results],
+                "steps": len(turn_res.steps),
                 "duration_ms": round(duration_ms, 3),
                 "state_version": self.runtime.state.version,
                 "ui_mode": self.runtime.state.ui_mode,
-                "metadata": dict(inputs.metadata or {}),
+                "metadata": dict(turn_res.metadata or {}),
             }
             self.last_answer = result
             self._notify("answer", result)
             return result
+
+    async def _request_approval_for_tool(
+        self, proposal: ToolProposal, reason: str
+    ) -> ApprovalOutcome:
+        return await self._request_approval_impl(proposal, reason=reason, ttl_sec=60.0)
+
+    # ------------------------------------------------------------------
+    # Memory inspection / export / deletion helpers
+    # ------------------------------------------------------------------
+
+    def search_memory(self, query: str, *, limit: int = 10) -> List[Dict[str, Any]]:
+        return [r.to_dict() for r in self.runtime.memory.search(query, limit=limit)]
+
+    def export_memory(self) -> List[Dict[str, Any]]:
+        return self.runtime.memory.export_all()
+
+    def delete_memory(self, record_id: str) -> bool:
+        return self.runtime.memory.delete(record_id)
 
     # ------------------------------------------------------------------
     # Approvals

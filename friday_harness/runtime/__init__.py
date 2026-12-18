@@ -21,6 +21,7 @@ from .policy import (
 )
 from .runtime import FridayRuntime
 from .scheduler import AttentionDecision, AttentionEngine, PriorityScheduler
+from .service import ApprovalOutcome, FridayRuntimeService
 from .state import (
     CognitionState,
     EnvironmentState,
@@ -31,9 +32,12 @@ from .state import (
     WorldState,
     WorldStateReducer,
 )
+from .tools import ParsedToolCall, ToolExecutionResult, ToolExecutor, parse_tool_calls
+from .turns import TurnRunResult, TurnRunner, TurnStepRecord
 
 __all__ = [
     "ApprovalGrant",
+    "ApprovalOutcome",
     "AttentionDecision",
     "AttentionEngine",
     "COALESCED_EVENT_KINDS",
@@ -42,11 +46,13 @@ __all__ = [
     "EnvironmentState",
     "EventPriority",
     "FridayRuntime",
+    "FridayRuntimeService",
     "GuiLease",
     "InvalidStateTransitionError",
     "MemoryCore",
     "MemoryRecord",
     "NEVER_DROP_EVENT_KINDS",
+    "ParsedToolCall",
     "PolicyBroker",
     "PolicyDecision",
     "PriorityScheduler",
@@ -57,10 +63,16 @@ __all__ = [
     "SensoryRingBuffer",
     "TaskRecord",
     "TaskStatus",
+    "ToolExecutionResult",
+    "ToolExecutor",
     "ToolProposal",
+    "TurnRunResult",
+    "TurnRunner",
+    "TurnStepRecord",
     "UntrustedData",
     "UserState",
     "WorldState",
     "WorldStateReducer",
     "canonical_args_hash",
+    "parse_tool_calls",
 ]

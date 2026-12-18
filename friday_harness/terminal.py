@@ -13,6 +13,7 @@ import subprocess
 from typing import Dict, Any, Optional
 
 from .safety import SafetyPolicy, redact_secrets
+from .sandbox import SandboxConfig, SandboxProbe, build_sandboxed_command
 
 _SENSITIVE_ENV_RE = re.compile(
     r"(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|AUTH_HEADER)",
@@ -29,12 +30,14 @@ class TerminalController:
         default_timeout_sec: float = 15.0,
         safety_policy: Optional[SafetyPolicy] = None,
         human_hook: Optional[Any] = None,
+        sandbox_config: Optional[SandboxConfig] = None,
     ):
         self.max_output_chars = max_output_chars
         self.default_timeout_sec = default_timeout_sec
         self.system = platform.system()
         self.safety_policy = safety_policy
         self.human_hook = human_hook
+        self.sandbox_config = sandbox_config
 
     @staticmethod
     def _build_sanitized_env() -> Dict[str, str]:
@@ -122,10 +125,15 @@ class TerminalController:
         cwd: Optional[str] = None,
         safety_policy: Optional[SafetyPolicy] = None,
         human_hook: Optional[Any] = None,
+        sandbox_config: Optional[SandboxConfig] = None,
+        sandbox_probe: Optional[SandboxProbe] = None,
+        external_policy_checked: bool = False,
     ) -> Dict[str, Any]:
         """
         Executes a shell command safely and returns output, errors, and status.
         Unconditionally blocks catastrophic commands and enforces SafetyPolicy if provided.
+        When `sandbox_config` is supplied, wraps execution via `build_sandboxed_command`
+        and reports `sandbox_backend` in the returned dict.
         """
         is_cat, cat_reason = SafetyPolicy.is_catastrophic_bash(command)
         if is_cat:
@@ -135,11 +143,12 @@ class TerminalController:
                 "stdout": "",
                 "stderr": f"Blocked by safety policy: {cat_reason}",
                 "blocked_by_policy": True,
+                "sandbox_backend": "blocked",
             }
 
         policy = safety_policy if safety_policy is not None else self.safety_policy
         hook = human_hook if human_hook is not None else self.human_hook
-        if policy is not None:
+        if policy is not None and not external_policy_checked:
             decision = policy.authorize("bash", {"command": command}, human_hook=hook)
             if not decision.allowed:
                 return {
@@ -150,16 +159,28 @@ class TerminalController:
                     "blocked_by_policy": decision.blocked_by_policy,
                     "requires_confirmation": decision.requires_confirmation,
                     "risk_tier": decision.tier.value,
+                    "sandbox_backend": "blocked",
                 }
 
         t = timeout if timeout is not None else self.default_timeout_sec
+        active_sandbox = sandbox_config if sandbox_config is not None else self.sandbox_config
+        sandbox_backend = "disabled"
         shell_cmd: Any = command
         executable = None
         use_shell = True
 
-        if self.system == "Windows":
+        if active_sandbox is not None and active_sandbox.enabled:
+            shell_cmd, sandbox_backend = build_sandboxed_command(
+                command,
+                active_sandbox,
+                probe=sandbox_probe,
+            )
+            use_shell = False
+            executable = None
+        elif self.system == "Windows":
             shell_cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
             use_shell = False
+            sandbox_backend = "none"
         else:
             executable = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
 
@@ -187,6 +208,7 @@ class TerminalController:
                 "return_code": process.returncode,
                 "stdout": self._truncate_output(stdout or "", is_stderr=False),
                 "stderr": self._truncate_output(stderr or "", is_stderr=True),
+                "sandbox_backend": sandbox_backend,
             }
 
         except subprocess.TimeoutExpired:
@@ -207,6 +229,7 @@ class TerminalController:
                 "return_code": -1,
                 "stdout": "",
                 "stderr": f"Command timed out after {t} seconds.",
+                "sandbox_backend": sandbox_backend,
             }
         except Exception as e:
             return {
@@ -214,4 +237,5 @@ class TerminalController:
                 "return_code": -1,
                 "stdout": "",
                 "stderr": str(e),
+                "sandbox_backend": sandbox_backend,
             }
