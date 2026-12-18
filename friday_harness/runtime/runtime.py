@@ -64,6 +64,7 @@ class FridayRuntime:
         self._last_event_ns: Optional[int] = None
         self._barge_in_callbacks: List[Callable[[], Any]] = []
         self._state_listeners: List[Callable[[WorldState], Any]] = []
+        self.recovered_tasks: List[TaskRecord] = []
 
         # Single-writer subscription: every dispatched event updates WorldState
         self.bus.subscribe(self._on_event)
@@ -86,7 +87,7 @@ class FridayRuntime:
     async def start(self, config: Optional[SessionConfig] = None) -> OmniSession:
         """Open the OmniAdapter session and recover any persisted tasks from SQLite."""
         self._session = await self.adapter.open_session(config or SessionConfig())
-        await self.recover_tasks()
+        self.recovered_tasks = await self.recover_tasks()
         return self._session
 
     async def shutdown(self) -> None:
@@ -130,7 +131,17 @@ class FridayRuntime:
         )
 
         # 3. Persist durable task transitions to SQLite prospective_tasks
-        if event.kind in ("task.created", "task.transitioned", "user.stop", "user.input_override"):
+        if event.kind in (
+            "task.created",
+            "task.transitioned",
+            "user.stop",
+            "user.input_override",
+            "approval.required",
+            "approval.resolved",
+            "approval.granted",
+            "approval.denied",
+            "approval.expired",
+        ):
             for t in new_state.tasks:
                 self.memory.save_prospective_task(
                     task_id=t.id,

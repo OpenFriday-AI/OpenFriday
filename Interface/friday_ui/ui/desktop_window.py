@@ -30,6 +30,7 @@ from ..core.request_context import (
     probe_screen_capture_permission,
     screen_capture_unavailable_reason,
 )
+from ..core.runtime_bridge import RuntimeBridge
 from ..core.state import AssistantState
 from ..core.task_model import ApprovalRequest, TaskSession, _sanitize_stream_text
 from ..core.workers import HarnessExecutionWorker
@@ -38,6 +39,7 @@ from .acoustic_wave import WAVE_STYLE_NAMES
 from .assistant_window import AssistantWindow
 from .desktop_view import ApprovalView, DesktopView, HistoryEntry, MessageView, StepView, TaskView
 from .friday_mode import FridayModeController, FridayModePill
+from friday_harness.runtime.flags import resolve_runtime_engine
 
 _RUNNING_STATUSES = frozenset({"active", "running", "working"})
 _STEP_STATES = {"active": "current", "running": "current", "blocked": "failed"}
@@ -127,12 +129,22 @@ class DesktopAssistantWindow(AssistantWindow):
         parent: QWidget | None = None,
         config_manager: ConfigManager | None = None,
         history_path: Path | None = None,
+        runtime_bridge: RuntimeBridge | None = None,
     ) -> None:
         self.desktop: DesktopView | None = None
+        self._runtime_bridge: RuntimeBridge | None = None
+        self._owns_runtime_bridge: bool = False
+        self._runtime_bridge_slots: list[tuple[Any, Any]] = []
+        self._runtime_active_task_id: str | None = None
+        self._runtime_stream_buffer: str = ""
+        self._runtime_recovered: list[dict[str, Any]] = []
+        self._runtime_degraded: list[dict[str, Any]] = []
         self._resize_grip: QSizeGrip | None = None
         self._resize_edges: dict[str, _ResizeEdge] = {}
         super().__init__(parent, config_manager)
         self.setWindowTitle("FRIDAY.AI")
+        if runtime_bridge is not None:
+            self.set_runtime_bridge(runtime_bridge)
         self.setMinimumSize(1, 1)
 
         self._history_path = (
@@ -270,6 +282,7 @@ class DesktopAssistantWindow(AssistantWindow):
             pill._desktop_wired = True  # type: ignore[attr-defined]
         if pill is not None and self._approval_id is not None:
             pill.show_approval(self._approval_id, self.tr("Action requires your approval"))
+        self._notify_runtime_ui_mode("friday_mode")
         self.hide()
         return True
 
@@ -279,6 +292,290 @@ class DesktopAssistantWindow(AssistantWindow):
         self.show()
         self.raise_()
         self._render_conversation()
+        self._notify_runtime_ui_mode("docked")
+
+    def _notify_runtime_ui_mode(self, ui_mode: str) -> None:
+        bridge = self._runtime_bridge
+        if bridge is not None and not self._shutting_down:
+            try:
+                bridge.set_ui_mode(ui_mode)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Shared persistent runtime bridge
+    # ------------------------------------------------------------------
+
+    def runtime_bridge(self) -> RuntimeBridge | None:
+        return self._runtime_bridge
+
+    def _runtime_engine(self) -> str:
+        return resolve_runtime_engine(getattr(self.config, "runtime_engine", "legacy"))
+
+    def _runtime_enabled(self) -> bool:
+        return self._runtime_engine() == "runtime"
+
+    def set_runtime_bridge(self, bridge: RuntimeBridge | None) -> None:
+        """Bind this window to the shared runtime bridge (idempotent)."""
+        if bridge is self._runtime_bridge:
+            return
+        for sig, slot in self._runtime_bridge_slots:
+            try:
+                sig.disconnect(slot)
+            except Exception:
+                pass
+        self._runtime_bridge_slots = []
+        self._runtime_bridge = bridge
+        if bridge is None:
+            return
+        connections = (
+            (bridge.token_delta, self._on_runtime_token),
+            (bridge.answer_complete, self._on_runtime_answer),
+            (bridge.agent_event, self._on_runtime_agent_event),
+            (bridge.approval_requested, self._on_runtime_approval_requested),
+            (bridge.state_changed, self._on_runtime_state_changed),
+            (bridge.degraded, self._on_runtime_degraded),
+            (bridge.runtime_error, self._on_runtime_error),
+            (bridge.recovered_tasks, self._on_runtime_recovered),
+            (bridge.audio_chunk, self._on_runtime_audio_chunk),
+        )
+        for sig, slot in connections:
+            try:
+                sig.connect(slot)
+                self._runtime_bridge_slots.append((sig, slot))
+            except Exception:
+                pass
+
+    def _ensure_runtime_bridge(self) -> RuntimeBridge | None:
+        if self._runtime_bridge is not None:
+            return self._runtime_bridge
+        if not self._runtime_enabled():
+            return None
+        try:
+            bridge = RuntimeBridge()
+        except Exception:
+            return None
+        self._owns_runtime_bridge = True
+        self.set_runtime_bridge(bridge)
+        return bridge
+
+    def _start_runtime_turn(self, query: str, task_id: str, exchange: Exchange) -> bool:
+        bridge = self._ensure_runtime_bridge()
+        if bridge is None:
+            return False
+        if not getattr(bridge, "is_started", False):
+            try:
+                bridge.start()
+            except Exception:
+                pass
+        self._runtime_active_task_id = task_id
+        self._runtime_stream_buffer = ""
+        self._active_worker_task_id = task_id
+        self._stopped_task = None
+        self.set_state(AssistantState.THINKING)
+        self.input_bar.set_busy(True)
+        self.sync_task_views() if hasattr(self, "sync_task_views") else self._sync_task_views()
+        metadata = {
+            "task_id": task_id,
+            "include_screen": bool(getattr(exchange, "include_screen", False)),
+            "attachments": list(getattr(exchange, "attachments", ()) or ()),
+        }
+        speech_out = bool(getattr(exchange, "speak_reply", False))
+        try:
+            bridge.submit_text_request(
+                query,
+                task_id=task_id,
+                metadata=metadata,
+                request_speech_out=speech_out,
+            )
+        except Exception:
+            return False
+        return True
+
+    def _on_runtime_token(self, token: str) -> None:
+        if not token or not self._runtime_active_task_id:
+            return
+        self._runtime_stream_buffer += str(token)
+        if not self._runtime_stream_buffer.strip():
+            return
+        self.set_streaming_text(self._runtime_stream_buffer)
+
+    def _on_runtime_answer(self, result: dict[str, Any]) -> None:
+        if not isinstance(result, dict):
+            return
+        task_id = str(result.get("task_id") or self._runtime_active_task_id or "")
+        active_id = self._runtime_active_task_id
+        if active_id and task_id and task_id != active_id:
+            return
+        self._runtime_active_task_id = None
+        status_raw = str(result.get("status") or "completed").strip().lower()
+        error = str(result.get("error") or "").strip()
+        answer = self._safe_reply(result.get("text") or "")
+
+        task = self.task_manager.resolve_task(task_id) if task_id else self.task_manager.get_active_task()
+        if task is not None:
+            if self.task_manager.get_active_task() is not task:
+                self.task_manager.select_task(task.task_id)
+            self._active_worker_task_id = task.task_id
+            task_id = task.task_id
+
+        if status_raw == "cancelled" or (task_id and task_id == self._stopped_task):
+            summary = answer or self.tr("Task cancelled.")
+            if task is not None:
+                self.task_manager.update_active_from_payload(
+                    {
+                        "status": "cancelled",
+                        "phase": "cancelled",
+                        "transcript": summary,
+                    }
+                )
+            if summary:
+                self.set_assistant_text(summary)
+            self._on_harness_complete(summary)
+            self._refresh_tasks()
+            self._sync_submission_state()
+            return
+
+        if status_raw == "failed":
+            summary = answer or error or self.tr("Task failed.")
+            if task is not None:
+                self.task_manager.update_active_from_payload(
+                    {
+                        "status": "failed",
+                        "phase": "failed",
+                        "transcript": summary,
+                    }
+                )
+            if summary:
+                self.set_assistant_text(summary)
+            self._on_harness_complete(summary)
+            self._refresh_tasks()
+            self._sync_submission_state()
+            return
+
+        if task is not None:
+            self.task_manager.update_active_from_payload(
+                {
+                    "status": "done",
+                    "phase": "completed",
+                    "progress_pct": 100.0,
+                    "transcript": answer,
+                }
+            )
+        if answer:
+            self.set_assistant_text(answer)
+        self._on_harness_complete(answer)
+        self._refresh_tasks()
+        self._sync_submission_state()
+
+    def _on_runtime_agent_event(self, event_dict: dict[str, Any]) -> None:
+        if not isinstance(event_dict, dict):
+            return
+        ev_type = str(event_dict.get("event_type") or "").strip().lower()
+        payload = event_dict.get("payload") if isinstance(event_dict.get("payload"), dict) else {}
+        if ev_type == "task_started":
+            task_id = str(event_dict.get("task_id") or "")
+            if task_id:
+                self._active_worker_task_id = task_id
+        elif ev_type == "approval_resolved":
+            approval_id = str(payload.get("request_id") or payload.get("approval_id") or "")
+            if approval_id and approval_id == self._approval_id:
+                self._resolve_active_approval(approval_id, bool(payload.get("approved", False)))
+        self.apply_agent_event(event_dict)
+
+    def _on_runtime_approval_requested(self, payload: dict[str, Any]) -> None:
+        if not isinstance(payload, dict):
+            return
+        approval_id = str(payload.get("approval_id") or payload.get("request_id") or "").strip()
+        if not approval_id or approval_id == self._approval_id:
+            return
+        task_id = str(payload.get("task_id") or self._runtime_active_task_id or "")
+        expires_at = payload.get("expires_at")
+        timeout_s = 60.0
+        if expires_at is not None:
+            try:
+                timeout_s = max(1.0, float(expires_at) - time.time())
+            except (TypeError, ValueError):
+                timeout_s = 60.0
+        elif payload.get("ttl_sec") is not None:
+            try:
+                timeout_s = max(1.0, float(payload.get("ttl_sec")))
+            except (TypeError, ValueError):
+                timeout_s = 60.0
+        tool = str(payload.get("tool") or payload.get("action") or "action")
+        args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+        ui_payload = {
+            "request_id": approval_id,
+            "task_id": task_id,
+            "action": tool,
+            "args": dict(args),
+            "risk_tier": "destructive_local",
+            "reason": str(payload.get("reason") or f"Approve {tool}?"),
+            "timeout_s": timeout_s,
+        }
+        bridge = self._runtime_bridge
+
+        def _respond(approved: bool, aid: str = approval_id, b: RuntimeBridge | None = bridge) -> None:
+            if b is not None:
+                b.resolve_approval(aid, bool(approved))
+
+        self.request_human_approval(ui_payload, _respond)
+
+    def _on_runtime_state_changed(self, state: dict[str, Any]) -> None:
+        if not isinstance(state, dict) or not self.is_friday_mode:
+            return
+        pill = self._friday_mode.pill
+        if pill is None:
+            return
+        cognition = state.get("cognition") if isinstance(state.get("cognition"), dict) else {}
+        phase_raw = str(cognition.get("phase") or "idle").strip().lower()
+        if state.get("emergency_stopped"):
+            phase = "paused"
+        elif state.get("pending_approval"):
+            phase = "thinking"
+        elif isinstance(state.get("active_tool"), dict):
+            phase = "generating"
+        elif state.get("degraded_components"):
+            phase = "degraded"
+        elif phase_raw in ("generating", "prefilling", "thinking"):
+            phase = "generating"
+        elif phase_raw == "speaking":
+            phase = "speaking"
+        elif phase_raw == "listening":
+            phase = "listening"
+        elif phase_raw == "interrupted":
+            phase = "interrupted"
+        else:
+            tasks = state.get("tasks") if isinstance(state.get("tasks"), list) else []
+            running = any(
+                isinstance(t, dict) and str(t.get("status")) in ("running", "waiting_approval", "verifying")
+                for t in tasks
+            )
+            phase = "generating" if running else "idle"
+        pill.set_phase(phase)
+
+    def _on_runtime_degraded(self, payload: dict[str, Any]) -> None:
+        if isinstance(payload, dict):
+            self._runtime_degraded.append(dict(payload))
+            if self.is_friday_mode and self._friday_mode.pill is not None:
+                self._friday_mode.pill.set_phase("degraded")
+
+    def _on_runtime_error(self, message: str) -> None:
+        if not message:
+            return
+        if self._runtime_active_task_id:
+            self._runtime_stream_buffer = ""
+        if self.desktop is not None and not self._shutting_down:
+            self.desktop.show_notice(self.tr("The assistant could not complete the request."))
+
+    def _on_runtime_recovered(self, tasks: list) -> None:
+        if isinstance(tasks, list):
+            self._runtime_recovered = [dict(t) for t in tasks if isinstance(t, dict)]
+
+    def _on_runtime_audio_chunk(self, data: bytes, metadata: dict[str, Any]) -> None:
+        # Native 24 kHz speech output playback is wired in a later phase; never
+        # block the runtime thread on Qt audio here.
+        return
 
     def toggle_friday_mode(self) -> bool:
         if self.is_friday_mode:
@@ -295,6 +592,14 @@ class DesktopAssistantWindow(AssistantWindow):
 
     def _on_friday_mode_emergency_stop(self) -> None:
         self._stop_speech()
+        bridge = self._runtime_bridge
+        if bridge is not None and (self._runtime_active_task_id or self._runtime_enabled()):
+            if self._runtime_active_task_id:
+                self._stopped_task = self._runtime_active_task_id
+            try:
+                bridge.emergency_stop("user_hotkey")
+            except Exception:
+                pass
         if self._harness_worker is not None and hasattr(self._harness_worker, "cancel"):
             try:
                 self._harness_worker.cancel()
@@ -618,6 +923,12 @@ class DesktopAssistantWindow(AssistantWindow):
     def _set_screen_sharing(self, enabled: bool) -> None:
         self._share_screen = enabled and self._screen_context_available
         self.desktop.set_preferences(screen_enabled=self._share_screen)
+        bridge = self._runtime_bridge
+        if bridge is not None and not self._shutting_down:
+            try:
+                bridge.set_screen_capture(bool(self._share_screen))
+            except Exception:
+                pass
         self._sync_task_views()
 
     def _select_attachments(self) -> None:
@@ -705,6 +1016,11 @@ class DesktopAssistantWindow(AssistantWindow):
             conversation = self._create_conversation(exchange.saved_record()["user"])
             self._conversation_id = conversation.id
         self._bind_task(conversation, task_id, exchange)
+        if self._runtime_enabled():
+            if self._start_runtime_turn(query, task_id, exchange):
+                self._sync_submission_state()
+                self._schedule_history_save()
+                return
         super()._start_harness_worker(query, task_id)
         self._sync_submission_state()
         self._schedule_history_save()
@@ -959,6 +1275,13 @@ class DesktopAssistantWindow(AssistantWindow):
         self._sync_submission_state()
 
     def cancel_active_task(self) -> None:
+        runtime_task = self._runtime_active_task_id
+        if runtime_task and self._runtime_bridge is not None:
+            self._stopped_task = runtime_task
+            try:
+                self._runtime_bridge.stop("user.stop")
+            except Exception:
+                pass
         self.cancel_pending_approval()
         self._select_worker_task()
         if self._harness_worker is not None:
@@ -1013,7 +1336,11 @@ class DesktopAssistantWindow(AssistantWindow):
                 self._render_conversation()
 
     def _is_running(self) -> bool:
-        return self._harness_thread is not None or self._approval_id is not None
+        return (
+            self._harness_thread is not None
+            or self._approval_id is not None
+            or self._runtime_active_task_id is not None
+        )
 
     # Conversation model and rendering
 
@@ -1347,6 +1674,13 @@ class DesktopAssistantWindow(AssistantWindow):
         if self._shutting_down:
             return
         self._shutting_down = True
+        bridge = self._runtime_bridge
+        if bridge is not None:
+            try:
+                bridge.shutdown()
+            except Exception:
+                pass
+        self._runtime_active_task_id = None
         self._save_timer.stop()
         self._render_timer.stop()
         self._approval_timeout.stop()

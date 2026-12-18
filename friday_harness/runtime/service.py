@@ -1,0 +1,1178 @@
+"""
+Persistent Async Runtime — Service Lifecycle & Thread Bridge
+============================================================
+Owns a dedicated asyncio loop thread, the single shared `FridayRuntime`
+instance, `ContextBuilder`, persistent scheduler pump, capability negotiation,
+approval round-trip, and graceful shutdown for the desktop UI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import contextlib
+import logging
+import os
+import threading
+import time
+import uuid
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+from friday_bridge.omni_adapter import (
+    CapabilityMatrix,
+    OmniAdapter,
+    OmniChunk,
+    OmniSession,
+    SessionConfig,
+    TurnInputs,
+)
+from friday_harness.safety import redact_secrets
+from friday_harness.tool_registry import ToolRegistry
+
+from .context import ContextBuilder, estimate_tokens
+from .events import EventPriority, RuntimeEvent
+from .policy import (
+    PolicyBroker,
+    PolicyDecision,
+    RiskClass,
+    ToolProposal,
+    canonical_args_hash,
+)
+from .runtime import FridayRuntime
+from .state import InvalidStateTransitionError, TaskRecord, TaskStatus, WorldState
+
+logger = logging.getLogger("FridayRuntimeService")
+
+
+class _AwaitableValue:
+    """Synchronous value that can also be awaited (`x = service.start()` / `await service.start()`)."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __await__(self):
+        async def _done():
+            return self.value
+
+        return _done().__await__()
+
+
+@dataclass
+class PendingApproval:
+    approval_id: str
+    proposal: ToolProposal
+    future: asyncio.Future
+    reason: str
+    expires_at: float
+    ttl_sec: float
+
+
+@dataclass(frozen=True)
+class ApprovalOutcome:
+    approved: bool
+    grant_id: Optional[str] = None
+    proposal: Optional[ToolProposal] = None
+    reason: str = ""
+
+
+class FridayRuntimeService:
+    """
+    Shared persistent runtime service used by both Screen Mode (`docked`) and
+    Friday Mode (`friday_mode`). Both UI shells attach to one service instance.
+    """
+
+    def __init__(
+        self,
+        *,
+        adapter: Optional[OmniAdapter] = None,
+        memory_db_path: Optional[Path] = None,
+        policy_broker: Optional[PolicyBroker] = None,
+        tool_registry: Optional[ToolRegistry] = None,
+        telemetry_collector: Optional[Any] = None,
+        telemetry_client: Optional[Any] = None,
+        session_config: Optional[SessionConfig] = None,
+        project_root: Optional[Path] = None,
+        tool_profile: str = "core",
+        max_history_turns: int = 16,
+        memory_retrieval_limit: int = 4,
+        system_contract: Optional[str] = None,
+        tool_names: Optional[Iterable[str]] = None,
+        auto_start: bool = False,
+        on_state: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        on_token: Optional[Callable[[str], Any]] = None,
+        on_event: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        on_approval_required: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        on_degraded: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        on_answer_complete: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        on_error: Optional[Callable[[str], Any]] = None,
+        on_recovered_tasks: Optional[Callable[[List[Dict[str, Any]]], Any]] = None,
+        on_audio: Optional[Callable[[bytes, Dict[str, Any]], Any]] = None,
+        on_agent_event: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        knowledge_doc_roots: Optional[Iterable[Path]] = None,
+    ) -> None:
+        self.project_root = project_root or Path(__file__).resolve().parents[2]
+        if adapter is None:
+            from friday_bridge.omni_adapter import LlamaServerOmniAdapter
+
+            adapter = LlamaServerOmniAdapter(project_root=self.project_root)
+        self.adapter = adapter
+        if memory_db_path is None:
+            base = os.environ.get("XDG_STATE_HOME") or os.environ.get("XDG_DATA_HOME")
+            if base:
+                memory_db_path = Path(base) / "friday" / "runtime_memory.db"
+            else:
+                memory_db_path = Path.home() / ".local" / "share" / "friday" / "runtime_memory.db"
+        self.memory_db_path = Path(memory_db_path)
+        self.memory_db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.policy_broker = policy_broker or PolicyBroker()
+        self.registry = tool_registry or ToolRegistry(profile=tool_profile)
+        if getattr(self.policy_broker, "_tool_registry", None) is None:
+            self.policy_broker.set_tool_registry(self.registry)
+        self.session_config = session_config or SessionConfig()
+        self.max_history_turns = max(1, int(max_history_turns))
+        self.memory_retrieval_limit = max(0, int(memory_retrieval_limit))
+        self.tool_names = list(tool_names) if tool_names is not None else None
+        self.knowledge_doc_roots = list(knowledge_doc_roots or ())
+
+        self.runtime = FridayRuntime(
+            adapter=self.adapter,
+            memory_db_path=self.memory_db_path,
+            policy_broker=self.policy_broker,
+            telemetry_collector=telemetry_collector,
+            telemetry_client=telemetry_client,
+            tool_profile=tool_profile,
+        )
+        self.telemetry_collector = self.runtime.telemetry_collector
+        self.telemetry_client = telemetry_client
+
+        self.context_builder = ContextBuilder(
+            registry=self.registry,
+            memory=self.runtime.memory,
+            system_contract=system_contract,
+            max_memory_items=self.memory_retrieval_limit,
+        )
+
+        self.capabilities: Optional[CapabilityMatrix] = None
+        self.session: Optional[OmniSession] = None
+        self.recovered_tasks: List[TaskRecord] = []
+        self.degraded_capabilities: List[str] = []
+        self.screen_capture_enabled: bool = False
+        self.last_answer: Optional[Dict[str, Any]] = None
+
+        self._callbacks: Dict[str, Callable[..., Any]] = {}
+        for name, cb in (
+            ("state", on_state),
+            ("token", on_token),
+            ("event", on_event),
+            ("approval", on_approval_required),
+            ("degraded", on_degraded),
+            ("answer", on_answer_complete),
+            ("error", on_error),
+            ("recovered", on_recovered_tasks),
+            ("audio", on_audio),
+            ("agent_event", on_agent_event),
+        ):
+            if cb is not None:
+                self._callbacks[name] = cb
+
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._loop_ready = threading.Event()
+        self._started = False
+        self._stopping = False
+        self._life_lock = threading.RLock()
+        self._history: List[Tuple[str, str]] = []
+        self._turn_lock: Optional[asyncio.Lock] = None
+        self._pump_task: Optional[asyncio.Task] = None
+        self._active_turn_task: Optional[asyncio.Task] = None
+        self._pending_approvals: Dict[str, PendingApproval] = {}
+        self._event_hook_installed = False
+
+        # Single-writer event hooks are attached immediately so events emitted
+        # through the runtime are forwarded to UI bridges.
+        self._install_runtime_hooks()
+
+        if auto_start:
+            self.start()
+
+    # ------------------------------------------------------------------
+    # Callback / event plumbing
+    # ------------------------------------------------------------------
+
+    def set_callback(self, name: str, callback: Optional[Callable[..., Any]]) -> None:
+        if callback is None:
+            self._callbacks.pop(name, None)
+        else:
+            self._callbacks[name] = callback
+
+    def _notify(self, name: str, payload: Any) -> None:
+        cb = self._callbacks.get(name)
+        if cb is None:
+            return
+        try:
+            res = cb(payload)
+            if asyncio.iscoroutine(res):
+                try:
+                    running = asyncio.get_running_loop()
+                except RuntimeError:
+                    running = None
+                if running is not None:
+                    running.create_task(res)
+                else:
+                    res.close()
+        except Exception:
+            logger.debug("Runtime callback %r failed", name, exc_info=True)
+
+    def _install_runtime_hooks(self) -> None:
+        if self._event_hook_installed:
+            return
+        self.runtime.bus.subscribe(self._handle_runtime_event)
+        self.runtime.on_state_change(self._handle_state_change)
+        self._event_hook_installed = True
+
+    def _handle_state_change(self, state: WorldState) -> None:
+        self._notify("state", state.to_dict())
+
+    def _handle_runtime_event(self, event: RuntimeEvent) -> None:
+        try:
+            log_dict = event.to_log_dict()
+        except Exception:
+            log_dict = {"kind": event.kind, "payload": dict(event.payload or {})}
+        self._notify("event", log_dict)
+
+        kind = event.kind
+        p = event.payload or {}
+        task_id = str(p.get("task_id") or event.task_id or "")
+        if kind == "tool.proposed":
+            self._notify(
+                "agent_event",
+                {
+                    "event_type": "tool_started",
+                    "task_id": task_id,
+                    "payload": {
+                        "tool": str(p.get("tool") or ""),
+                        "args": dict(p.get("args") or {}) if isinstance(p.get("args"), dict) else {},
+                        "proposal_id": str(p.get("proposal_id") or p.get("idempotency_key") or ""),
+                        "target": str(p.get("target") or ""),
+                    },
+                },
+            )
+        elif kind == "tool.result":
+            self._notify(
+                "agent_event",
+                {
+                    "event_type": "tool_finished",
+                    "task_id": task_id,
+                    "payload": {
+                        "tool": str(p.get("tool") or ""),
+                        "success": bool(p.get("success", False)),
+                        "output": p.get("output"),
+                        "error": str(p.get("error") or ""),
+                        "duration_ms": float(p.get("duration_ms") or 0.0),
+                    },
+                },
+            )
+        elif kind in ("degraded.component", "ui.failed"):
+            self._notify("degraded", log_dict)
+
+    # ------------------------------------------------------------------
+    # Thread / loop ownership
+    # ------------------------------------------------------------------
+
+    @property
+    def loop(self) -> Optional[asyncio.AbstractEventLoop]:
+        return self._loop
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    def _on_service_loop(self) -> bool:
+        try:
+            return asyncio.get_running_loop() is self._loop
+        except RuntimeError:
+            return False
+
+    def _ensure_loop_thread(self) -> None:
+        with self._life_lock:
+            if self._thread is not None and self._thread.is_alive() and self._loop is not None:
+                return
+            self._loop_ready.clear()
+
+            def _runner() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self._loop = loop
+                self._loop_ready.set()
+                try:
+                    loop.run_forever()
+                finally:
+                    pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        with contextlib.suppress(Exception):
+                            loop.run_until_complete(
+                                asyncio.gather(*pending, return_exceptions=True)
+                            )
+                    loop.close()
+                    self._loop = None
+
+            self._thread = threading.Thread(target=_runner, name="FridayRuntimeLoop", daemon=True)
+            self._thread.start()
+            if not self._loop_ready.wait(timeout=5.0):
+                raise RuntimeError("Friday runtime event loop failed to start.")
+            # Wait until loop is actually running (run_forever schedule).
+            time.sleep(0.005)
+
+    def start(self, config: Optional[SessionConfig] = None) -> _AwaitableValue:
+        """Start the background loop thread and open the shared runtime session."""
+        with self._life_lock:
+            if self._started:
+                return _AwaitableValue(self.session)
+            self._ensure_loop_thread()
+            assert self._loop is not None
+            fut = asyncio.run_coroutine_threadsafe(self._start_async(config), self._loop)
+            try:
+                self.session = fut.result(timeout=30.0)
+            except Exception:
+                with contextlib.suppress(Exception):
+                    self._loop.call_soon_threadsafe(self._loop.stop)
+                raise
+            self._started = True
+            self._stopping = False
+            return _AwaitableValue(self.session)
+
+    def open_session(self, config: Optional[SessionConfig] = None) -> _AwaitableValue:
+        """Open the shared OmniAdapter session (alias of `start` with negotiation)."""
+        if self._started and self.session is not None:
+            return _AwaitableValue(self.session)
+        return self.start(config)
+
+    def _negotiate_session_config(
+        self, caps: CapabilityMatrix, requested: SessionConfig
+    ) -> Tuple[SessionConfig, List[str]]:
+        degraded: List[str] = []
+        enable_audio = bool(requested.enable_audio_in)
+        if enable_audio and (not caps.audio_in_16k or caps.audio_in_mode == "none"):
+            enable_audio = False
+            degraded.append("audio_in_16k")
+        enable_speech = bool(requested.enable_speech_out)
+        if enable_speech and not caps.speech_out_24k:
+            enable_speech = False
+            degraded.append("speech_out_24k")
+        if not caps.speech_out_24k:
+            # Always honestly surface lack of native 24 kHz speech output.
+            if "speech_out_24k" not in degraded:
+                degraded.append("speech_out_24k")
+        mode = str(requested.mode or "interactive").strip().lower()
+        if mode not in ("ambient", "interactive", "delegated"):
+            mode = "interactive"
+            degraded.append("mode_requested")
+        loop_depth = max(1, int(requested.loop_depth or 1))
+        supported_depths = tuple(caps.loop_depths_supported or (1,))
+        if loop_depth not in supported_depths:
+            loop_depth = min(supported_depths) if supported_depths else 1
+            degraded.append(f"loop_depth_{loop_depth}")
+        max_ctx = max(2048, min(int(requested.max_context_tokens), int(caps.max_context_tokens)))
+        if max_ctx < int(requested.max_context_tokens):
+            degraded.append("context_tokens_clamped")
+        negotiated = replace(
+            requested,
+            mode=mode,
+            enable_audio_in=enable_audio,
+            enable_speech_out=enable_speech,
+            max_context_tokens=max_ctx,
+            loop_depth=loop_depth,
+        )
+        return negotiated, degraded
+
+    async def _start_async(self, config: Optional[SessionConfig]) -> OmniSession:
+        self._turn_lock = asyncio.Lock()
+        caps = await self.adapter.capabilities()
+        self.capabilities = caps
+        requested = config or self.session_config
+        negotiated, degraded = self._negotiate_session_config(caps, requested)
+        self.session_config = negotiated
+        self.degraded_capabilities = degraded
+        self.context_builder.budget = replace(
+            self.context_builder.budget,
+            max_context_tokens=negotiated.max_context_tokens,
+        )
+
+        session = await self.runtime.start(negotiated)
+        self.session = session
+        self.recovered_tasks = list(getattr(self.runtime, "recovered_tasks", ()) or ())
+        if self.recovered_tasks:
+            self._notify(
+                "recovered",
+                [
+                    {
+                        "task_id": t.id,
+                        "goal": t.goal,
+                        "status": t.status.value,
+                        "needs_grant_renewal": bool(t.needs_grant_renewal),
+                        "step_count": t.step_count,
+                    }
+                    for t in self.recovered_tasks
+                ],
+            )
+
+        for comp in degraded:
+            with contextlib.suppress(Exception):
+                await self.runtime.emit(
+                    "degraded.component",
+                    {
+                        "component": str(comp),
+                        "reason": f"Backend capability unavailable/degraded: {comp}",
+                        "critical": False,
+                    },
+                    source="runtime",
+                    priority=EventPriority.FOREGROUND_TASK,
+                )
+        if self.capabilities is not None:
+            self.telemetry_collector.record_runtime_health(
+                queue_depth=self.runtime.bus.pending_count(),
+                dropped_frames=self.runtime.bus.dropped_frames,
+                mode=self.runtime.state.ui_mode,
+                autonomy_mode=self.runtime.state.mode,
+            )
+
+        self._pump_task = asyncio.create_task(self._scheduler_pump())
+        return session
+
+    async def _scheduler_pump(self) -> None:
+        """Persistent scheduler loop pumping queued runtime jobs by priority."""
+        try:
+            while not self._stopping:
+                try:
+                    if self.runtime.scheduler.pending_jobs():
+                        await self.runtime.scheduler.run_next()
+                    else:
+                        await asyncio.sleep(0.01)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Scheduler pump failed on one job")
+                    await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            return
+
+    # ------------------------------------------------------------------
+    # Proxy helpers
+    # ------------------------------------------------------------------
+
+    async def _run_on_loop(self, coro_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        if not self._started:
+            self.start()
+        loop = self._loop
+        if loop is None:
+            raise RuntimeError("Friday runtime service is not running.")
+        if self._on_service_loop():
+            return await coro_func(*args, **kwargs)
+        fut = asyncio.run_coroutine_threadsafe(coro_func(*args, **kwargs), loop)
+        return await asyncio.wrap_future(fut)
+
+    def call_soon(self, coro_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Thread-safe fire-and-forget scheduling onto the service loop."""
+        if not self._started:
+            self.start()
+        loop = self._loop
+        if loop is None:
+            raise RuntimeError("Friday runtime service is not running.")
+        if self._on_service_loop():
+            return asyncio.ensure_future(coro_func(*args, **kwargs))
+        fut = asyncio.run_coroutine_threadsafe(coro_func(*args, **kwargs), loop)
+
+        def _done(f: concurrent.futures.Future) -> None:
+            try:
+                f.result()
+            except concurrent.futures.CancelledError:
+                pass
+            except Exception as exc:
+                logger.exception("Runtime background task failed")
+                self._notify("error", str(exc))
+
+        fut.add_done_callback(_done)
+        return fut
+
+    # ------------------------------------------------------------------
+    # Task helpers
+    # ------------------------------------------------------------------
+
+    async def _ensure_task_running(self, task_id: str, goal: str) -> None:
+        existing = self.runtime.state.get_task(task_id)
+        if existing is None:
+            await self.runtime.create_task(task_id, goal or "Runtime turn")
+            await self.runtime.emit(
+                "task.transitioned",
+                {"task_id": task_id, "status": TaskStatus.RUNNING.value},
+                source="runtime",
+                priority=EventPriority.FOREGROUND_TASK,
+                task_id=task_id,
+            )
+            return
+        status = existing.status
+        if status == TaskStatus.CREATED:
+            await self.runtime.emit(
+                "task.transitioned",
+                {"task_id": task_id, "status": TaskStatus.READY.value},
+                source="runtime",
+                priority=EventPriority.FOREGROUND_TASK,
+                task_id=task_id,
+            )
+            status = TaskStatus.READY
+        if status == TaskStatus.FAILED:
+            await self.runtime.emit(
+                "task.transitioned",
+                {"task_id": task_id, "status": TaskStatus.READY.value},
+                source="runtime",
+                priority=EventPriority.FOREGROUND_TASK,
+                task_id=task_id,
+            )
+            status = TaskStatus.READY
+        if status in (TaskStatus.READY, TaskStatus.PAUSED):
+            await self.runtime.emit(
+                "task.transitioned",
+                {"task_id": task_id, "status": TaskStatus.RUNNING.value},
+                source="runtime",
+                priority=EventPriority.FOREGROUND_TASK,
+                task_id=task_id,
+            )
+
+    async def _transition_task(self, task_id: str, status: TaskStatus, **extra: Any) -> None:
+        task = self.runtime.state.get_task(task_id)
+        if task is None or task.status == status:
+            return
+        payload = {"task_id": task_id, "status": status.value, **extra}
+        try:
+            await self.runtime.emit(
+                "task.transitioned",
+                payload,
+                source="runtime",
+                priority=EventPriority.FOREGROUND_TASK,
+                task_id=task_id,
+            )
+        except InvalidStateTransitionError:
+            logger.debug(
+                "Skipped illegal task transition %s -> %s for %s",
+                task.status.value,
+                status.value,
+                task_id,
+            )
+
+    # ------------------------------------------------------------------
+    # Public coroutines (safe to call from any event loop / thread)
+    # ------------------------------------------------------------------
+
+    async def submit_text(
+        self,
+        text: str,
+        *,
+        task_id: Optional[str] = None,
+        max_new_tokens: int = 256,
+        request_speech_out: Optional[bool] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        return await self._run_on_loop(
+            self._submit_text_impl,
+            text,
+            task_id=task_id,
+            max_new_tokens=max_new_tokens,
+            request_speech_out=request_speech_out,
+            metadata=metadata,
+            **kwargs,
+        )
+
+    async def submit_audio_utterance(
+        self,
+        pcm_16k: Optional[bytes] = None,
+        *,
+        audio_path: Optional[str] = None,
+        text: str = "",
+        task_id: Optional[str] = None,
+        max_new_tokens: int = 256,
+        request_speech_out: Optional[bool] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        return await self._run_on_loop(
+            self._submit_audio_impl,
+            pcm_16k,
+            audio_path=audio_path,
+            text=text,
+            task_id=task_id,
+            max_new_tokens=max_new_tokens,
+            request_speech_out=request_speech_out,
+            metadata=metadata,
+            **kwargs,
+        )
+
+    async def set_ui_mode(self, ui_mode: str) -> WorldState:
+        return await self._run_on_loop(self._set_ui_mode_impl, ui_mode)
+
+    async def set_screen_capture(self, enabled: bool) -> WorldState:
+        return await self._run_on_loop(self._set_screen_capture_impl, enabled)
+
+    async def set_mode(self, mode: str) -> WorldState:
+        """Set runtime autonomy mode (`ambient` | `interactive` | `delegated`)."""
+        return await self._run_on_loop(self._set_mode_impl, mode)
+
+    async def stop(self, reason: str = "user.stop") -> WorldState:
+        return await self._run_on_loop(self._stop_impl, reason)
+
+    async def emergency_stop(self, reason: str = "user_hotkey") -> Tuple[WorldState, float]:
+        return await self._run_on_loop(self._emergency_stop_impl, reason)
+
+    async def resolve_approval(self, approval_id: str, approved: bool) -> bool:
+        return await self._run_on_loop(self._resolve_approval_impl, approval_id, approved)
+
+    async def request_approval(
+        self,
+        proposal: ToolProposal,
+        *,
+        reason: str = "",
+        ttl_sec: float = 60.0,
+    ) -> ApprovalOutcome:
+        return await self._run_on_loop(
+            self._request_approval_impl, proposal, reason=reason, ttl_sec=ttl_sec
+        )
+
+    # ------------------------------------------------------------------
+    # Implementation coroutines (always execute on service loop)
+    # ------------------------------------------------------------------
+
+    async def _set_ui_mode_impl(self, ui_mode: str) -> WorldState:
+        return await self.runtime.switch_ui_mode(ui_mode)
+
+    async def _set_mode_impl(self, mode: str) -> WorldState:
+        return await self.runtime.emit(
+            "mode.changed",
+            {"ui_mode": self.runtime.state.ui_mode, "mode": mode},
+            source="runtime",
+            priority=EventPriority.LIVE_CONVERSATION,
+        )
+
+    async def _set_screen_capture_impl(self, enabled: bool) -> WorldState:
+        self.screen_capture_enabled = bool(enabled)
+        return await self.runtime.emit(
+            "screen.capture",
+            {"enabled": bool(enabled)},
+            source="perception",
+            priority=EventPriority.BACKGROUND_TASK,
+        )
+
+    async def _stop_impl(self, reason: str) -> WorldState:
+        self._deny_pending_approvals(reason)
+        state = await self.runtime.emit(
+            "user.stop",
+            {"reason": reason},
+            source="user",
+            priority=EventPriority.EMERGENCY_STOP,
+        )
+        return state
+
+    async def _emergency_stop_impl(self, reason: str) -> Tuple[WorldState, float]:
+        self._deny_pending_approvals(reason)
+        state, latency_ms = await self.runtime.trigger_emergency_stop(reason=reason)
+        return state, float(latency_ms)
+
+    async def _submit_audio_impl(
+        self,
+        pcm_16k: Optional[bytes],
+        *,
+        audio_path: Optional[str],
+        text: str,
+        task_id: Optional[str],
+        max_new_tokens: int,
+        request_speech_out: Optional[bool],
+        metadata: Optional[Dict[str, Any]],
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        has_audio = bool(pcm_16k) or bool(audio_path)
+        if not has_audio:
+            return await self._submit_text_impl(
+                text,
+                task_id=task_id,
+                max_new_tokens=max_new_tokens,
+                request_speech_out=request_speech_out,
+                metadata=metadata,
+                **kwargs,
+            )
+        caps = self.capabilities or await self.adapter.capabilities()
+        self.capabilities = caps
+        if not caps.audio_in_16k or caps.audio_in_mode == "none":
+            reason = (
+                f"Backend '{caps.backend_name}' reports no 16 kHz audio input "
+                "(audio_in_mode='none'); use text/STT fallback."
+            )
+            with contextlib.suppress(Exception):
+                await self.runtime.emit(
+                    "degraded.component",
+                    {"component": "audio_in_16k", "reason": reason, "critical": False},
+                    source="runtime",
+                    priority=EventPriority.FOREGROUND_TASK,
+                )
+            if text.strip():
+                return await self._submit_text_impl(
+                    text,
+                    task_id=task_id,
+                    max_new_tokens=max_new_tokens,
+                    request_speech_out=request_speech_out,
+                    metadata=metadata,
+                    **kwargs,
+                )
+            self._notify("degraded", {"component": "audio_in_16k", "reason": reason})
+            return {
+                "task_id": task_id or "",
+                "text": "",
+                "status": "failed",
+                "error": reason,
+                "degraded": True,
+                "chunks": [],
+                "audio_chunks": 0,
+            }
+        return await self._submit_text_impl(
+            text,
+            task_id=task_id,
+            max_new_tokens=max_new_tokens,
+            request_speech_out=request_speech_out,
+            metadata=metadata,
+            audio_16k_pcm=pcm_16k,
+            audio_path=audio_path,
+            **kwargs,
+        )
+
+    async def _submit_text_impl(
+        self,
+        text: str,
+        *,
+        task_id: Optional[str] = None,
+        max_new_tokens: int = 256,
+        request_speech_out: Optional[bool] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        audio_16k_pcm: Optional[bytes] = None,
+        audio_path: Optional[str] = None,
+        image_path: Optional[str] = None,
+        image_base64: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        if self._turn_lock is None:
+            self._turn_lock = asyncio.Lock()
+        clean_text = str(text or "").strip()
+        meta = dict(metadata or {})
+        task_id = str(task_id or meta.get("task_id") or f"task-{uuid.uuid4().hex[:10]}")
+        meta["task_id"] = task_id
+        if not clean_text and not audio_path and not audio_16k_pcm:
+            return {
+                "task_id": task_id,
+                "text": "",
+                "status": "failed",
+                "error": "Empty input.",
+                "chunks": [],
+                "audio_chunks": 0,
+            }
+
+        async with self._turn_lock:
+            started_ns = time.monotonic_ns()
+            task_goal = clean_text or "Spoken request"
+            error_message = ""
+            tokens: List[str] = []
+            done_text = ""
+            audio_chunks: List[bytes] = []
+            cancelled = False
+            chunks: List[OmniChunk] = []
+            status = "completed"
+
+            await self._ensure_task_running(task_id, task_goal)
+            await self.runtime.emit(
+                "user.message",
+                {
+                    "text": clean_text,
+                    "task_id": task_id,
+                    "metadata": meta,
+                    "has_audio": bool(audio_16k_pcm or audio_path),
+                },
+                source="user",
+                priority=EventPriority.LIVE_CONVERSATION,
+                task_id=task_id,
+            )
+            self._notify(
+                "agent_event",
+                {
+                    "event_type": "task_started",
+                    "task_id": task_id,
+                    "payload": {"objective": task_goal},
+                },
+            )
+
+            frame = self.runtime.state.environment
+            speech_out = (
+                bool(request_speech_out)
+                if request_speech_out is not None
+                else bool(self.session_config.enable_speech_out)
+            )
+            inputs = self.context_builder.build(
+                text=clean_text,
+                history=self._history[-self.max_history_turns :],
+                memory_query=clean_text,
+                frame=frame,
+                tool_names=self.tool_names,
+                audio_16k_pcm=audio_16k_pcm,
+                audio_path=audio_path,
+                image_path=image_path,
+                image_base64=image_base64,
+                max_new_tokens=max_new_tokens,
+                request_speech_out=speech_out,
+                metadata=meta,
+            )
+            memory_ids = list(inputs.metadata.get("memory_ids") or ())
+            if memory_ids:
+                with contextlib.suppress(Exception):
+                    await self.runtime.emit(
+                        "memory.retrieved",
+                        {"memory_ids": memory_ids, "task_id": task_id},
+                        source="memory",
+                        priority=EventPriority.BACKGROUND_TASK,
+                        task_id=task_id,
+                    )
+
+            async def _on_chunk(chunk: OmniChunk) -> None:
+                nonlocal done_text, cancelled, error_message
+                if chunk.kind == "text":
+                    if chunk.text:
+                        tokens.append(chunk.text)
+                        self._notify("token", chunk.text)
+                elif chunk.kind == "done":
+                    done_text = chunk.text or done_text
+                elif chunk.kind == "audio_24k":
+                    if chunk.audio_24k_pcm:
+                        audio_chunks.append(chunk.audio_24k_pcm)
+                        self._notify(
+                            "audio",
+                            {
+                                "data": chunk.audio_24k_pcm,
+                                "task_id": task_id,
+                                "sample_rate": 24_000,
+                                "metadata": dict(chunk.metadata or {}),
+                            },
+                        )
+                elif chunk.kind == "cancelled":
+                    cancelled = True
+                elif chunk.kind == "error":
+                    error_message = chunk.text or "Generation failed."
+                    status = "failed"
+
+            current = asyncio.current_task()
+            self._active_turn_task = current
+            try:
+                chunks = await self.runtime.run_turn(inputs, on_chunk=_on_chunk)
+            except asyncio.CancelledError:
+                cancelled = True
+                status = "cancelled"
+                raise
+            except Exception as exc:
+                error_message = str(exc)
+                status = "failed"
+                logger.exception("Runtime turn failed")
+            finally:
+                if self._active_turn_task is current:
+                    self._active_turn_task = None
+
+            if cancelled or self.runtime.state.emergency_stopped:
+                status = "cancelled"
+            elif status != "failed" and error_message:
+                status = "failed"
+
+            answer_text = "".join(tokens) if tokens else done_text
+            if status == "completed" and not answer_text and not error_message:
+                # Empty output is reported honestly as a failure, never invented.
+                status = "failed"
+                error_message = "Model returned an empty response."
+
+            if self.runtime.state.get_task(task_id) is not None:
+                target_status = {
+                    "completed": TaskStatus.COMPLETED,
+                    "cancelled": TaskStatus.CANCELLED,
+                    "failed": TaskStatus.FAILED,
+                }[status]
+                if status != "completed" and error_message:
+                    await self._transition_task(task_id, target_status, error=error_message)
+                else:
+                    await self._transition_task(task_id, target_status)
+
+            if status == "completed":
+                await self.runtime.emit(
+                    "task.completed",
+                    {"task_id": task_id, "status": "done", "final_text": answer_text},
+                    source="runtime",
+                    priority=EventPriority.FOREGROUND_TASK,
+                    task_id=task_id,
+                )
+            elif status == "cancelled":
+                await self.runtime.emit(
+                    "task.cancelled",
+                    {"task_id": task_id, "status": "cancelled", "reason": "Cancelled by user."},
+                    source="runtime",
+                    priority=EventPriority.FOREGROUND_TASK,
+                    task_id=task_id,
+                )
+            else:
+                await self.runtime.emit(
+                    "task.failed",
+                    {
+                        "task_id": task_id,
+                        "status": "failed",
+                        "final_text": answer_text,
+                        "error": error_message,
+                    },
+                    source="runtime",
+                    priority=EventPriority.FOREGROUND_TASK,
+                    task_id=task_id,
+                )
+
+            duration_ms = (time.monotonic_ns() - started_ns) / 1_000_000.0
+            if status == "completed":
+                self._history.append((clean_text or "[voice]", answer_text))
+                self._history = self._history[-self.max_history_turns :]
+            elif error_message:
+                self._notify("error", error_message)
+
+            self._notify(
+                "agent_event",
+                {
+                    "event_type": "task_finished",
+                    "task_id": task_id,
+                    "payload": {
+                        "status": status,
+                        "final_response": answer_text,
+                        "final_text": answer_text,
+                        "error": error_message,
+                    },
+                },
+            )
+            result: Dict[str, Any] = {
+                "task_id": task_id,
+                "text": answer_text,
+                "status": status,
+                "error": error_message,
+                "chunks": chunks,
+                "audio_chunks": len(audio_chunks),
+                "duration_ms": round(duration_ms, 3),
+                "state_version": self.runtime.state.version,
+                "ui_mode": self.runtime.state.ui_mode,
+                "metadata": dict(inputs.metadata or {}),
+            }
+            self.last_answer = result
+            self._notify("answer", result)
+            return result
+
+    # ------------------------------------------------------------------
+    # Approvals
+    # ------------------------------------------------------------------
+
+    async def _resolve_approval_impl(self, approval_id: str, approved: bool) -> bool:
+        pending = self._pending_approvals.get(str(approval_id))
+        if pending is None:
+            return False
+        fut = pending.future
+        if fut.done():
+            return False
+        fut.set_result(bool(approved))
+        return True
+
+    def _deny_pending_approvals(self, reason: str) -> None:
+        for pending in list(self._pending_approvals.values()):
+            fut = pending.future
+            if not fut.done():
+                with contextlib.suppress(Exception):
+                    fut.set_result(False)
+
+    async def _emit_approval_outcome(
+        self,
+        kind: str,
+        pending: PendingApproval,
+        *,
+        approved: bool,
+        reason: str = "",
+    ) -> None:
+        state_pending = self.runtime.state.pending_approval
+        if not isinstance(state_pending, dict):
+            return
+        if str(state_pending.get("approval_id") or "") != pending.approval_id:
+            return
+        with contextlib.suppress(Exception):
+            await self.runtime.emit(
+                kind,
+                {
+                    "approval_id": pending.approval_id,
+                    "request_id": pending.approval_id,
+                    "approved": bool(approved),
+                    "tool": pending.proposal.tool,
+                    "task_id": pending.proposal.task_id,
+                    "reason": reason,
+                },
+                source="user",
+                priority=EventPriority.LIVE_CONVERSATION,
+                task_id=pending.proposal.task_id or None,
+            )
+        self._notify(
+            "agent_event",
+            {
+                "event_type": "approval_resolved",
+                "task_id": pending.proposal.task_id,
+                "payload": {
+                    "approval_id": pending.approval_id,
+                    "approved": bool(approved),
+                    "reason": reason,
+                },
+            },
+        )
+
+    async def _request_approval_impl(
+        self,
+        proposal: ToolProposal,
+        *,
+        reason: str = "",
+        ttl_sec: float = 60.0,
+    ) -> ApprovalOutcome:
+        ttl = max(0.05, float(ttl_sec))
+        approval_id = f"apr-{uuid.uuid4().hex[:10]}"
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = self._loop  # type: ignore[assignment]
+        future = loop.create_future()
+        pending = PendingApproval(
+            approval_id=approval_id,
+            proposal=proposal,
+            future=future,
+            reason=reason,
+            expires_at=time.time() + ttl,
+            ttl_sec=ttl,
+        )
+        self._pending_approvals[approval_id] = pending
+        def _safe_arg(value: Any, depth: int = 0) -> Any:
+            if depth > 4:
+                return redact_secrets(str(value))[:512]
+            if isinstance(value, dict):
+                return {str(k): _safe_arg(v, depth + 1) for k, v in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [_safe_arg(v, depth + 1) for v in value]
+            if isinstance(value, (int, float, bool)) or value is None:
+                return value
+            return str(redact_secrets(str(value)))[:512]
+
+        try:
+            redacted_source = redact_secrets(dict(proposal.args or {}))
+        except Exception:
+            redacted_source = dict(proposal.args or {})
+        redacted_args: Dict[str, Any] = {
+            str(key): _safe_arg(value) for key, value in dict(redacted_source or {}).items()
+        }
+        payload = {
+            "approval_id": approval_id,
+            "request_id": approval_id,
+            "task_id": proposal.task_id,
+            "tool": proposal.tool,
+            "args": redacted_args,
+            "args_hash": canonical_args_hash(proposal.args or {}),
+            "target": proposal.target,
+            "expected_effect": proposal.expected_effect,
+            "reason": reason or f"Approve {proposal.tool}?",
+            "state_version": self.runtime.state.version,
+            "expires_at": pending.expires_at,
+            "ttl_sec": ttl,
+        }
+        await self.runtime.emit(
+            "approval.required",
+            payload,
+            source="policy",
+            priority=EventPriority.LIVE_CONVERSATION,
+            task_id=proposal.task_id or None,
+        )
+        self._notify("approval", payload)
+        self._notify(
+            "agent_event",
+            {
+                "event_type": "approval_requested",
+                "task_id": proposal.task_id,
+                "payload": payload,
+            },
+        )
+        try:
+            decision = await asyncio.wait_for(asyncio.shield(future), timeout=ttl)
+        except asyncio.TimeoutError:
+            self._pending_approvals.pop(approval_id, None)
+            await self._emit_approval_outcome(
+                "approval.expired", pending, approved=False, reason="Approval timed out."
+            )
+            return ApprovalOutcome(False, None, None, "Approval timed out.")
+        except asyncio.CancelledError:
+            self._pending_approvals.pop(approval_id, None)
+            await self._emit_approval_outcome(
+                "approval.denied", pending, approved=False, reason="Approval cancelled."
+            )
+            raise
+        finally:
+            self._pending_approvals.pop(approval_id, None)
+
+        if not bool(decision):
+            await self._emit_approval_outcome(
+                "approval.denied", pending, approved=False, reason="Denied by user."
+            )
+            return ApprovalOutcome(False, None, None, "Denied by user.")
+
+        await self._emit_approval_outcome(
+            "approval.resolved", pending, approved=True, reason=reason or "Approved by user."
+        )
+        # Rebind proposal to the post-resolution state_version so the one-shot
+        # approval grant is valid despite the state bump from `approval.resolved`.
+        refreshed = replace(proposal, state_version=self.runtime.state.version)
+        grant = self.policy_broker.issue_approval(
+            refreshed, ttl_sec=max(5.0, ttl), granted_by="user"
+        )
+        return ApprovalOutcome(True, grant.grant_id, refreshed, "Approved by user.")
+
+    # ------------------------------------------------------------------
+    # Shutdown
+    # ------------------------------------------------------------------
+
+    async def _shutdown_async(self, reason: str) -> None:
+        self._stopping = True
+        self._deny_pending_approvals(reason)
+        if self._pump_task is not None and not self._pump_task.done():
+            self._pump_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._pump_task
+        self._pump_task = None
+        with contextlib.suppress(Exception):
+            await self.runtime.shutdown()
+        self.session = None
+
+    def shutdown(self, reason: str = "shutdown", timeout: float = 5.0) -> _AwaitableValue:
+        """Stop the runtime service and join the background loop thread."""
+        with self._life_lock:
+            if not self._started and (self._thread is None or not self._thread.is_alive()):
+                return _AwaitableValue(None)
+            loop = self._loop
+            thread = self._thread
+            if loop is not None and self._started:
+                fut = asyncio.run_coroutine_threadsafe(self._shutdown_async(reason), loop)
+                with contextlib.suppress(Exception):
+                    fut.result(timeout=timeout)
+            if loop is not None:
+                with contextlib.suppress(Exception):
+                    loop.call_soon_threadsafe(loop.stop)
+            if thread is not None:
+                thread.join(timeout=timeout)
+            self._thread = None
+            self._loop = None
+            self._started = False
+            self._stopping = True
+            return _AwaitableValue(None)

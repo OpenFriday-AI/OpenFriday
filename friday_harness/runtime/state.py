@@ -118,6 +118,9 @@ class WorldState:
     degraded_components: Tuple[str, ...] = ()
     unattended_allowed: bool = True
     emergency_stopped: bool = False
+    active_tool: Optional[Dict[str, Any]] = None
+    last_tool_result: Optional[Dict[str, Any]] = None
+    pending_approval: Optional[Dict[str, Any]] = None
 
     def get_task(self, task_id: str) -> Optional[TaskRecord]:
         for t in self.tasks:
@@ -167,6 +170,13 @@ class WorldState:
             "degraded_components": list(self.degraded_components),
             "unattended_allowed": self.unattended_allowed,
             "emergency_stopped": self.emergency_stopped,
+            "active_tool": dict(self.active_tool) if isinstance(self.active_tool, dict) else None,
+            "last_tool_result": (
+                dict(self.last_tool_result) if isinstance(self.last_tool_result, dict) else None
+            ),
+            "pending_approval": (
+                dict(self.pending_approval) if isinstance(self.pending_approval, dict) else None
+            ),
         }
 
 
@@ -400,6 +410,180 @@ class WorldStateReducer:
             )
             new_tasks = tuple(updated if t.id == tid else t for t in s.tasks)
             self._state = replace(s, version=next_version, tasks=new_tasks)
+            return self._state
+
+        if kind == "tool.proposed":
+            tool = str(p.get("tool") or "").strip()
+            if not tool:
+                raise InvalidStateTransitionError("tool.proposed requires a non-empty tool name")
+            proposal_id = str(
+                p.get("proposal_id")
+                or p.get("idempotency_key")
+                or p.get("id")
+                or event.event_id
+            )
+            try:
+                proposal_state_version = int(p.get("state_version", event.state_version))
+            except (TypeError, ValueError):
+                proposal_state_version = event.state_version
+            active_tool = {
+                "proposal_id": proposal_id,
+                "tool": tool,
+                "task_id": str(p.get("task_id") or event.task_id or ""),
+                "args_hash": str(p.get("args_hash") or ""),
+                "target": str(p.get("target") or ""),
+                "state_version": proposal_state_version,
+                "status": "proposed",
+            }
+            self._state = replace(s, version=next_version, active_tool=active_tool)
+            return self._state
+
+        if kind == "tool.result":
+            active = s.active_tool if isinstance(s.active_tool, dict) else {}
+            tool = str(p.get("tool") or active.get("tool") or "").strip()
+            if not tool:
+                raise InvalidStateTransitionError("tool.result requires a tool name")
+            success = bool(p.get("success", False))
+            try:
+                duration_ms = float(p.get("duration_ms", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                duration_ms = 0.0
+            last_result = {
+                "proposal_id": str(p.get("proposal_id") or active.get("proposal_id") or ""),
+                "tool": tool,
+                "task_id": str(p.get("task_id") or event.task_id or active.get("task_id") or ""),
+                "success": success,
+                "error": str(p.get("error") or ""),
+                "duration_ms": max(0.0, duration_ms),
+            }
+            self._state = replace(
+                s,
+                version=next_version,
+                active_tool=None,
+                last_tool_result=last_result,
+            )
+            return self._state
+
+        if kind == "approval.required":
+            approval_id = str(p.get("approval_id") or p.get("request_id") or p.get("id") or "").strip()
+            if not approval_id:
+                raise InvalidStateTransitionError("approval.required requires approval_id")
+            tool = str(p.get("tool") or "").strip()
+            if not tool:
+                raise InvalidStateTransitionError("approval.required requires a tool name")
+            pending = {
+                "approval_id": approval_id,
+                "tool": tool,
+                "args_hash": str(p.get("args_hash") or ""),
+                "target": str(p.get("target") or ""),
+                "reason": str(p.get("reason") or ""),
+                "task_id": str(p.get("task_id") or event.task_id or ""),
+                "expires_at": p.get("expires_at"),
+                "state_version": int(p.get("state_version", s.version)),
+            }
+            task_id = pending["task_id"]
+            new_tasks = s.tasks
+            task = s.get_task(task_id) if task_id else None
+            if task is not None and task.status == TaskStatus.RUNNING:
+                updated_task = replace(task, status=TaskStatus.WAITING_APPROVAL, updated_at=event.wall_time)
+                new_tasks = tuple(updated_task if t.id == task_id else t for t in s.tasks)
+            self._state = replace(
+                s,
+                version=next_version,
+                tasks=new_tasks,
+                pending_approval=pending,
+            )
+            return self._state
+
+        if kind in (
+            "approval.resolved",
+            "approval.granted",
+            "approval.denied",
+            "approval.expired",
+        ):
+            approval_id = str(
+                p.get("approval_id") or p.get("request_id") or p.get("id") or ""
+            ).strip()
+            pending = s.pending_approval if isinstance(s.pending_approval, dict) else None
+            if pending is None:
+                raise InvalidStateTransitionError(
+                    f"{kind} has no matching pending approval request."
+                )
+            if approval_id and pending.get("approval_id") and approval_id != pending.get("approval_id"):
+                raise InvalidStateTransitionError(
+                    f"Unknown approval_id {approval_id!r} (pending is {pending.get('approval_id')!r})."
+                )
+            if kind in ("approval.denied", "approval.expired"):
+                approved = False
+            elif kind == "approval.granted":
+                approved = True
+            else:
+                approved = bool(p.get("approved", True))
+            task_id = str(pending.get("task_id") or "")
+            new_tasks = s.tasks
+            task = s.get_task(task_id) if task_id else None
+            if task is not None and task.status == TaskStatus.WAITING_APPROVAL:
+                err = task.last_error
+                if not approved:
+                    err = str(p.get("reason") or f"Approval {kind.split('.')[-1]} for {pending.get('tool')}")
+                updated_task = replace(
+                    task,
+                    status=TaskStatus.RUNNING,
+                    last_error=err,
+                    updated_at=event.wall_time,
+                )
+                new_tasks = tuple(updated_task if t.id == task_id else t for t in s.tasks)
+            self._state = replace(
+                s,
+                version=next_version,
+                tasks=new_tasks,
+                pending_approval=None,
+            )
+            return self._state
+
+        if kind == "memory.retrieved":
+            raw_ids = p.get("memory_ids")
+            if raw_ids is None:
+                raw_ids = [p.get("memory_id")] if p.get("memory_id") else list(p.get("ids") or ())
+            if not isinstance(raw_ids, (list, tuple, set)):
+                raise InvalidStateTransitionError("memory.retrieved requires a list of memory_ids")
+            refs = list(s.memory_refs)
+            for item in raw_ids:
+                ref = str(item or "").strip()
+                if ref and ref not in refs:
+                    refs.append(ref)
+            self._state = replace(s, version=next_version, memory_refs=tuple(refs))
+            return self._state
+
+        if kind == "degraded.component":
+            comp = str(p.get("component") or "").strip()
+            if not comp:
+                raise InvalidStateTransitionError("degraded.component requires a component name")
+            degraded = set(s.degraded_components)
+            if bool(p.get("recovered", False)):
+                degraded.discard(comp)
+            else:
+                degraded.add(comp)
+            remaining = tuple(sorted(degraded))
+            critical = bool(p.get("critical", False)) or comp in (
+                "action_hud",
+                "control_ui",
+                "hud",
+                "ui",
+            )
+            unattended = s.unattended_allowed
+            if critical and not bool(p.get("recovered", False)):
+                unattended = False
+            elif bool(p.get("recovered", False)) and len(remaining) == 0:
+                unattended = True
+            new_mode = "interactive" if (s.mode == "delegated" and not unattended) else s.mode
+            self._state = replace(
+                s,
+                version=next_version,
+                mode=new_mode,
+                degraded_components=remaining,
+                unattended_allowed=unattended,
+            )
             return self._state
 
         if kind == "memory.candidate":

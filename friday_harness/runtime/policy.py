@@ -140,6 +140,41 @@ def canonical_args_hash(args: Dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def map_risk_tier(
+    risk_tier: Any,
+    *,
+    source: str = "builtin",
+    read_only_hint: bool = False,
+) -> RiskClass:
+    """
+    Fail-closed mapping from `safety.RiskTier` (and tool source) to `RiskClass`.
+
+    - READ_ONLY -> READ_ONLY
+    - LOCAL_MUTATION -> REVERSIBLE_LOCAL (MCP mutations stay EXTERNAL_COMMUNICATION
+      because remote servers are outside local trust)
+    - DESTRUCTIVE_LOCAL -> DESTRUCTIVE_OR_SENSITIVE
+    - EXTERNAL_OR_HIGH_RISK -> EXTERNAL_COMMUNICATION
+    - Unknown/MCP default fails closed (EXTERNAL_COMMUNICATION requires approval;
+      BLOCKED never executes).
+    """
+    raw = getattr(risk_tier, "value", risk_tier)
+    raw = str(raw or "").strip().lower()
+    is_mcp = str(source or "").startswith("mcp:")
+    if raw == "read_only":
+        return RiskClass.READ_ONLY
+    if raw == "local_mutation":
+        if is_mcp:
+            return RiskClass.EXTERNAL_COMMUNICATION
+        return RiskClass.REVERSIBLE_LOCAL
+    if raw == "destructive_local":
+        return RiskClass.DESTRUCTIVE_OR_SENSITIVE
+    if raw == "external_or_high_risk":
+        return RiskClass.EXTERNAL_COMMUNICATION
+    if read_only_hint and is_mcp:
+        return RiskClass.READ_ONLY
+    return RiskClass.BLOCKED
+
+
 @dataclass(frozen=True)
 class UntrustedData:
     """Explicitly tagged untrusted content from web, screen, files, or tool output."""
@@ -281,14 +316,20 @@ class PolicyBroker:
         allowed_roots: Optional[Set[str]] = None,
         task_local_grants: Optional[Set[str]] = None,
         max_state_version_skew: int = 0,
+        tool_registry: Optional[Any] = None,
     ) -> None:
         self._allowed_tools: Optional[Set[str]] = set(allowed_tools) if allowed_tools is not None else None
         self._allowed_roots: Set[str] = set(allowed_roots or ())
         self._task_local_grants: Set[str] = set(task_local_grants or ())
         self._max_state_version_skew = max(0, int(max_state_version_skew))
+        self._tool_registry: Optional[Any] = tool_registry
         self._grants: Dict[str, ApprovalGrant] = {}
         self._executed_idempotency_keys: Set[str] = set()
         self.gui_lease = GuiLease()
+
+    def set_tool_registry(self, registry: Optional[Any]) -> None:
+        """Attach the unified `ToolRegistry` used for fail-closed risk mapping."""
+        self._tool_registry = registry
 
     def grant_local_task_scope(self, task_id: str) -> None:
         self._task_local_grants.add(task_id)
@@ -326,17 +367,40 @@ class PolicyBroker:
         tool = proposal.tool
         if self._allowed_tools is not None and tool not in self._allowed_tools:
             return RiskClass.BLOCKED
+        # 1. Static fail-closed policy tables remain authoritative for canonical
+        #    legacy/core names (e.g. `bash` stays destructive/sensitive even if a
+        #    registry tier says local mutation).
         if tool in READ_ONLY_TOOLS:
             return RiskClass.READ_ONLY
         if tool in EXTERNAL_COMM_TOOLS:
             return RiskClass.EXTERNAL_COMMUNICATION
         if tool in DESTRUCTIVE_SENSITIVE_TOOLS:
             return RiskClass.DESTRUCTIVE_OR_SENSITIVE
-        if tool.startswith("mcp__"):
-            # MCP tools default fail-closed to EXTERNAL_COMMUNICATION unless explicitly read-only
-            return RiskClass.EXTERNAL_COMMUNICATION
         if tool in REVERSIBLE_LOCAL_TOOLS:
             return RiskClass.REVERSIBLE_LOCAL
+
+        # 2. Registry-backed mapping (core/knowledge/mcp) from RiskTier + source.
+        registry = self._tool_registry
+        if registry is not None:
+            spec = None
+            try:
+                spec = registry.get(tool)
+            except Exception:
+                spec = None
+            if spec is not None:
+                source = str(getattr(spec, "source", "builtin") or "builtin")
+                mapped = map_risk_tier(
+                    getattr(spec, "risk_tier", None),
+                    source=source,
+                )
+                if tool.startswith("mcp__") and mapped == RiskClass.BLOCKED:
+                    # Unknown MCP risk metadata fails closed to external approval.
+                    return RiskClass.EXTERNAL_COMMUNICATION
+                return mapped
+
+        if tool.startswith("mcp__"):
+            # MCP tools default fail-closed to EXTERNAL_COMMUNICATION unless explicitly read-only.
+            return RiskClass.EXTERNAL_COMMUNICATION
         # Fail closed on unknown tools
         return RiskClass.BLOCKED
 
