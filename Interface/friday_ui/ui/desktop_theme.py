@@ -80,6 +80,17 @@ _ICON_MARKUP = {
     "rotate": '<path d="M20 10a8 8 0 1 0 1 5M20 4v6h-6"/>',
     "task": '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 2.5 2.5L16 9"/>',
     "warning": '<path d="M12 3 2 21h20L12 3Zm0 7v4m0 3v.2"/>',
+    "friday_mode": (
+        '<path d="M12 2.6 C13.8 2.6 14.7 4.2 16.3 5.0 C17.9 5.8 19.7 5.7 20.5 7.3 '
+        'C21.3 8.9 20.3 10.5 20.3 12 C20.3 13.5 21.3 15.1 20.5 16.7 '
+        'C19.7 18.3 17.9 18.2 16.3 19.0 C14.7 19.8 13.8 21.4 12 21.4 '
+        'C10.2 21.4 9.3 19.8 7.7 19.0 C6.1 18.2 4.3 18.3 3.5 16.7 '
+        'C2.7 15.1 3.7 13.5 3.7 12 C3.7 10.5 2.7 8.9 3.5 7.3 '
+        'C4.3 5.7 6.1 5.8 7.7 5.0 C9.3 4.2 10.2 2.6 12 2.6 Z"/>'
+        '<circle cx="12" cy="12" r="4.2" stroke-opacity="0.85"/>'
+        '<circle cx="12" cy="12" r="1.35" fill="{color}" stroke="none"/>'
+    ),
+    "sidebar": '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/>',
 }
 
 
@@ -136,12 +147,13 @@ _STYLE = Template("""
     QPushButton:disabled { color: $faint; }
     QPushButton#closeButton:hover { background: $danger_bg; color: $danger; }
     QPushButton#headerButton, QPushButton#closeButton { border-radius: 9px; }
-    QPushButton#microphone { background: $text; border-radius: 16px; color: $panel; }
-    QPushButton#microphone:hover { background: $sub; }
-    QPushButton#microphone:checked { background: $accent; }
-    QPushButton#microphone:disabled { background: $line; color: $muted; }
-    QPushButton#sendButton { border-radius: 16px; }
-    QPushButton#sendButton:disabled { background: transparent; }
+    QPushButton#microphone { background: transparent; border-radius: 16px; color: $sub; }
+    QPushButton#microphone:hover { background: $hover; color: $text; }
+    QPushButton#microphone:checked { background: $text; color: $panel; }
+    QPushButton#microphone:disabled { background: transparent; color: $faint; }
+    QPushButton#sendButton { background: $text; border-radius: 16px; color: $panel; }
+    QPushButton#sendButton:hover { background: $sub; color: $panel; }
+    QPushButton#sendButton:disabled { background: $line; color: $muted; }
     QPushButton#screenButton, QPushButton#actionButton { padding: 0 6px; }
     QPushButton#screenButton:checked { background: $hover; }
     QPushButton#voiceOrb { border-radius: 30px; border: 1px solid transparent; }

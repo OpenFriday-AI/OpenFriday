@@ -134,6 +134,7 @@ class DesktopView(QWidget):
     open_logs_folder_requested = pyqtSignal()
     task_action = pyqtSignal(str, str)
     approval_decided = pyqtSignal(str, bool)
+    friday_mode_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None, *, wave: AcousticWave | None = None) -> None:
         super().__init__(parent)
@@ -225,18 +226,21 @@ class DesktopView(QWidget):
         self._header_bar = header
         header.setObjectName("desktopHeader")
         header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        header.setFixedHeight(62)
-        layout = row(header, (20, 0, 14, 0))
+        header.setFixedHeight(56)
+        layout = row(header, (20, 0, 12, 0))
         brand = QWidget()
         brand_layout = row(brand, (0, 0, 0, 0), 0)
-        brand_layout.addWidget(Glyph("star", 19, "text", 21))
-        brand_layout.addSpacing(10)
         brand_layout.addWidget(label("FRIDAY", size=14, weight=700))
         brand_layout.addWidget(label(".AI", size=13, tone="muted", weight=500))
         layout.addWidget(brand)
         layout.addStretch(1)
         actions = QWidget()
-        actions_layout = row(actions, (0, 0, 0, 0), 2)
+        actions_layout = row(actions, (0, 0, 0, 0), 4)
+        self._friday_mode_button = IconButton(
+            "friday_mode", self.tr("Open Friday Mode"), role="headerButton"
+        )
+        self._friday_mode_button.setObjectName("fridayModeToggleBtn")
+        self._friday_mode_button.clicked.connect(self.friday_mode_requested)
         self._new_button = IconButton("plus", self.tr("New conversation"), role="headerButton")
         self._new_button.clicked.connect(self.new_requested)
         self._history_button = IconButton(
@@ -248,8 +252,14 @@ class DesktopView(QWidget):
         self._settings_button.clicked.connect(self.open_settings)
         close = IconButton("x", self.tr("Close assistant"), role="closeButton")
         close.clicked.connect(self.close_requested)
-        for button in (self._new_button, self._history_button, self._settings_button, close):
-            button.setFixedSize(38, 38)
+        for button in (
+            self._friday_mode_button,
+            self._new_button,
+            self._history_button,
+            self._settings_button,
+            close,
+        ):
+            button.setFixedSize(36, 36)
             actions_layout.addWidget(button)
         layout.addWidget(actions)
         return header
@@ -257,7 +267,7 @@ class DesktopView(QWidget):
     def _build_titlebar(self) -> QWidget:
         title = QWidget()
         title.setObjectName("titleBar")
-        layout = row(title, (20, 12, 20, 8), 10)
+        layout = row(title, (20, 14, 20, 6), 10)
         headings = QWidget()
         heading_layout = column(headings, (0, 0, 0, 0), 2)
         self._page_title = ElidedLabel(size=14, weight=600)
@@ -282,37 +292,31 @@ class DesktopView(QWidget):
     def _build_welcome(self, wave: AcousticWave) -> _DesktopScroll:
         page = QWidget()
         page.setObjectName("desktopPage")
-        layout = column(page, (24, 6, 24, 23))
-        layout.addStretch(1)
+        layout = column(page, (20, 12, 20, 20))
+        layout.addStretch(2)
         self._orb = VoiceOrb(wave)
         self._orb.clicked.connect(self.voice_requested)
         layout.addWidget(self._orb, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(20)
+        layout.addSpacing(18)
         layout.addWidget(
             label(self.tr("How can I help?"), size=21, weight=600),
             0, Qt.AlignmentFlag.AlignHCenter,
         )
-        layout.addSpacing(5)
-        detail = label(self.tr("Ask a question, give me a task, or talk it through."), tone="muted", wrap=True)
-        detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        detail.setMaximumWidth(285)
-        self._welcome_detail = detail
-        self._add_centered(layout, detail)
-        layout.addSpacing(26)
+        layout.addSpacing(28)
         suggestions = QWidget()
-        suggestions.setMaximumWidth(355)
+        suggestions.setMaximumWidth(368)
         self._suggestions_box = suggestions
         suggestions.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        suggestions_layout = column(suggestions, (0, 0, 0, 0), 7)
+        suggestions_layout = column(suggestions, (0, 0, 0, 0), 10)
         for action, glyph, text in (
             ("downloads", "folder", self.tr("Organize my Downloads")),
             ("screen", "monitor", self.tr("Help me with this screen")),
             ("document", "file", self.tr("Summarize a document")),
         ):
-            button = action_button(text, "suggestion", 47)
+            button = action_button(text, "suggestion", 48)
             button.setAccessibleName(text)
             button.setText("")
-            button_layout = row(button, (13, 0, 13, 0), 13)
+            button_layout = row(button, (16, 0, 14, 0), 14)
             button_layout.addWidget(Glyph(glyph, 16))
             title = label(text, size=13, tone="sub")
             title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -321,7 +325,7 @@ class DesktopView(QWidget):
             button.clicked.connect(lambda _checked, action=action: self.suggestion_requested.emit(action))
             suggestions_layout.addWidget(button)
         self._add_centered(layout, suggestions)
-        layout.addStretch(1)
+        layout.addStretch(3)
         return _DesktopScroll(page)
 
     @staticmethod
@@ -372,10 +376,10 @@ class DesktopView(QWidget):
         footer.setObjectName("desktopFooter")
         footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         footer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        layout = column(footer, (14, 10, 14, 10), 6)
+        layout = column(footer, (16, 12, 16, 16), 0)
         self._composer = QFrame()
         self._composer.setObjectName("composer")
-        composer_layout = column(self._composer, (13, 10, 10, 9))
+        composer_layout = column(self._composer, (14, 12, 12, 10), 6)
         attachments = QWidget()
         attachments.setObjectName("attachmentContents")
         attachments.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -400,7 +404,7 @@ class DesktopView(QWidget):
         actions = QWidget()
         buttons = row(actions, (0, 0, 0, 0), 3)
         attach = IconButton("plus", self.tr("Attach a file"), glyph_size=15)
-        attach.setFixedSize(29, 33)
+        attach.setFixedSize(30, 32)
         attach.clicked.connect(self.attachment_requested)
         buttons.addWidget(attach)
         self._screen_button = IconButton(
@@ -408,34 +412,29 @@ class DesktopView(QWidget):
             role="screenButton", glyph_size=15, active_tone="text",
         )
         self._screen_button.setCheckable(True)
-        self._screen_button.setFixedHeight(33)
+        self._screen_button.setFixedHeight(32)
         self._screen_button.clicked.connect(self._toggle_screen_popover)
         buttons.addWidget(self._screen_button)
         buttons.addStretch(1)
-        self._send = IconButton(
-            "up", self.tr("Send message"), role="sendButton", glyph_size=17, tone="sub"
-        )
-        self._send.setFixedSize(33, 33)
-        self._send.clicked.connect(self._submit)
-        buttons.addWidget(self._send)
         self._microphone = IconButton(
             "mic", self.tr("Start voice input"), role="microphone", glyph_size=17,
-            tone="panel", active_tone="#111827",
+            tone="sub", active_tone="panel",
         )
         self._microphone.setCheckable(True)
-        self._microphone.setFixedSize(33, 33)
+        self._microphone.setFixedSize(32, 32)
         self._microphone.clicked.connect(self.voice_requested)
-        buttons.addSpacing(3)
         buttons.addWidget(self._microphone)
+        buttons.addSpacing(4)
+        self._send = IconButton(
+            "up", self.tr("Send message"), role="sendButton", glyph_size=16, tone="panel"
+        )
+        self._send.setFixedSize(32, 32)
+        self._send.clicked.connect(self._submit)
+        buttons.addWidget(self._send)
         composer_layout.addWidget(actions)
         layout.addWidget(self._composer)
-        helpbar = QWidget()
-        help_layout = row(helpbar, (3, 0, 3, 0), 9)
         self._footer_status = ElidedLabel(size=10, tone="faint")
-        help_layout.addWidget(self._footer_status, 1)
-        shortcut = QKeySequence("Ctrl+K").toString(QKeySequence.SequenceFormat.NativeText)
-        help_layout.addWidget(label(shortcut, size=10, tone="faint"))
-        layout.addWidget(helpbar)
+        self._footer_status.hide()
         return footer
 
     def _build_screen_popover(self) -> QFrame:
@@ -759,7 +758,12 @@ class DesktopView(QWidget):
     def set_header(self, title: str, subtitle: str, status: str, busy: bool = False) -> None:
         self._page_title.set_full_text(title)
         self._page_subtitle.set_full_text(subtitle)
-        self._status.setText(status)
+        self._page_subtitle.setVisible(bool(subtitle.strip()))
+        clean_status = status.strip()
+        show_status = bool(clean_status) and clean_status.lower() != "idle"
+        self._status.setText(clean_status if show_status else "")
+        self._status.setVisible(show_status)
+        self._status_dot.setVisible(show_status)
         self._status_busy = busy
         self._sync_status_dot()
 
@@ -1110,12 +1114,11 @@ class DesktopView(QWidget):
         if root is self:
             self._orb.set_scale(factor)
             self.input.set_scale(factor)
-            self._header_bar.setFixedHeight(max(44, int(round(62 * factor))))
+            self._header_bar.setFixedHeight(max(44, int(round(56 * factor))))
             dot = max(5, int(round(6 * factor)))
             self._status_dot.setFixedSize(dot, dot)
             self._sync_status_dot()
-            self._welcome_detail.setMaximumWidth(int(round(285 * factor)))
-            self._suggestions_box.setMaximumWidth(int(round(355 * factor)))
+            self._suggestions_box.setMaximumWidth(int(round(368 * factor)))
         elif root.isAncestorOf(self.input):
             self.input.set_scale(factor)
 

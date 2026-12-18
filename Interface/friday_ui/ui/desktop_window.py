@@ -37,6 +37,7 @@ from ..core.xdg import XDGPaths
 from .acoustic_wave import WAVE_STYLE_NAMES
 from .assistant_window import AssistantWindow
 from .desktop_view import ApprovalView, DesktopView, HistoryEntry, MessageView, StepView, TaskView
+from .friday_mode import FridayModeController, FridayModePill
 
 _RUNNING_STATUSES = frozenset({"active", "running", "working"})
 _STEP_STATES = {"active": "current", "running": "current", "blocked": "failed"}
@@ -156,6 +157,11 @@ class DesktopAssistantWindow(AssistantWindow):
         self._history_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="FridayHistory")
         self._write_future = None
         self._shutting_down = False
+        self._friday_mode = FridayModeController(
+            wave=self.wave,
+            hud_overlay=getattr(self, "action_hud", None),
+            on_unattended_disabled=self._on_friday_mode_ui_failed,
+        )
 
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
@@ -231,6 +237,79 @@ class DesktopAssistantWindow(AssistantWindow):
         view.suggestion_requested.connect(self._suggestion)
         view.approval_decided.connect(self._resolve_active_approval)
         view.task_action.connect(self._task_action)
+        view.friday_mode_requested.connect(self.toggle_friday_mode)
+
+    @property
+    def is_friday_mode(self) -> bool:
+        return self._friday_mode.active
+
+    @property
+    def friday_mode_controller(self) -> FridayModeController:
+        return self._friday_mode
+
+    def _on_friday_mode_ui_failed(self, _reason: str) -> None:
+        # Disable unattended execution immediately if control UI/HUD fails
+        if self._harness_worker is not None and hasattr(self._harness_worker, "cancel"):
+            try:
+                self._harness_worker.cancel()
+            except Exception:
+                pass
+
+    def enter_friday_mode(self) -> bool:
+        """Switch from Docked Sidebar to Detached Friday Mode without dropping context/tasks."""
+        ok = self._friday_mode.enter(reduced_motion=bool(self.config.reduced_motion))
+        if not ok:
+            return False
+        pill = self._friday_mode.pill
+        if pill is not None and not getattr(pill, "_desktop_wired", False):
+            pill.expand_sidebar_requested.connect(self.exit_friday_mode)
+            pill.voice_barge_in_requested.connect(self._on_friday_mode_orb_clicked)
+            pill.emergency_stop_requested.connect(self._on_friday_mode_emergency_stop)
+            pill.resume_requested.connect(self._on_friday_mode_resume)
+            pill.approval_decided.connect(self._resolve_active_approval)
+            pill._desktop_wired = True  # type: ignore[attr-defined]
+        if pill is not None and self._approval_id is not None:
+            pill.show_approval(self._approval_id, self.tr("Action requires your approval"))
+        self.hide()
+        return True
+
+    def exit_friday_mode(self) -> None:
+        """Return from Detached Friday Mode to Docked Sidebar preserving all context/tasks."""
+        self._friday_mode.exit()
+        self.show()
+        self.raise_()
+        self._render_conversation()
+
+    def toggle_friday_mode(self) -> bool:
+        if self.is_friday_mode:
+            self.exit_friday_mode()
+            return False
+        return self.enter_friday_mode()
+
+    def _on_friday_mode_orb_clicked(self) -> None:
+        pill = self._friday_mode.pill
+        if pill is not None and pill.phase in ("paused", "interrupted"):
+            self._on_friday_mode_resume()
+            return
+        self._request_voice()
+
+    def _on_friday_mode_emergency_stop(self) -> None:
+        self._stop_speech()
+        if self._harness_worker is not None and hasattr(self._harness_worker, "cancel"):
+            try:
+                self._harness_worker.cancel()
+            except Exception:
+                pass
+        if self.wave.state == AssistantState.LISTENING:
+            self.set_state(AssistantState.IDLE)
+        if self._friday_mode.pill is not None:
+            self._friday_mode.pill.set_phase("paused")
+
+    def _on_friday_mode_resume(self) -> None:
+        if self.audio_worker is not None and not self._is_running():
+            self.set_state(AssistantState.LISTENING)
+        elif self._friday_mode.pill is not None:
+            self._friday_mode.pill.set_phase("idle")
 
     # Native window lifecycle
 
@@ -657,10 +736,16 @@ class DesktopAssistantWindow(AssistantWindow):
 
     @pyqtSlot(str)
     def receive_transcription(self, text: str) -> None:
-        """Capture native dictation as a draft, ready for review and submission."""
+        """Capture native dictation as a draft, or auto-submit hands-free in Friday Mode."""
         if self.wave.state != AssistantState.LISTENING:
             return
         self.set_state(AssistantState.IDLE)
+        if self.is_friday_mode:
+            cleaned = text.strip()
+            if cleaned:
+                self._friday_mode.clear_answer()
+                self._submit(cleaned)
+            return
         draft = self.desktop.draft()
         self.desktop.set_draft(f"{draft.rstrip()} {text}".lstrip())
         self._voice_draft = True
@@ -716,6 +801,14 @@ class DesktopAssistantWindow(AssistantWindow):
 
     def set_state(self, state: AssistantState) -> None:
         super().set_state(state)
+        if self.is_friday_mode:
+            phase_map = {
+                AssistantState.IDLE: "idle",
+                AssistantState.LISTENING: "listening",
+                AssistantState.THINKING: "generating",
+                AssistantState.SPEAKING: "speaking",
+            }
+            self._friday_mode.set_phase(phase_map.get(state, "idle"))
         if self.desktop is not None:
             self.desktop.set_listening(state == AssistantState.LISTENING)
             self._sync_task_views()
@@ -735,6 +828,8 @@ class DesktopAssistantWindow(AssistantWindow):
         task = self.task_manager.get_active_task()
         if task is not None:
             task.transcript = visible
+        if self.is_friday_mode:
+            self._friday_mode.set_answer_text(visible, streaming=True)
         self._sync_task_views()
 
     def set_assistant_text(self, text: str) -> None:
@@ -742,16 +837,54 @@ class DesktopAssistantWindow(AssistantWindow):
         super().set_assistant_text(text)
         if self.desktop is not None and self.body_text and self.body_text != previous:
             task = self.task_manager.get_active_task()
+            safe = self._safe_text(self.body_text)
             if task is not None and task.task_id in self._task_owners and task.task_id != self._stopped_task:
-                task.transcript = self._safe_text(self.body_text)
+                task.transcript = safe
             else:
-                self._standalone_text = self._safe_text(self.body_text)
+                self._standalone_text = safe
+            if self.is_friday_mode and safe:
+                self._friday_mode.set_answer_text(safe, streaming=False)
             self._sync_task_views()
 
     def apply_agent_event(self, event_dict: dict[str, Any]) -> None:
         if isinstance(event_dict, dict):
             event_task = self.task_manager.resolve_task(str(event_dict.get("task_id") or ""))
             event_type = event_dict.get("event_type")
+            if self.is_friday_mode:
+                payload_evt = event_dict.get("payload")
+                if isinstance(payload_evt, dict):
+                    if event_type == "tool_started":
+                        tool = str(payload_evt.get("tool") or payload_evt.get("action") or "").strip()
+                        args = payload_evt.get("args") if isinstance(payload_evt.get("args"), dict) else {}
+                        verb_map = {
+                            "open_app": "Opening",
+                            "focus_window": "Focusing",
+                            "search": "Searching",
+                            "web_search": "Searching",
+                            "fetch_page": "Reading",
+                            "get_web_content": "Reading",
+                            "click": "Clicking",
+                            "double_click": "Clicking",
+                            "type_text": "Typing",
+                            "bash": "Running",
+                            "read_file": "Reading",
+                            "write_file": "Writing",
+                            "edit_file": "Editing",
+                            "take_screenshot": "Looking at",
+                        }
+                        primary = verb_map.get(tool, tool.replace("_", " ").capitalize() if tool else "Working")
+                        target = (
+                            args.get("app_name")
+                            or args.get("query")
+                            or args.get("target")
+                            or args.get("path")
+                            or args.get("title")
+                            or ("screen" if tool == "take_screenshot" else "")
+                        )
+                        secondary = str(target).strip()[:28] if target else ""
+                        self._friday_mode.set_action_caption(primary, secondary)
+                    elif event_type == "task_finished":
+                        self._friday_mode.set_phase("idle")
             if event_task is not None:
                 if event_task.task_id == self._stopped_task:
                     if event_type != "task_finished":
@@ -795,7 +928,15 @@ class DesktopAssistantWindow(AssistantWindow):
             timeout_ms = int(min(2_147_483_647, approval.timeout_s * 1000))
             self._approval_deadline = time.monotonic() + timeout_ms / 1000
             self._approval_timeout.start(timeout_ms)
-        self._end_stealth_hide(activate=True)
+        if self.is_friday_mode and self._friday_mode.pill is not None:
+            desc = (
+                approval.description
+                if approval is not None and getattr(approval, "description", "")
+                else self.tr("Action requires your approval")
+            )
+            self._friday_mode.pill.show_approval(self._approval_id, desc)
+        else:
+            self._end_stealth_hide(activate=True)
         self._sync_submission_state()
         if self.isVisible():
             self._render_conversation()
@@ -1140,7 +1281,7 @@ class DesktopAssistantWindow(AssistantWindow):
             return
         self._refresh_tasks()
         conversation = self._current_conversation()
-        status = self.tr("Idle")
+        status = ""
         if self.wave.state == AssistantState.LISTENING:
             status = self.tr("Listening")
         elif self._approval_id is not None:
@@ -1179,12 +1320,11 @@ class DesktopAssistantWindow(AssistantWindow):
             view.show_conversation([MessageView("assistant", self._standalone_text)])
         else:
             view.show_welcome()
-            view.set_header(self.tr("New conversation"), self.tr("Ask anything, or start with a task"),
-                            status, self._is_running())
+            view.set_header(self.tr("New conversation"), "", status, self._is_running())
         if self.wave.state == AssistantState.LISTENING:
-            footer = self.tr("Listening · Local microphone")
+            footer = self.tr("Listening")
         else:
-            footer = self.tr("Local assistant · Screen on for next message") if self._share_screen else self.tr("Local assistant")
+            footer = self.tr("Local · Screen on") if self._share_screen else self.tr("Local")
         view.set_footer_status(footer)
 
     def _recent_conversations(self) -> list[Conversation]:
@@ -1213,6 +1353,7 @@ class DesktopAssistantWindow(AssistantWindow):
         self._position_save_timer.stop()
         self._probe_timer.stop()
         self._stop_speech()
+        self._friday_mode.exit()
         super().shutdown_workers(timeout_ms)
         self._refresh_tasks()
         records = [item.saved_record() for item in self._recent_conversations() if item.turns]

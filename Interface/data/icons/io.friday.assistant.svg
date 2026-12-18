@@ -1,52 +1,37 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <!-- OLED Obsidian Squircle Surface -->
+    <!-- Deep OLED Obsidian Squircle Surface -->
     <linearGradient id="bgSurface" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#17171B" />
-      <stop offset="55%" stop-color="#0E0E11" />
-      <stop offset="100%" stop-color="#08080A" />
+      <stop offset="0%" stop-color="#191A1F" />
+      <stop offset="55%" stop-color="#0E0F13" />
+      <stop offset="100%" stop-color="#07080A" />
     </linearGradient>
 
     <!-- Subtle Crisp Border Sheen -->
     <linearGradient id="borderSheen" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.30" />
-      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.12" />
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.10" />
       <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06" />
     </linearGradient>
 
-    <!-- Subtle Ambient Core Glow -->
-    <radialGradient id="ambientGlow" cx="50%" cy="50%" r="46%">
-      <stop offset="0%" stop-color="#DCE8FF" stop-opacity="0.16" />
-      <stop offset="60%" stop-color="#89AAFF" stop-opacity="0.05" />
-      <stop offset="100%" stop-color="#0B0B0D" stop-opacity="0" />
+    <!-- Soft Monochrome Ambient Core Glow -->
+    <radialGradient id="ambientGlow" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="58%" stop-color="#DCE2EC" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#08090C" stop-opacity="0" />
     </radialGradient>
 
-    <!-- Luminous Monochrome Center Bar Gradient -->
-    <linearGradient id="barPrimary" x1="0%" y1="0%" x2="0%" y2="100%">
+    <!-- Luminous Monochrome Wave Stroke -->
+    <linearGradient id="waveBright" x1="15%" y1="10%" x2="85%" y2="90%">
       <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="55%" stop-color="#F5F7FA" />
-      <stop offset="100%" stop-color="#DCE2EC" />
+      <stop offset="55%" stop-color="#EAEFF7" />
+      <stop offset="100%" stop-color="#BCC4D2" />
     </linearGradient>
 
-    <!-- Secondary Harmonic Bar Gradient -->
-    <linearGradient id="barSecondary" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#F2F4F8" />
-      <stop offset="100%" stop-color="#C4CCD8" />
-    </linearGradient>
-
-    <!-- Outer Harmonic Bar Gradient -->
-    <linearGradient id="barOuter" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#D4D9E2" />
-      <stop offset="100%" stop-color="#949CA8" />
-    </linearGradient>
-
-    <!-- Horizontal Horizon Line Gradient -->
-    <linearGradient id="horizonLine" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0" />
-      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.24" />
-      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.48" />
-      <stop offset="82%" stop-color="#FFFFFF" stop-opacity="0.24" />
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    <!-- Secondary Concentric Ring Gradient -->
+    <linearGradient id="waveMid" x1="85%" y1="10%" x2="15%" y2="90%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#B0B8C6" stop-opacity="0.62" />
     </linearGradient>
   </defs>
 
@@ -65,40 +50,38 @@
   <!-- Soft Internal Ambient Halo -->
   <circle cx="64" cy="64" r="48" fill="url(#ambientGlow)" />
 
-  <!-- Geometric Orbital Frame -->
+  <!-- Outer Organic 6-Lobe Synth-Wave Silhouette (matches Friday Mode & Header Icon) -->
+  <path
+    d="M64 20
+       C72.4 20 76.6 27.6 84.1 31.3
+       C91.6 35.0 100.1 34.6 103.8 42.1
+       C107.5 49.6 102.9 57.0 102.9 64
+       C102.9 71.0 107.5 78.4 103.8 85.9
+       C100.1 93.4 91.6 93.0 84.1 96.7
+       C76.6 100.4 72.4 108 64 108
+       C55.6 108 51.4 100.4 43.9 96.7
+       C36.4 93.0 27.9 93.4 24.2 85.9
+       C20.5 78.4 25.1 71.0 25.1 64
+       C25.1 57.0 20.5 49.6 24.2 42.1
+       C27.9 34.6 36.4 35.0 43.9 31.3
+       C51.4 27.6 55.6 20 64 20 Z"
+    fill="#FFFFFF"
+    fill-opacity="0.07"
+    stroke="url(#waveBright)"
+    stroke-width="7.8"
+    stroke-linejoin="round"
+  />
+
+  <!-- Inner Counter-Rotated Harmonic Ring -->
   <circle
     cx="64"
     cy="64"
-    r="47"
+    r="25"
     fill="none"
-    stroke="#FFFFFF"
-    stroke-opacity="0.14"
-    stroke-width="1.8"
+    stroke="url(#waveMid)"
+    stroke-width="6.0"
   />
 
-  <!-- Subtle Horizontal Synth-Wave Baseline -->
-  <line
-    x1="18"
-    y1="64"
-    x2="110"
-    y2="64"
-    stroke="url(#horizonLine)"
-    stroke-width="1.6"
-    stroke-linecap="round"
-  />
-
-  <!-- Symmetric 5-Bar Monochrome Synth-Wave Emblem (boldly proportioned for 16px-128px+) -->
-  <!-- Far Left Bar -->
-  <rect x="20" y="50" width="10" height="28" rx="5" fill="url(#barOuter)" />
-  <!-- Mid Left Bar -->
-  <rect x="38" y="40" width="11" height="48" rx="5.5" fill="url(#barSecondary)" />
-  <!-- Center Peak Bar -->
-  <rect x="58" y="28" width="12" height="72" rx="6" fill="url(#barPrimary)" />
-  <!-- Mid Right Bar -->
-  <rect x="79" y="40" width="11" height="48" rx="5.5" fill="url(#barSecondary)" />
-  <!-- Far Right Bar -->
-  <rect x="98" y="50" width="10" height="28" rx="5" fill="url(#barOuter)" />
-
-  <!-- Subtle Luminous Center Accent Dot -->
-  <circle cx="64" cy="64" r="2.6" fill="#89AAFF" fill-opacity="0.90" />
+  <!-- Crisp Monochrome Center Acoustic Core -->
+  <circle cx="64" cy="64" r="10.0" fill="#FFFFFF" />
 </svg>

@@ -1,0 +1,237 @@
+"""Headless Qt tests for Detached Friday Mode UI, Synth-Wave Orb & Answer Bubbles."""
+
+import os
+from pathlib import Path
+
+os.environ.setdefault("FRIDAY_HEADLESS", "1")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+try:
+    from PyQt6.QtGui import QPixmap
+    from PyQt6.QtWidgets import QApplication
+except ImportError:
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtWidgets import QApplication
+
+from friday_ui.core.config import ConfigManager
+from friday_ui.core.state import AssistantState
+from friday_ui.ui.acoustic_wave import AcousticWave, WaveStyle
+from friday_ui.ui.desktop_theme import icon
+from friday_ui.ui.desktop_window import DesktopAssistantWindow
+from friday_ui.ui.friday_mode import (
+    FridayModeController,
+    FridayModePill,
+    StopCircleButton,
+    SynthWaveOrbWidget,
+    split_answer_bubbles,
+)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
+
+
+def test_custom_friday_mode_and_sidebar_svg_glyphs_render(qapp):
+    orb_icon = icon("friday_mode", "#EEEEEE", 20)
+    sidebar_icon = icon("sidebar", "#A8B0BE", 16)
+    assert not orb_icon.isNull()
+    assert not sidebar_icon.isNull()
+
+
+def test_split_answer_bubbles_separates_trailing_question():
+    assert split_answer_bubbles("") == []
+    assert split_answer_bubbles("All tests passed.") == ["All tests passed."]
+
+    multi = (
+        "X is included, but the form also requires:\n"
+        "Legal name, email and phone\n"
+        "Current city and available start date\n"
+        "What should I enter?"
+    )
+    bubbles = split_answer_bubbles(multi)
+    assert len(bubbles) == 2
+    assert "Legal name" in bubbles[0]
+    assert bubbles[1] == "What should I enter?"
+
+
+def test_synth_wave_orb_paints_all_wave_styles_offscreen(qapp):
+    wave = AcousticWave()
+    orb = SynthWaveOrbWidget(wave=wave)
+    try:
+        for style in WaveStyle:
+            wave.set_wave_style(style)
+            orb.set_phase("listening")
+            pix = QPixmap(orb.size())
+            orb.render(pix)
+            assert not pix.isNull()
+    finally:
+        orb.close()
+
+
+def test_friday_mode_pill_states_bubbles_and_compact_approval(qapp):
+    pill = FridayModePill(autofade_ms=5000)
+    try:
+        pill.set_phase("listening")
+        assert pill.phase == "listening"
+        assert pill._status_label.text() == "Listening"
+
+        # Stacked floating answer bubbles
+        pill.set_answer_text(
+            "Found 3 matching invoices in Downloads.\n\nShould I move them to Finance?",
+            streaming=True,
+        )
+        assert not pill.bubble_stack.isHidden()
+        assert pill.bubble_stack.bubble_texts == [
+            "Found 3 matching invoices in Downloads.",
+            "Should I move them to Finance?",
+        ]
+        assert not pill.bubble_stack._fade_timer.isActive()
+
+        # Finalizing answer starts auto-fade timer
+        pill.set_answer_text(
+            "Found 3 matching invoices in Downloads.\n\nShould I move them to Finance?",
+            streaming=False,
+        )
+        assert pill.bubble_stack._fade_timer.isActive()
+
+        pill.clear_answer()
+        assert pill.bubble_stack.isHidden()
+
+        # Compact floating approval bar
+        decisions = []
+        pill.approval_decided.connect(lambda aid, ok: decisions.append((aid, ok)))
+        pill.show_approval("apr-99", "Send email to alice@example.com?")
+        assert pill.active_approval_id == "apr-99"
+        assert not pill._approval_bar.isHidden()
+
+        pill._approve_btn.click()
+        assert decisions == [("apr-99", True)]
+        assert pill.active_approval_id is None
+        assert pill._approval_bar.isHidden()
+    finally:
+        pill.close()
+
+
+def test_stop_circle_button_and_orb_capsule_overlap(qapp):
+    btn = StopCircleButton()
+    try:
+        pix = QPixmap(btn.size())
+        btn.render(pix)
+        assert not pix.isNull()
+    finally:
+        btn.close()
+
+    pill = FridayModePill()
+    try:
+        pill.show()
+        # Energetic silhouette orb sits cleanly above the capsule with zero collision
+        assert pill.orb_widget.geometry().bottom() < pill._capsule.geometry().top()
+
+        # Two-tone live action caption escapes HTML safely
+        pill.set_action_caption("Close browser", "tabs <1>")
+        rendered = pill._status_label.text()
+        assert "<b>Close browser</b>" in rendered
+        assert "tabs &lt;1&gt;" in rendered
+
+        # Paused phase switches button to Play triangle and emits resume_requested on click
+        resumed = []
+        stopped = []
+        pill.resume_requested.connect(lambda: resumed.append(True))
+        pill.emergency_stop_requested.connect(lambda: stopped.append(True))
+
+        pill.set_phase("listening")
+        assert pill._stop_btn.mode == "stop"
+        pill._stop_btn.click()
+        assert len(stopped) == 1
+
+        pill.set_phase("paused")
+        assert pill._stop_btn.mode == "play"
+        pill._stop_btn.click()
+        assert len(resumed) == 1
+    finally:
+        pill.close()
+
+
+def test_desktop_window_friday_mode_syncs_text_state_and_context(qapp, tmp_path: Path):
+    cfg = ConfigManager(config_path=tmp_path / "config.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history.json")
+    try:
+        assert win.is_friday_mode is False
+        from friday_ui.core.conversation_history import Conversation
+
+        conv = Conversation(id="conv-test-1", title="Test context")
+        win._conversations[conv.id] = conv
+        win._conversation_id = conv.id
+        conv_id = conv.id
+
+        assert win.enter_friday_mode() is True
+        assert win.is_friday_mode is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+        assert pill.orb_widget.wave is win.wave
+        assert win._conversation_id == conv_id
+
+        # State sync
+        win.set_state(AssistantState.THINKING)
+        assert pill.phase == "generating"
+        assert "Thinking" in pill._status_label.text()
+
+        # Live tool_started event updates two-tone action caption
+        win.apply_agent_event(
+            {
+                "event_type": "tool_started",
+                "task_id": "t-live",
+                "payload": {"tool": "open_app", "args": {"app_name": "Firefox"}},
+            }
+        )
+        assert "<b>Opening</b>" in pill._status_label.text()
+        assert "Firefox" in pill._status_label.text()
+
+        # Streaming & final answer sync to floating bubbles
+        win.set_streaming_text("Checking your calendar...")
+        assert pill.bubble_stack.bubble_texts == ["Checking your calendar..."]
+
+        win.set_assistant_text("You have a 3 PM design review.\n\nWant me to open the notes?")
+        assert pill.bubble_stack.bubble_texts == [
+            "You have a 3 PM design review.",
+            "Want me to open the notes?",
+        ]
+
+        # One-click expand back to Docked Sidebar preserves conversation
+        pill._expand_btn.click()
+        assert win.is_friday_mode is False
+        assert win._conversation_id == conv_id
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+
+def test_friday_mode_controller_disables_unattended_on_ui_or_hud_failure(qapp):
+    disabled_reasons = []
+
+    def _broken_pill():
+        raise RuntimeError("Simulated Wayland surface error")
+
+    ctrl = FridayModeController(
+        pill_factory=_broken_pill,
+        on_unattended_disabled=lambda r: disabled_reasons.append(r),
+    )
+    assert ctrl.unattended_allowed is True
+    assert ctrl.enter() is False
+    assert ctrl.unattended_allowed is False
+    assert len(disabled_reasons) == 1
+
+    class _BrokenHud:
+        def handle_agent_event(self, event):
+            raise RuntimeError("HUD paint crash")
+
+    ctrl2 = FridayModeController(hud_overlay=_BrokenHud())
+    assert ctrl2.unattended_allowed is True
+    assert ctrl2.update_from_hud_event({"kind": "click"}) is False
+    assert ctrl2.unattended_allowed is False
