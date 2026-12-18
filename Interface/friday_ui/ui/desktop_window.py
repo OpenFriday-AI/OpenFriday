@@ -343,7 +343,7 @@ class DesktopAssistantWindow(AssistantWindow):
         return self._runtime_bridge
 
     def _runtime_engine(self) -> str:
-        return resolve_runtime_engine(getattr(self.config, "runtime_engine", "legacy"))
+        return resolve_runtime_engine(getattr(self.config, "runtime_engine", "runtime"))
 
     def _runtime_enabled(self) -> bool:
         return self._runtime_engine() == "runtime"

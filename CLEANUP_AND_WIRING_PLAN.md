@@ -1,6 +1,6 @@
 # OpenFriday — Cleanup & Runtime Wiring Plan (`v0.4`)
 
-> **Status:** Proposed plan (no code changes yet) · **Date:** 2026-12-18
+> **Status:** Implemented through Phase 7 (default flipped to `runtime`; one-release `FRIDAY_RUNTIME_ENGINE=legacy` opt-out retained for legacy worker/benchmark parity) · **Date:** 2026-12-18
 > **Target:** Both **Friday Mode** and **Screen Mode** run on the same persistent
 > `FridayRuntime`; all dormant v0.3 routines are wired; dead/legacy code is
 > retired safely.

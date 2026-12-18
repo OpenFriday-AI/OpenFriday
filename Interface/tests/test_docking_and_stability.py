@@ -236,6 +236,7 @@ def desktop_win(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qapp: QApplicat
     StressWorker.started_queries.clear()
     StressWorker.approval_outcomes.clear()
     StressWorker.active_instances.clear()
+    monkeypatch.setenv("FRIDAY_RUNTIME_ENGINE", "legacy")
     monkeypatch.setattr(desktop_window, "HarnessExecutionWorker", StressWorker)
     monkeypatch.setattr(assistant_window, "HarnessExecutionWorker", StressWorker)
     cfg = ConfigManager(tmp_path / "config.json")

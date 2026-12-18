@@ -129,6 +129,7 @@ def desktop_qapp():
 @pytest.fixture
 def window(tmp_path, monkeypatch, desktop_qapp):
     ScriptedWorker.calls.clear()
+    monkeypatch.setenv("FRIDAY_RUNTIME_ENGINE", "legacy")
     monkeypatch.setattr(desktop_window, "HarnessExecutionWorker", ScriptedWorker)
     config = ConfigManager(tmp_path / "config.json")
     win = desktop_window.DesktopAssistantWindow(config_manager=config, history_path=tmp_path / "history.json")

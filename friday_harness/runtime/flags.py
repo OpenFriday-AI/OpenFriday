@@ -4,8 +4,8 @@ Runtime transition flag plumbing (Phases 0-7 of CLEANUP_AND_WIRING_PLAN.md).
 `FRIDAY_RUNTIME_ENGINE` selects which production execution path the desktop UI
 uses:
 
-    legacy   -> existing agent-loop/worker pipeline (default through Phase 6)
-    runtime  -> shared persistent `FridayRuntime` path via `RuntimeBridge`
+    runtime  -> shared persistent `FridayRuntime` path via `RuntimeBridge` (default as of Phase 7)
+    legacy   -> legacy agent-loop/worker pipeline (one-release opt-out via FRIDAY_RUNTIME_ENGINE=legacy)
 
 The environment variable takes precedence over the persisted config value so
 developers and CI can force either path without mutating user settings.
@@ -18,7 +18,7 @@ from typing import Optional
 
 RUNTIME_ENGINE_ENV = "FRIDAY_RUNTIME_ENGINE"
 VALID_RUNTIME_ENGINES = ("legacy", "runtime")
-DEFAULT_RUNTIME_ENGINE = "legacy"
+DEFAULT_RUNTIME_ENGINE = "runtime"
 
 
 def normalize_runtime_engine(value: Optional[str]) -> str:

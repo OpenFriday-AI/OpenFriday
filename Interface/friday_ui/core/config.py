@@ -87,7 +87,7 @@ class FridayConfig:
     telemetry_share_usage: bool = False
     telemetry_share_conversations: bool = False
     telemetry_install_id: str = ""
-    runtime_engine: str = "legacy"
+    runtime_engine: str = "runtime"
     excluded_apps: List[str] = field(
         default_factory=lambda: [
             "1password",
@@ -143,8 +143,8 @@ class FridayConfig:
         self.telemetry_install_id = (
             str(self.telemetry_install_id).strip() if self.telemetry_install_id is not None else ""
         )
-        engine = str(self.runtime_engine).strip().lower() if self.runtime_engine is not None else "legacy"
-        self.runtime_engine = engine if engine in ("legacy", "runtime") else "legacy"
+        engine = str(self.runtime_engine).strip().lower() if self.runtime_engine is not None else "runtime"
+        self.runtime_engine = engine if engine in ("legacy", "runtime") else "runtime"
         if isinstance(self.excluded_apps, (list, tuple, set)):
             seen: list[str] = []
             for item in self.excluded_apps:
