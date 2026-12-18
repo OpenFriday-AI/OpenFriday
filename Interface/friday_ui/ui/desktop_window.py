@@ -315,14 +315,17 @@ class DesktopAssistantWindow(AssistantWindow):
             pill._desktop_wired = True  # type: ignore[attr-defined]
         if pill is not None and self._approval_id is not None:
             pill.show_approval(self._approval_id, self.tr("Action requires your approval"))
-        if pill is not None and not self._is_running():
-            pill.set_phase("listening" if self.wave.state == AssistantState.LISTENING else "paused")
+        if not self._is_running():
+            # Always start Friday Mode actively listening (mic on + Listening pill + Pause button).
+            self.set_state(AssistantState.LISTENING)
         self._notify_runtime_ui_mode("friday_mode")
         self.hide()
         return True
 
     def exit_friday_mode(self) -> None:
         """Return from Detached Friday Mode to Docked Sidebar preserving all context/tasks."""
+        if self.wave.state == AssistantState.LISTENING:
+            self.set_state(AssistantState.IDLE)
         self._friday_mode.exit()
         self.show()
         self.raise_()
