@@ -78,6 +78,7 @@ class FridayConfig:
     theme: str = "dark"
     reduced_motion: bool = False
     voice_replies: bool = False
+    friday_output_mode: str = "voice"
     screen_context_always_on: bool = False
     ui_zoom: float = 1.0
     save_local_metrics: bool = False
@@ -127,6 +128,8 @@ class FridayConfig:
         self.theme = self.theme if self.theme in ("dark", "light") else "dark"
         self.reduced_motion = bool(self.reduced_motion)
         self.voice_replies = bool(self.voice_replies)
+        fom = str(self.friday_output_mode).strip().lower() if self.friday_output_mode is not None else "voice"
+        self.friday_output_mode = fom if fom in ("voice", "text") else "voice"
         self.screen_context_always_on = bool(self.screen_context_always_on)
         try:
             self.ui_zoom = round(max(0.75, min(1.75, float(self.ui_zoom))), 2)

@@ -33,6 +33,7 @@ from .policy import (
     RiskClass,
     ToolProposal,
     UntrustedData,
+    scale_coordinate_args,
 )
 from .runtime import FridayRuntime
 
@@ -352,12 +353,23 @@ class ToolExecutor:
         y = proposal.args.get("y")
         if x is None or y is None:
             return None
+        env = self.runtime.state.environment
+        if env.coordinates_valid:
+            scaled_xy = scale_coordinate_args(
+                proposal.tool,
+                {"x": x, "y": y},
+                env.dimensions,
+                env.origin,
+            )
+            px, py = scaled_xy["x"], scaled_xy["y"]
+        else:
+            px, py = x, y
         try:
             ok, msg = binder.validate_action(
                 frame_id=frame_id,
                 window_id=window_id or None,
-                x=int(x),
-                y=int(y),
+                x=int(px),
+                y=int(py),
             )
         except Exception as exc:
             return f"Coordinate binder validation error: {exc}"
@@ -377,6 +389,14 @@ class ToolExecutor:
         if proposal.tool in COORDINATE_GUI_TOOLS:
             for meta_key in _GUI_METADATA_ARGS:
                 exec_args.pop(meta_key, None)
+            env = self.runtime.state.environment
+            if env.coordinates_valid:
+                exec_args = scale_coordinate_args(
+                    proposal.tool,
+                    exec_args,
+                    env.dimensions,
+                    env.origin,
+                )
 
         comp = self.computer
         policy_ctx: Dict[str, Any] = {

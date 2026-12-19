@@ -104,40 +104,63 @@ def _gbnf_escape_literal(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def build_xml_tool_grammar(allowed_tools: Sequence[str]) -> str:
+def build_xml_tool_grammar(
+    allowed_tools: Sequence[str],
+    *,
+    allow_thinking: bool = True,
+    require_tool: bool = False,
+) -> str:
     """Generate a llama.cpp GBNF grammar for plain text or an allowed XML tool call.
 
-    Constrains assistant output (with an optional ``<think>``
-    prefix) to either:
-    - Plain text (containing no ``<`` tag opener), OR
-    - A valid ``<tool_call>`` XML block calling one of ``allowed_tools``:
-      ``<tool_call>\\n<function=ALLOWED_TOOL>\\n(<parameter=...>...</parameter>\\n)*</function>\\n</tool_call>``
+    Parameters
+    ----------
+    allowed_tools:
+        Canonical tool identifiers permitted inside ``<function=...>``.
+    allow_thinking:
+        When True (Docked Mode default), permits an optional ``<think>...</think>``
+        prefix before the tool call or plain-text answer. When False (Friday Mode),
+        strips ``thought-prefix`` so the model emits immediately with zero reasoning
+        preamble.
+    require_tool:
+        When True (Friday Mode default when tools are present), constrains the
+        root production to ``tool-call`` only so the very first generated tokens
+        are always a structured ``<tool_call>`` block.
 
     If ``allowed_tools`` is empty (or contains no valid tool identifiers), the
     returned grammar cleanly constrains output to plain text only.
     """
     tools = _sanitize_tool_names(allowed_tools)
 
-    common_rules = [
+    thinking_rules = [
         'thought-prefix ::= ("<think>" thought-body "</think>" ws '
         '| thought-body "</think>" ws)',
         "thought-body ::= [^<]*",
-        "plain-text ::= [^<]+",
         r"ws ::= [ \t\r\n]*",
     ]
+    plain_text_rule = "plain-text ::= [^<]+"
 
     if not tools:
-        return "\n".join(["root ::= thought-prefix? plain-text", *common_rules]) + "\n"
+        if allow_thinking:
+            return "\n".join(["root ::= thought-prefix? plain-text", *thinking_rules, plain_text_rule]) + "\n"
+        return "\n".join(["root ::= plain-text", plain_text_rule]) + "\n"
 
     tool_alts = " | ".join(f'"{_gbnf_escape_literal(t)}"' for t in tools)
-    rules = [
-        "root ::= thought-prefix? (tool-call | plain-text)",
-        *common_rules,
-        'tool-call ::= "<tool_call>\\n<function=" allowed-tool ">\\n" param-list "</function>\\n</tool_call>"',
-        f"allowed-tool ::= {tool_alts}",
-        "param-list ::= param*",
-        'param ::= "<parameter=" param-name ">" param-value "</parameter>\\n"',
-        "param-name ::= [a-zA-Z_][a-zA-Z0-9_-]*",
-        'param-value ::= ([^<] | "<" [^/])*',
-    ]
+    body_expr = "tool-call" if require_tool else "(tool-call | plain-text)"
+    root_rule = f"root ::= thought-prefix? {body_expr}" if allow_thinking else f"root ::= {body_expr}"
+
+    rules = [root_rule]
+    if allow_thinking:
+        rules.extend(thinking_rules)
+    if not require_tool:
+        rules.append(plain_text_rule)
+    rules.extend(
+        [
+            'tool-call ::= "<tool_call>\\n<function=" allowed-tool ">\\n" param-list "</function>\\n</tool_call>"',
+            f"allowed-tool ::= {tool_alts}",
+            "param-list ::= param*",
+            'param ::= "<parameter=" param-name ">" param-value "</parameter>\\n"',
+            "param-name ::= [a-zA-Z_][a-zA-Z0-9_-]*",
+            'param-value ::= ([^<] | "<" [^/])*',
+        ]
+    )
     return "\n".join(rules) + "\n"

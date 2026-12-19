@@ -73,6 +73,50 @@ COORDINATE_GUI_TOOLS: FrozenSet[str] = frozenset(
     }
 )
 
+NORMALIZED_COORD_SCALE = 1000
+
+
+def scale_normalized_coord(value: int | float, size: int, origin: int = 0) -> int:
+    """Map a normalized [0, 1000] coordinate onto pixel index [origin, origin + size - 1]."""
+    if size <= 1:
+        return int(origin)
+    clamped = max(0.0, min(float(NORMALIZED_COORD_SCALE), float(value)))
+    offset = round(clamped * size / NORMALIZED_COORD_SCALE)
+    offset = min(size - 1, max(0, int(offset)))
+    return int(origin) + offset
+
+
+def scale_coordinate_args(
+    tool: str,
+    args: Dict[str, Any],
+    dimensions: tuple[int, int],
+    origin: tuple[int, int] = (0, 0),
+) -> Dict[str, Any]:
+    """Scale model-emitted 0-1000 normalized GUI coordinates into screen pixels."""
+    if tool not in COORDINATE_GUI_TOOLS and tool != "highlight":
+        return dict(args)
+    try:
+        width, height = int(dimensions[0]), int(dimensions[1])
+        ox, oy = int(origin[0]), int(origin[1])
+    except (TypeError, ValueError, IndexError):
+        return dict(args)
+    if width <= 0 or height <= 0:
+        return dict(args)
+    scaled = dict(args)
+    for x_key in ("x", "to_x"):
+        if x_key in scaled and scaled[x_key] is not None:
+            try:
+                scaled[x_key] = scale_normalized_coord(float(scaled[x_key]), width, ox)
+            except (TypeError, ValueError):
+                pass
+    for y_key in ("y", "to_y"):
+        if y_key in scaled and scaled[y_key] is not None:
+            try:
+                scaled[y_key] = scale_normalized_coord(float(scaled[y_key]), height, oy)
+            except (TypeError, ValueError):
+                pass
+    return scaled
+
 READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
     {
         "find_files",
@@ -87,6 +131,7 @@ READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
         "take_screenshot",
         "gui.observe",
         "wait",
+        "highlight",
     }
 )
 

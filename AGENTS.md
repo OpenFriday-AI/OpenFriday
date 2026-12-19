@@ -24,6 +24,17 @@ Build a delightful, responsive, and private desktop AI assistant that follows th
 
 ---
 
+## 2.5 Skydive Dual-Mode Architecture Invariants (`LFM3-Omni-2B`)
+OpenFriday runs a single local **2B multimodal model (`LFM3-Omni-2B`)** with **no external TTS model**. Preserve these architectural boundaries:
+- **Shared System 0 (Always On · 0 LLM Tokens):** `FridayRuntimeService` shares deterministic reflexes across both modes (`EventBus`, `WorldState`, `PolicyBroker` + `GuiLease`, `AudioService`, `PerceptionService`, `MemoryCore`). Never push deterministic plumbing (VAD, barge-in, frame-diffing, manual mouse takeover) onto the 2B model.
+- **Strictly Isolated Model Contexts:**
+  - **Friday Mode (`friday_mode`, Detached Skydive-Style):** Uses `LiveMotorContextBuilder` + `LiveActionLoop` (`friday_harness/runtime/live_loop.py`). Entering `friday_mode` always starts a **fresh rolling stream context** (never inherits Docked chat history or backend/MCP schemas). Exposes **7 pure desktop tools only** (`ToolRegistry(profile="friday_mode")`: `click` with `button`/`clicks`, `drag`, `scroll`, `type_text`, `press_key` with `+` combos, `highlight`, `wait`). Enforces zero `<think>` via GBNF `root ::= (tool-call | plain-text)`: `<tool_call>` executes immediately; any `plain-text` reply is routed by **Settings → Friday Mode** (`Voice` = native 24 kHz `LiquidCodec` Omni audio; `Text Bubbles` = stacked dark OLED bubbles). **Never inject `output_mode` into the model's prompt** and **do not add a pill toggle** that flips the audio head mid-session.
+  - **Docked Mode (`docked`, Right-Edge Sidebar):** Uses `ContextBuilder` + `TurnRunner` with a persistent 32K agent context, `<think>` enabled, Core-24 (`ToolRegistry(profile="core")`) + Knowledge-4 + MCP (`mcp__*`) + orchestration.
+- **Training Contract Parity:** Keep `ToolRegistry(profile="core" | "friday_mode")`, `DOCKED_MODE_SYSTEM_PROMPT`, and `FRIDAY_MODE_SYSTEM_PROMPT` synced with `../friday-loop-train/scripts/data/v3_harness_contract.py`.
+- **Normalized GUI Coordinates (`0–1000`):** All model-facing GUI coordinate parameters (`click`, `double_click`, `right_click`, `drag` `to_x`/`to_y`, and `highlight`) use resolution-invariant `0–1000` normalized coordinates (`(0,0)` top-left, `(1000,1000)` bottom-right). System 0 deterministically maps them to screen pixels via `scale_coordinate_args()` (`friday_harness/runtime/policy.py`) using `EnvironmentState.dimensions` and `EnvironmentState.origin` inside `ToolExecutor` and `LiveActionLoop` (0 LLM tokens). Keep `../friday-loop-train/scripts/data/v3_harness_contract.py` synced to `0–1000` labels.
+
+---
+
 ## 3. Cross-Platform & CI Engineering Rules
 
 OpenFriday CI runs on `ubuntu-latest`, `macos-latest`, and `windows-latest` (Python 3.10 & 3.11) with `FRIDAY_HEADLESS=1` and `QT_QPA_PLATFORM=offscreen`. All code and tests must respect these platform invariants:

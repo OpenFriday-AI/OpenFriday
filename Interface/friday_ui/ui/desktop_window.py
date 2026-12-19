@@ -318,6 +318,7 @@ class DesktopAssistantWindow(AssistantWindow):
         if not self._is_running():
             # Always start Friday Mode actively listening (mic on + Listening pill + Pause button).
             self.set_state(AssistantState.LISTENING)
+        self._notify_runtime_friday_output_mode(self.config.friday_output_mode)
         self._notify_runtime_ui_mode("friday_mode")
         self.hide()
         return True
@@ -337,6 +338,14 @@ class DesktopAssistantWindow(AssistantWindow):
         if bridge is not None and not self._shutting_down:
             try:
                 bridge.set_ui_mode(ui_mode)
+            except Exception:
+                pass
+
+    def _notify_runtime_friday_output_mode(self, output_mode: str) -> None:
+        bridge = self._runtime_bridge
+        if bridge is not None and not self._shutting_down:
+            try:
+                bridge.set_friday_output_mode(output_mode)
             except Exception:
                 pass
 
@@ -893,6 +902,7 @@ class DesktopAssistantWindow(AssistantWindow):
             wave_style=self.config.wave_style,
             highlights=self.config.hud_enabled,
             reduced_motion=self.config.reduced_motion,
+            friday_output_mode=self.config.friday_output_mode,
             screen_enabled=self._share_screen,
             screen_always_on=self.config.screen_context_always_on and self._screen_context_available,
             save_local_metrics=bool(self.config.save_local_metrics),
@@ -903,6 +913,7 @@ class DesktopAssistantWindow(AssistantWindow):
             ),
             share_logs_and_chats=bool(self.config.telemetry_share_conversations),
         )
+        self._notify_runtime_friday_output_mode(self.config.friday_output_mode)
         reduce_hud_motion = getattr(self.action_hud, "set_reduced_motion", None)
         if callable(reduce_hud_motion):
             reduce_hud_motion(self.config.reduced_motion)
@@ -913,6 +924,12 @@ class DesktopAssistantWindow(AssistantWindow):
             self.set_wave_style(value)
         elif key == "highlights":
             self._on_hud_toggled(bool(value))
+        elif key == "friday_output_mode":
+            mode = "text" if str(value or "").strip().lower() == "text" else "voice"
+            self.config_manager.update(friday_output_mode=mode)
+            if self.desktop is not None:
+                self.desktop.set_preferences(friday_output_mode=mode)
+            self._notify_runtime_friday_output_mode(mode)
         elif key == "screen_context_always_on":
             enabled = bool(value) and self._screen_context_available
             self.config_manager.update(screen_context_always_on=enabled)
@@ -1265,6 +1282,10 @@ class DesktopAssistantWindow(AssistantWindow):
                         )
                         secondary = str(target).strip()[:28] if target else ""
                         self._friday_mode.set_action_caption(primary, secondary)
+                    elif event_type == "friday_response":
+                        resp_text = str(payload_evt.get("text") or "").strip()
+                        if resp_text:
+                            self._friday_mode.set_answer_text(resp_text, streaming=False)
                     elif event_type == "task_finished":
                         self._friday_mode.set_phase("idle")
             if event_task is not None:

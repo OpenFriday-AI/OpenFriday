@@ -323,3 +323,52 @@ def test_friday_mode_no_false_safe_mode_and_resume_after_emergency_stop(qapp, tm
             service.shutdown()
 
     asyncio.run(_run())
+
+
+def test_friday_mode_voice_and_text_setting_syncs_with_runtime(qapp, tmp_path: Path):
+    from friday_bridge.omni_adapter import FakeOmniAdapter
+    from friday_harness.runtime.service import FridayRuntimeService
+    from friday_ui.core.runtime_bridge import RuntimeBridge
+
+    cfg = ConfigManager(config_path=tmp_path / "config_output_mode.json")
+    service = FridayRuntimeService(
+        adapter=FakeOmniAdapter(responses=["ok"]),
+        memory_db_path=tmp_path / "mem.db",
+        enable_knowledge_tools=False,
+    )
+    service.start()
+    bridge = RuntimeBridge(service)
+    win = DesktopAssistantWindow(
+        config_manager=cfg,
+        history_path=tmp_path / "history_output_mode.json",
+        runtime_bridge=bridge,
+    )
+    try:
+        # Defaults to voice across config, Settings segmented control, and runtime service
+        assert win.config.friday_output_mode == "voice"
+        assert win.desktop._friday_output_buttons["voice"].isChecked() is True
+        assert win.desktop._friday_output_buttons["text"].isChecked() is False
+        assert service.friday_output_mode == "voice"
+
+        # Switching in Settings -> Friday Mode updates config + runtime service
+        win.desktop._friday_output_buttons["text"].click()
+        qapp.processEvents()
+        assert win.config.friday_output_mode == "text"
+        assert win.desktop._friday_output_buttons["text"].isChecked() is True
+        assert service.friday_output_mode == "text"
+
+        # Friday Mode pill stays minimal (no output-mode toggle button on pill)
+        assert win.enter_friday_mode() is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+        assert not hasattr(pill, "_output_mode_btn")
+
+        # Switching back to Voice in Settings updates config + runtime service
+        win.desktop._friday_output_buttons["voice"].click()
+        qapp.processEvents()
+        assert win.config.friday_output_mode == "voice"
+        assert service.friday_output_mode == "voice"
+    finally:
+        win.shutdown_workers()
+        win.close()
+        service.shutdown()

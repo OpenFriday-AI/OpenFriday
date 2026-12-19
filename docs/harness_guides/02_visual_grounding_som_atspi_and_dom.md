@@ -13,7 +13,7 @@
 In `logs/live_probes/task_02_spotify_speak_now_iter2/probe_result.json`, `DesktopGUI` had Spotify Web open on screen, took 5 screenshots, and spent 98 seconds / 22,046 tokens clicking raw coordinates `(792, 293)` until hitting `"Retry budget exceeded without a valid unblocked action"`.
 
 **Root Cause:**
-- `LFM3-Omni-2B` is a 2B multimodal model. Asking it to regress exact `(x, y)` pixel coordinates on a dense 1024×576 desktop screenshot has very low precision.
+- `LFM3-Omni-2B` is a 2B multimodal model. Asking it to regress exact `(x, y)` pixel coordinates on a dense desktop screenshot (historically a `1024×576` scaled canvas in that legacy probe) has very low precision. Under OpenFriday's current contract, all model-facing GUI coordinates use resolution-invariant `0–1000` normalized coordinates (see `AGENTS.md` §2.5).
 - `friday_harness/` currently has **zero** accessibility-tree inspection, **zero** OCR element detection, and **zero** Set-of-Marks (SoM) visual tagging.
 - In `friday_harness/media.py`, `open_spotify`, `play_podcast`, and `play_ambient_sound` only open a search URL (`https://open.spotify.com/search/...`) without attempting MPRIS/D-Bus playback control or direct URI resolution.
 
@@ -47,7 +47,8 @@ class UIElement:
     role: str                     # "button" | "text_input" | "link" | "tab" | "menu_item" | "text"
     name: str                     # Accessible label or OCR text (cleaned, <= 60 chars)
     bbox_physical: Tuple[int, int, int, int]  # (x1, y1, x2, y2) in physical screen pixels
-    bbox_model: Tuple[int, int, int, int]     # (x1, y1, x2, y2) in scaled model canvas (e.g. 1024x576)
+    bbox_model: Tuple[int, int, int, int]     # Legacy: (x1, y1, x2, y2) on historical 1024x576 model canvas;
+                                              # current model-facing coordinates are normalized 0–1000
     source: str                   # "atspi" | "ocr" | "cv"
     focused: bool = False
     enabled: bool = True
@@ -57,6 +58,8 @@ class UIElement:
         x1, y1, x2, y2 = self.bbox_model
         return ((x1 + x2) // 2, (y1 + y2) // 2)
 ```
+
+> **Current Coordinate Contract (`0–1000` Normalized):** All model-facing GUI coordinate parameters (`click`, `double_click`, `right_click`, `drag` `to_x`/`to_y`, and `highlight`) use resolution-invariant `0–1000` normalized coordinates with `(0, 0)` at top-left and `(1000, 1000)` at bottom-right. System 0 deterministically maps them to physical screen pixels via `scale_coordinate_args()` (`friday_harness/runtime/policy.py`, using `EnvironmentState.dimensions` and `EnvironmentState.origin` in `ToolExecutor` and `LiveActionLoop`, 0 LLM tokens). The `1024×576` `bbox_model` canvas shown above is legacy/historical.
 
 #### Tier A: Linux AT-SPI2 Provider (`_collect_atspi_elements`)
 - Import `pyatspi` (or `gi.repository.Atspi`) lazily inside `try/except ImportError` so headless/macOS/Windows environments never crash.
@@ -88,12 +91,12 @@ class UIElement:
 
 ### 2.2 New Element-ID Actions in `FridayComputer` & `ActionParser`
 
-Add ID-grounded actions alongside raw `(x, y)` fallback:
-- `click_element(id: int)` — looks up `id` in the current step's `ScreenGrounder` element map, converts `center_model` via `display.model_to_physical`, and clicks it. Emits the target `bbox_physical` on the UI event bus (which directly feeds the planned `ActionHudOverlay` bounding-box highlight in `pending.md`!).
+Add ID-grounded actions alongside normalized `(x, y)` fallback:
+- `click_element(id: int)` — looks up `id` in the current step's `ScreenGrounder` element map and clicks `element.bbox_physical` center directly (avoiding double-rounding; legacy `1024×576` `center_model` → `display.model_to_physical` conversion is historical). Emits the target `bbox_physical` on the UI event bus (which directly feeds the planned `ActionHudOverlay` bounding-box highlight in `pending.md`!).
 - `double_click_element(id: int)` — same with double-click.
 - `type_into_element(id: int, text: str, enter: bool = False)` — atomic click-to-focus + type + optional Enter. Eliminates the 2-turn "click field → wait → type" failure mode completely!
 
-Keep raw `click(x, y)` available ONLY as a fallback when no element ID matches (e.g., clicking an unlabeled icon).
+Keep raw `click(x, y)` (in `0–1000` normalized coordinates, scaled to screen pixels by `scale_coordinate_args()` in `friday_harness/runtime/policy.py`) available ONLY as a fallback when no element ID matches (e.g., clicking an unlabeled icon).
 
 ### 2.3 Browser DOM Grounding Bridge (`friday_harness/browser_dom.py`, Optional Progressive Enhancement)
 
@@ -137,7 +140,7 @@ Before falling back to visual Spotify clicking:
 
 - **Headless / Test Environment Safety:** When `OsController.is_headless()` is `True` or `capture_fn` is a synthetic mock (as in `scripts/daily_desktop_env.py`), AT-SPI2 must return `[]` immediately without hanging, and OCR should only run when `grounding_mode == "som"`.
 - **Latency Budget:** AT-SPI2 + SoM annotation MUST complete in `< 350 ms` per step. Enforce a hard timeout on AT-SPI2 traversal and downscale before OCR if needed.
-- **Coordinate Accuracy:** Always transform AT-SPI2 physical coordinates through `display.physical_to_model` for the SoM overlay, and click using `element.bbox_physical` center directly (avoiding double-rounding error).
+- **Coordinate Accuracy:** All model-facing GUI coordinates use the `0–1000` normalized contract (`(0, 0)` top-left, `(1000, 1000)` bottom-right), scaled deterministically to screen pixels by System 0 via `scale_coordinate_args()` in `friday_harness/runtime/policy.py` (0 LLM tokens). For SoM actions, click using `element.bbox_physical` center directly to avoid double-rounding error; transforming AT-SPI2 physical coordinates onto a `1024×576` `bbox_model` canvas via `display.physical_to_model` is legacy/historical.
 - **Privacy / Secret Redaction:** Redact any password-field text (`ROLE_PASSWORD_TEXT`) from `UIElement.name` before sending to the VLM or ledger.
 
 ---

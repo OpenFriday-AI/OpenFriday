@@ -1,0 +1,189 @@
+"""Tests for Dual-Mode Specialist Contracts: Friday Mode (`friday_mode`) vs Docked Mode (`docked`)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import List
+from unittest.mock import MagicMock
+
+from friday_bridge.omni_adapter import FakeOmniAdapter, TurnInputs
+from friday_harness.computer import FridayComputer
+from friday_harness.grammars import build_xml_tool_grammar
+from friday_harness.runtime import (
+    DOCKED_MODE_SYSTEM_PROMPT,
+    FRIDAY_MODE_SYSTEM_PROMPT,
+    FridayRuntimeService,
+    LiveMotorContextBuilder,
+)
+from friday_harness.tool_registry import FRIDAY_MODE_TOOL_NAMES, ToolRegistry
+
+
+def test_grammar_friday_mode_zero_thinking_tool_or_plain_text() -> None:
+    grammar = build_xml_tool_grammar(
+        FRIDAY_MODE_TOOL_NAMES,
+        allow_thinking=False,
+        require_tool=False,
+    )
+    assert "root ::= (tool-call | plain-text)" in grammar
+    assert "thought-prefix" not in grammar
+    assert "plain-text ::= [^<]+" in grammar
+    for tool in ("click", "drag", "scroll", "type_text", "press_key", "highlight", "wait"):
+        assert f'"{tool}"' in grammar
+
+    strict_grammar = build_xml_tool_grammar(
+        FRIDAY_MODE_TOOL_NAMES,
+        allow_thinking=False,
+        require_tool=True,
+    )
+    assert "root ::= tool-call" in strict_grammar
+    assert "plain-text" not in strict_grammar
+
+
+def test_friday_mode_tool_registry_profile_is_7_pure_desktop_tools() -> None:
+    reg = ToolRegistry(profile="friday_mode")
+    names = set(reg.list_names())
+    assert names == set(FRIDAY_MODE_TOOL_NAMES)
+    assert len(names) == 7
+    for forbidden in (
+        "bash",
+        "read_file",
+        "edit_file",
+        "take_screenshot",
+        "web_search",
+        "hotkey",
+        "double_click",
+        "right_click",
+        "speak",
+        "respond",
+    ):
+        assert forbidden not in names
+
+    click_props = reg.get("click").parameters["properties"]
+    assert "button" in click_props
+    assert "clicks" in click_props
+
+
+def test_press_key_handles_single_key_and_plus_combos() -> None:
+    comp = object.__new__(FridayComputer)
+    comp.keyboard = MagicMock()
+
+    res_single = comp.press_key("enter")
+    assert res_single["success"] is True
+    comp.keyboard.press.assert_called_once_with("enter")
+    comp.keyboard.hotkey.assert_not_called()
+
+    comp.keyboard.reset_mock()
+    res_combo = comp.press_key("ctrl+shift+p")
+    assert res_combo["success"] is True
+    assert res_combo["keys"] == ["ctrl", "shift", "p"]
+    comp.keyboard.hotkey.assert_called_once_with("ctrl", "shift", "p")
+    comp.keyboard.press.assert_not_called()
+
+
+def test_live_motor_context_builder_isolates_context_and_has_no_output_mode_hint() -> None:
+    builder = LiveMotorContextBuilder()
+    inputs = builder.build(
+        text="Click the play button",
+        recent_actions=["click(x=10, y=20) -> ok", "type_text(text='hi') -> ok"],
+        frame={"app_name": "Firefox", "window_title": "YouTube", "frame_id": "f7", "dimensions": (1280, 720)},
+        user_speaking=False,
+    )
+    assert FRIDAY_MODE_SYSTEM_PROMPT in inputs.system_prompt
+    assert DOCKED_MODE_SYSTEM_PROMPT not in inputs.system_prompt
+    assert "output_mode" not in inputs.system_prompt
+    assert "output=voice" not in inputs.system_prompt
+    assert "output=text" not in inputs.system_prompt
+    assert "app=Firefox" in inputs.system_prompt
+    assert "frame=f7 (1280x720)" in inputs.system_prompt
+    assert "Recent actions:" in inputs.text
+    assert "Click the play button" in inputs.text
+    assert inputs.grammar is not None
+    assert "root ::= (tool-call | plain-text)" in inputs.grammar
+    assert "thought-prefix" not in inputs.grammar
+    assert inputs.metadata["context_mode"] == "friday_mode"
+    assert inputs.metadata["memory_ids"] == []
+    assert set(inputs.metadata["selected_tools"]) == set(FRIDAY_MODE_TOOL_NAMES)
+
+
+class _RecordingAdapter(FakeOmniAdapter):
+    """FakeOmniAdapter that records received TurnInputs and emits scripted replies."""
+
+    def __init__(self, responses: List[str]) -> None:
+        super().__init__(responses=responses)
+        self.received_inputs: List[TurnInputs] = []
+
+    async def generate(self, session, inputs: TurnInputs, **kwargs):
+        self.received_inputs.append(inputs)
+        async for chunk in super().generate(session, inputs, **kwargs):
+            yield chunk
+
+
+def test_service_routes_docked_and_friday_mode_with_direct_plain_text_replies(tmp_path: Path) -> None:
+    async def _run() -> None:
+        adapter = _RecordingAdapter(
+            responses=[
+                "Docked answer from TurnRunner.",
+                "<tool_call>\n<function=highlight>\n<parameter=x>320</parameter>\n<parameter=y>240</parameter>\n<parameter=label>Settings</parameter>\n</function>\n</tool_call>",
+                "Still required:\nCity and start date\n\nWhat should I enter?",
+                "All set!",
+            ]
+        )
+        events: List[dict] = []
+        svc = FridayRuntimeService(
+            adapter=adapter,
+            memory_db_path=tmp_path / "mem.db",
+            enable_knowledge_tools=False,
+            on_agent_event=lambda e: events.append(e),
+        )
+        svc.start()
+        try:
+            # 1. Docked mode uses TurnRunner + ContextBuilder
+            res_docked = await svc.submit_text("Docked question about my files")
+            assert res_docked["status"] == "completed"
+            assert res_docked["text"] == "Docked answer from TurnRunner."
+            assert adapter.received_inputs[0].metadata["context_mode"] == "docked"
+            assert DOCKED_MODE_SYSTEM_PROMPT in adapter.received_inputs[0].system_prompt
+
+            # 2. Switch to Friday Mode -> fresh isolated rolling context + LiveActionLoop
+            await svc.set_ui_mode("friday_mode")
+            res_hl = await svc.submit_text("Where is settings?")
+            assert res_hl["status"] == "completed"
+            assert res_hl["text"] == "Settings"
+            assert adapter.received_inputs[1].metadata["context_mode"] == "friday_mode"
+            assert FRIDAY_MODE_SYSTEM_PROMPT in adapter.received_inputs[1].system_prompt
+            # Docked history must NOT bleed into Friday Mode context
+            assert "Docked question about my files" not in adapter.received_inputs[1].text
+            assert "Docked answer from TurnRunner." not in adapter.received_inputs[1].text
+            assert any(e.get("event_type") == "tool_intent_started" and e["payload"]["tool"] == "highlight" for e in events)
+            assert any(e.get("event_type") == "hud_highlight" and e["payload"]["x"] == 320 for e in events)
+
+            # 3. Settings Text Mode: non-tool plain-text reply goes straight to stacked OLED bubbles
+            assert svc.set_friday_output_mode("text") == "text"
+            res_text = await svc.submit_text("Check the form", request_speech_out=True)
+            assert res_text["status"] == "completed"
+            assert adapter.received_inputs[2].request_speech_out is False
+            assert "output_mode" not in adapter.received_inputs[2].system_prompt
+            assert "highlight(" in adapter.received_inputs[2].text
+            resp_events = [e["payload"] for e in events if e.get("event_type") == "friday_response"]
+            assert resp_events[-1]["output_mode"] == "text"
+            assert resp_events[-1]["bubbles"] == ["Still required:\nCity and start date", "What should I enter?"]
+
+            # 4. Settings Voice Mode: non-tool plain-text reply enables native Omni speech_out
+            assert svc.set_friday_output_mode("voice") == "voice"
+            res_voice = await svc.submit_text("Thanks", request_speech_out=True)
+            assert res_voice["status"] == "completed"
+            assert res_voice["text"] == "All set!"
+            assert adapter.received_inputs[3].request_speech_out is True
+            resp_events = [e["payload"] for e in events if e.get("event_type") == "friday_response"]
+            assert resp_events[-1]["output_mode"] == "voice"
+            assert resp_events[-1]["bubbles"] == ["All set!"]
+
+            # 5. Re-entering Friday Mode resets the rolling motor buffer
+            await svc.set_ui_mode("docked")
+            await svc.set_ui_mode("friday_mode")
+            assert svc.live_action_loop.recent_actions == []
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())

@@ -42,8 +42,13 @@ from friday_harness.updater import (
     verify_manifest_signature,
 )
 
-from .context import ContextBuilder, estimate_tokens
+from .context import (
+    ContextBuilder,
+    LiveMotorContextBuilder,
+    estimate_tokens,
+)
 from .events import EventPriority, RuntimeEvent
+from .live_loop import LiveActionLoop
 from .perception_service import PerceptionService
 from .policy import (
     PolicyBroker,
@@ -130,6 +135,7 @@ class FridayRuntimeService:
         enable_knowledge_tools: bool = True,
         computer: Optional[Any] = None,
         sandbox_config: Optional[SandboxConfig] = None,
+        docked_planning: str = "auto",
         max_turn_steps: int = TurnRunner.DEFAULT_MAX_STEPS,
         max_turn_retries: int = TurnRunner.DEFAULT_MAX_RETRIES,
         turn_deadline_sec: float = TurnRunner.DEFAULT_DEADLINE_SEC,
@@ -202,6 +208,10 @@ class FridayRuntimeService:
             system_contract=system_contract,
             max_memory_items=self.memory_retrieval_limit,
         )
+        self.friday_mode_registry = ToolRegistry(profile="friday_mode")
+        self.live_context_builder = LiveMotorContextBuilder(
+            registry=self.friday_mode_registry,
+        )
 
         self.perception = PerceptionService(
             runtime=self.runtime,
@@ -231,9 +241,15 @@ class FridayRuntimeService:
             runtime=self.runtime,
             context_builder=self.context_builder,
             tool_executor=self.tool_executor,
+            planning=docked_planning,
             max_steps=max_turn_steps,
             max_retries=max_turn_retries,
             deadline_sec=turn_deadline_sec,
+        )
+        self.live_action_loop = LiveActionLoop(
+            runtime=self.runtime,
+            context_builder=self.live_context_builder,
+            tool_executor=self.tool_executor,
         )
 
         self.capabilities: Optional[CapabilityMatrix] = None
@@ -241,6 +257,7 @@ class FridayRuntimeService:
         self.recovered_tasks: List[TaskRecord] = []
         self.degraded_capabilities: List[str] = []
         self.screen_capture_enabled: bool = False
+        self.friday_output_mode: str = "voice"  # System-0 presentation toggle: "voice" | "text"
         self.last_answer: Optional[Dict[str, Any]] = None
 
         self._callbacks: Dict[str, Callable[..., Any]] = {}
@@ -720,6 +737,19 @@ class FridayRuntimeService:
     async def set_ui_mode(self, ui_mode: str) -> WorldState:
         return await self._run_on_loop(self._set_ui_mode_impl, ui_mode)
 
+    def set_friday_output_mode(self, output_mode: str) -> str:
+        """
+        Toggle Friday Mode presentation between `'voice'` and `'text'`.
+
+        Strictly a System-0 runtime/UI routing flag—never injected into the
+        model's context window or system prompt.
+        """
+        norm = str(output_mode or "").strip().lower()
+        if norm not in ("voice", "text"):
+            raise ValueError(f"Unsupported Friday output mode: {output_mode!r}. Expected 'voice' or 'text'.")
+        self.friday_output_mode = norm
+        return self.friday_output_mode
+
     async def set_screen_capture(self, enabled: bool) -> WorldState:
         return await self._run_on_loop(self._set_screen_capture_impl, enabled)
 
@@ -752,7 +782,10 @@ class FridayRuntimeService:
     # ------------------------------------------------------------------
 
     async def _set_ui_mode_impl(self, ui_mode: str) -> WorldState:
-        return await self.runtime.switch_ui_mode(ui_mode)
+        state = await self.runtime.switch_ui_mode(ui_mode)
+        if state.ui_mode == "friday_mode":
+            self.live_action_loop.reset_session()
+        return state
 
     async def _set_mode_impl(self, mode: str) -> WorldState:
         return await self.runtime.emit(
@@ -964,24 +997,73 @@ class FridayRuntimeService:
                     },
                 )
 
+            def _emit_tool_intent(tool_name: str) -> None:
+                self._notify(
+                    "agent_event",
+                    {
+                        "event_type": "tool_intent_started",
+                        "task_id": task_id,
+                        "payload": {"tool": tool_name},
+                    },
+                )
+
+            def _emit_highlight(payload: Dict[str, Any]) -> None:
+                self._notify(
+                    "agent_event",
+                    {
+                        "event_type": "hud_highlight",
+                        "task_id": task_id,
+                        "payload": dict(payload or {}),
+                    },
+                )
+
+            def _emit_friday_response(payload: Dict[str, Any]) -> None:
+                self._notify(
+                    "agent_event",
+                    {
+                        "event_type": "friday_response",
+                        "task_id": task_id,
+                        "payload": dict(payload or {}),
+                    },
+                )
+
             current = asyncio.current_task()
             self._active_turn_task = current
             try:
-                turn_res = await self.turn_runner.run(
-                    task_id=task_id,
-                    text=clean_text,
-                    history=self._history[-self.max_history_turns :],
-                    tool_names=self.tool_names,
-                    audio_16k_pcm=audio_16k_pcm,
-                    audio_path=audio_path,
-                    image_path=image_path,
-                    image_base64=image_base64,
-                    max_new_tokens=max_new_tokens,
-                    request_speech_out=speech_out,
-                    metadata=meta,
-                    on_token=_emit_token,
-                    on_audio=_emit_audio,
-                )
+                if self.runtime.state.ui_mode == "friday_mode":
+                    turn_res = await self.live_action_loop.run(
+                        task_id=task_id,
+                        text=clean_text,
+                        audio_16k_pcm=audio_16k_pcm,
+                        audio_path=audio_path,
+                        image_path=image_path,
+                        image_base64=image_base64,
+                        max_new_tokens=min(max_new_tokens, LiveMotorContextBuilder.DEFAULT_MAX_NEW_TOKENS),
+                        request_speech_out=speech_out,
+                        output_mode=self.friday_output_mode,
+                        metadata=meta,
+                        on_token=_emit_token,
+                        on_audio=_emit_audio,
+                        on_tool_intent=_emit_tool_intent,
+                        on_highlight=_emit_highlight,
+                        on_response=_emit_friday_response,
+                    )
+                else:
+                    turn_res = await self.turn_runner.run(
+                        task_id=task_id,
+                        text=clean_text,
+                        history=self._history[-self.max_history_turns :],
+                        tool_names=self.tool_names,
+                        audio_16k_pcm=audio_16k_pcm,
+                        audio_path=audio_path,
+                        image_path=image_path,
+                        image_base64=image_base64,
+                        max_new_tokens=max_new_tokens,
+                        request_speech_out=speech_out,
+                        metadata=meta,
+                        on_token=_emit_token,
+                        on_audio=_emit_audio,
+                    )
             except asyncio.CancelledError:
                 raise
             finally:

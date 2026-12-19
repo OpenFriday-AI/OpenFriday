@@ -308,7 +308,7 @@ class AgentProxy:
                 "success": False,
                 "action": "click",
                 "target": desc,
-                "error": f"click('{desc}') needs (x, y) pixel coordinates visible in the screenshot."
+                "error": f"click('{desc}') needs normalized (0-1000) (x, y) coordinates visible in the screenshot."
             }
         return self._computer.click(x=None, y=None, button=button, clicks=clicks)
 

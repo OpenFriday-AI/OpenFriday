@@ -229,6 +229,13 @@ class RuntimeBridge(QObject):
         except Exception as exc:
             self.runtime_error.emit(str(exc))
 
+    @pyqtSlot(str)
+    def set_friday_output_mode(self, output_mode: str) -> None:
+        try:
+            self._service.set_friday_output_mode(str(output_mode or "voice"))
+        except Exception as exc:
+            self.runtime_error.emit(str(exc))
+
     @pyqtSlot(bool)
     def set_screen_capture(self, enabled: bool) -> None:
         try:

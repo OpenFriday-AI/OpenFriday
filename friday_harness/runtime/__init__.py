@@ -1,5 +1,11 @@
 """OpenFriday Persistent Autonomous Runtime (Phase 1C)."""
 
+from .context import (
+    DOCKED_MODE_SYSTEM_PROMPT,
+    FRIDAY_MODE_SYSTEM_PROMPT,
+    ContextBuilder,
+    LiveMotorContextBuilder,
+)
 from .events import (
     COALESCED_EVENT_KINDS,
     CORE_EVENT_KINDS,
@@ -8,6 +14,7 @@ from .events import (
     RuntimeEvent,
     RuntimeEventBus,
 )
+from .live_loop import LiveActionLoop
 from .memory import MemoryCore, MemoryRecord, SensoryItem, SensoryRingBuffer
 from .perception_service import PerceptionService
 from .policy import (
@@ -44,12 +51,17 @@ __all__ = [
     "COALESCED_EVENT_KINDS",
     "CORE_EVENT_KINDS",
     "CognitionState",
+    "ContextBuilder",
+    "DOCKED_MODE_SYSTEM_PROMPT",
     "EnvironmentState",
     "EventPriority",
+    "FRIDAY_MODE_SYSTEM_PROMPT",
     "FridayRuntime",
     "FridayRuntimeService",
     "GuiLease",
     "InvalidStateTransitionError",
+    "LiveActionLoop",
+    "LiveMotorContextBuilder",
     "MemoryCore",
     "MemoryRecord",
     "NEVER_DROP_EVENT_KINDS",

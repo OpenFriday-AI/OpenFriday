@@ -1892,7 +1892,11 @@ class FridayComputer:
         return self.display.capture(return_format=return_format)
 
     def move(self, x: int, y: int, smooth: bool = True) -> Tuple[int, int]:
-        """Moves cursor to (x, y) model coordinates (translated to physical pixels)."""
+        """Moves cursor to (x, y) in downscaled `display.model_resolution` coordinates.
+
+        For model-emitted `0–1000` normalized coordinates, System 0 maps them to
+        screen pixels via `scale_coordinate_args()` in `friday_harness/runtime/policy.py`.
+        """
         return self.mouse.move(x=x, y=y, smooth=smooth, from_model_coords=True)
 
     def click(
@@ -1902,7 +1906,11 @@ class FridayComputer:
         button: str = "left",
         clicks: int = 1,
     ) -> Dict[str, Any]:
-        """Clicks at (x, y) coordinates from the model's downscaled image."""
+        """Clicks at (x, y) in downscaled `display.model_resolution` coordinates.
+
+        Model-emitted `0–1000` normalized coordinates are scaled to screen pixels
+        upstream by System 0 (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
+        """
         phys_coords = None
         if x is not None and y is not None and self.display:
             phys_coords = self.display.model_to_physical(x, y)
@@ -1917,7 +1925,11 @@ class FridayComputer:
         }
 
     def double_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict[str, Any]:
-        """Double clicks at (x, y)."""
+        """Double clicks at (x, y) in downscaled `display.model_resolution` coordinates.
+
+        Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
+        (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
+        """
         phys_coords = None
         if x is not None and y is not None and self.display:
             phys_coords = self.display.model_to_physical(x, y)
@@ -1930,7 +1942,11 @@ class FridayComputer:
         }
 
     def right_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict[str, Any]:
-        """Right clicks at (x, y)."""
+        """Right clicks at (x, y) in downscaled `display.model_resolution` coordinates.
+
+        Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
+        (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
+        """
         phys_coords = None
         if x is not None and y is not None and self.display:
             phys_coords = self.display.model_to_physical(x, y)
@@ -2041,7 +2057,11 @@ class FridayComputer:
         }
 
     def drag(self, to_x: int, to_y: int, button: str = "left") -> Dict[str, Any]:
-        """Drags mouse to (to_x, to_y) model coordinates."""
+        """Drags mouse to (to_x, to_y) in downscaled `display.model_resolution` coordinates.
+
+        Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
+        (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
+        """
         phys_coords = self.display.model_to_physical(to_x, to_y) if self.display else (to_x, to_y)
         self.mouse.drag(to_x=to_x, to_y=to_y, button=button, from_model_coords=True)
         return {
@@ -2078,9 +2098,15 @@ class FridayComputer:
         }
 
     def press_key(self, key: str) -> Dict[str, Any]:
-        """Presses a single key (e.g. 'enter', 'tab', 'esc')."""
-        self.keyboard.press(key)
-        return {"success": True, "action": "press_key", "key": key}
+        """Presses a single key (e.g. 'enter', 'esc') or a '+'-joined combo (e.g. 'ctrl+s')."""
+        raw = str(key or "").strip()
+        if "+" in raw and len(raw) > 1:
+            parts = [p.strip() for p in raw.split("+") if p.strip()]
+            if len(parts) > 1:
+                self.keyboard.hotkey(*parts)
+                return {"success": True, "action": "press_key", "key": raw, "keys": parts}
+        self.keyboard.press(raw)
+        return {"success": True, "action": "press_key", "key": raw}
 
     def hotkey(self, *keys: str) -> Dict[str, Any]:
         """Triggers a shortcut (e.g. 'ctrl', 'c' or 'command', 'space')."""

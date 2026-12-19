@@ -148,3 +148,6 @@ OSWorld-V2/
 models/*
 !models/README.md
 lfm3_inference_engines/bin/
+
+# Timestamped local benchmark reports
+/benchmark_results/

@@ -367,7 +367,7 @@ def test_schema_v2_fields_and_runtime_collector_snapshot() -> None:
     assert "alice" not in json.dumps(body)
 
 
-def test_runtime_and_knowledge_tools_wire_v2_telemetry() -> None:
+def test_runtime_and_knowledge_tools_wire_v2_telemetry(tmp_path: Path) -> None:
     import asyncio
     from friday_bridge.omni_adapter import FakeOmniAdapter, TurnInputs
     from friday_harness.knowledge_tools import register_knowledge_tools
@@ -376,7 +376,11 @@ def test_runtime_and_knowledge_tools_wire_v2_telemetry() -> None:
 
     async def _run() -> None:
         adapter = FakeOmniAdapter(responses=["Done!"], token_delay_sec=0.0)
-        rt = FridayRuntime(adapter=adapter, tool_profile="core")
+        rt = FridayRuntime(
+            adapter=adapter,
+            tool_profile="core",
+            memory_db_path=tmp_path / "telemetry_mem.db",
+        )
         await rt.start()
         await rt.switch_ui_mode("friday_mode")
         await rt.run_turn(TurnInputs(text="hello"), loop_depth=2)

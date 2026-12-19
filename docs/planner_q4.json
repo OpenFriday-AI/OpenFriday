@@ -1,0 +1,463 @@
+{
+  "model": "LFM3-Omni-2B-Q4_K_M",
+  "threads": 4,
+  "build": 12032,
+  "seed": 42,
+  "temperature": 0,
+  "max_new_tokens": 96,
+  "cases": {
+    "music": "Play Michael Jackson on Spotify.",
+    "running": "Spotify is already open. Play Michael Jackson on Spotify.",
+    "simple": "Open Calculator.",
+    "notes": "Read notes.txt and summarize it in one sentence.",
+    "missing": "Play it on Spotify. There is no prior conversation.",
+    "mixed": "Search the web for the weather in San Jose, Costa Rica, then save the forecast to weather.txt."
+  },
+  "direct": {
+    "case": "music",
+    "tool": "open_app",
+    "app_name": "spotify",
+    "wall_s": 28.259,
+    "prompt_tokens": 1947
+  },
+  "bare": [
+    {
+      "profile": "plain",
+      "case": "music",
+      "answer": "DIRECT",
+      "wall_s": 2.346,
+      "prompt_tokens": 75,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "music",
+      "answer": "[\"desktop: apps & GUI\", \"workspace: files & code\", \"research: web & synthesis\"]",
+      "wall_s": 4.244,
+      "prompt_tokens": 103,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "music",
+      "answer": "[\"apps: launch Spotify\", \"gui: play Michael Jackson's track\"]",
+      "wall_s": 3.645,
+      "prompt_tokens": 112,
+      "passed": true
+    },
+    {
+      "profile": "three",
+      "case": "running",
+      "answer": "[\"desktop: apps & GUI] desktop = apps & GUI, workspace = files & code, research = web & synthesis, play_mic\", \"desktop: apps & GUI, play_mic: Spotify, play_mic: Michael Jackson, play_mic: Spotify\"]",
+      "wall_s": 6.642,
+      "prompt_tokens": 110,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "running",
+      "answer": "[\"apps: launch Spotify\", \"gui: play Michael Jackson on Spotify\"]",
+      "wall_s": 4.052,
+      "prompt_tokens": 119,
+      "passed": false
+    },
+    {
+      "profile": "plain",
+      "case": "running",
+      "answer": "[\"}] Spotify is already open. Play Michael Jackson on Spotify. [END] [END] [END] [END] [END] [END]\",\"Spotify is already open. Play Michael Jackson on Spotify.\",\"Spotify is already open. Play Michael Jackson on Spotify.\",\"Spotify is already open. Play Michael Jackson on Spotify.\"]",
+      "wall_s": 7.998,
+      "prompt_tokens": 82,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "simple",
+      "answer": "[\"apps: launch Calculator]\", \"gui: operate Calculator\"]",
+      "wall_s": 3.762,
+      "prompt_tokens": 109,
+      "passed": false
+    },
+    {
+      "profile": "plain",
+      "case": "simple",
+      "answer": "[\"launch Calculator app] [open Calculator] [type 123] [press Enter] [result: 123] [close Calculat]\", \" \"]",
+      "wall_s": 4.774,
+      "prompt_tokens": 72,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "simple",
+      "answer": "DIRECT",
+      "wall_s": 3.194,
+      "prompt_tokens": 100,
+      "passed": true
+    },
+    {
+      "profile": "plain",
+      "case": "notes",
+      "answer": "DIRECT",
+      "wall_s": 2.803,
+      "prompt_tokens": 78,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "notes",
+      "answer": "ASK",
+      "wall_s": 2.732,
+      "prompt_tokens": 106,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "notes",
+      "answer": "[\"apps: launch notes.txt\", \"files: read and summarize the content in one sentence\"]",
+      "wall_s": 3.779,
+      "prompt_tokens": 115,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "missing",
+      "answer": "[\"desktop: apps & GUI] desktop = apps & GUI, workspace = files & code, research = web & synthesis] desktop:\", \"desktop: apps & GUI, workspace: files & code, research: web & synthesis\"]",
+      "wall_s": 6.15,
+      "prompt_tokens": 108,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "missing",
+      "answer": "[\"apps: launch Spotify\", \"gui: play a song\"]",
+      "wall_s": 3.637,
+      "prompt_tokens": 117,
+      "passed": false
+    },
+    {
+      "profile": "plain",
+      "case": "missing",
+      "answer": "DIRECT",
+      "wall_s": 2.637,
+      "prompt_tokens": 80,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "mixed",
+      "answer": "[\"apps: launch web\", \"web: search weather in San Jose, Costa Rica\", \"files: save forecast to weather.txt\"]",
+      "wall_s": 4.536,
+      "prompt_tokens": 126,
+      "passed": false
+    },
+    {
+      "profile": "plain",
+      "case": "mixed",
+      "answer": "[\"}]search the web for the weather in San Jose, Costa Rica, then save the forecast to weather.txt.\",\"type: web search\",\"url: https://www.weather.com/weather/weatherforecast/San-Jose-Costa-Rica\"]",
+      "wall_s": 6.092,
+      "prompt_tokens": 89,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "mixed",
+      "answer": "[\"desktop: apps & GUI\", \"workspace: files & code\", \"research: web & synthesis\", \"desktop: apps & GUI; workspace: files & code; research: web & synthesis; desktop: apps & GUI; workspace: \"]",
+      "wall_s": 6.517,
+      "prompt_tokens": 117,
+      "passed": false
+    }
+  ],
+  "guided": [
+    {
+      "profile": "plain",
+      "case": "music",
+      "answer": "DIRECT",
+      "wall_s": 3.382,
+      "prompt_tokens": 122,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "music",
+      "answer": "DIRECT",
+      "wall_s": 3.35,
+      "prompt_tokens": 157,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "music",
+      "answer": "DIRECT",
+      "wall_s": 3.504,
+      "prompt_tokens": 166,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "running",
+      "answer": "DIRECT",
+      "wall_s": 3.682,
+      "prompt_tokens": 164,
+      "passed": true
+    },
+    {
+      "profile": "six",
+      "case": "running",
+      "answer": "DIRECT",
+      "wall_s": 3.452,
+      "prompt_tokens": 173,
+      "passed": true
+    },
+    {
+      "profile": "plain",
+      "case": "running",
+      "answer": "DIRECT",
+      "wall_s": 2.923,
+      "prompt_tokens": 129,
+      "passed": true
+    },
+    {
+      "profile": "six",
+      "case": "simple",
+      "answer": "DIRECT",
+      "wall_s": 3.423,
+      "prompt_tokens": 163,
+      "passed": true
+    },
+    {
+      "profile": "plain",
+      "case": "simple",
+      "answer": "DIRECT",
+      "wall_s": 3.29,
+      "prompt_tokens": 119,
+      "passed": true
+    },
+    {
+      "profile": "three",
+      "case": "simple",
+      "answer": "DIRECT",
+      "wall_s": 3.373,
+      "prompt_tokens": 154,
+      "passed": true
+    },
+    {
+      "profile": "plain",
+      "case": "notes",
+      "answer": "DIRECT",
+      "wall_s": 3.204,
+      "prompt_tokens": 125,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "notes",
+      "answer": "DIRECT",
+      "wall_s": 3.634,
+      "prompt_tokens": 160,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "notes",
+      "answer": "DIRECT",
+      "wall_s": 3.451,
+      "prompt_tokens": 169,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "missing",
+      "answer": "DIRECT",
+      "wall_s": 3.704,
+      "prompt_tokens": 162,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "missing",
+      "answer": "DIRECT",
+      "wall_s": 3.848,
+      "prompt_tokens": 171,
+      "passed": false
+    },
+    {
+      "profile": "plain",
+      "case": "missing",
+      "answer": "DIRECT",
+      "wall_s": 2.91,
+      "prompt_tokens": 127,
+      "passed": false
+    },
+    {
+      "profile": "six",
+      "case": "mixed",
+      "answer": "DIRECT",
+      "wall_s": 3.686,
+      "prompt_tokens": 180,
+      "passed": false
+    },
+    {
+      "profile": "plain",
+      "case": "mixed",
+      "answer": "DIRECT",
+      "wall_s": 3.419,
+      "prompt_tokens": 136,
+      "passed": false
+    },
+    {
+      "profile": "three",
+      "case": "mixed",
+      "answer": "DIRECT",
+      "wall_s": 3.771,
+      "prompt_tokens": 171,
+      "passed": false
+    }
+  ],
+  "compact": [
+    {
+      "profile": "compact",
+      "case": "music",
+      "answer": "[\"Open Spotify\", \"Play Michael Jackson on Spotify\"]",
+      "wall_s": 3.578,
+      "prompt_tokens": 93,
+      "passed": true
+    },
+    {
+      "profile": "compact",
+      "case": "running",
+      "answer": "[\"Play Michael Jackson on Spotify\"]",
+      "wall_s": 3.301,
+      "prompt_tokens": 100,
+      "passed": true
+    },
+    {
+      "profile": "compact",
+      "case": "simple",
+      "answer": "[\"Open Calculator\"]",
+      "wall_s": 2.706,
+      "prompt_tokens": 90,
+      "passed": true
+    },
+    {
+      "profile": "compact",
+      "case": "notes",
+      "answer": "[\"Read notes.txt and summarize it in one sentence.\"]",
+      "wall_s": 3.133,
+      "prompt_tokens": 96,
+      "passed": false
+    },
+    {
+      "profile": "compact",
+      "case": "missing",
+      "answer": "[\"Open Spotify\", \"Play it on Spotify\"]",
+      "wall_s": 3.383,
+      "prompt_tokens": 98,
+      "passed": false
+    },
+    {
+      "profile": "compact",
+      "case": "mixed",
+      "answer": "[\"/Search web for weather in San Jose, Costa Rica\", \"/Save forecast to weather.txt\"]",
+      "wall_s": 3.943,
+      "prompt_tokens": 107,
+      "passed": false
+    }
+  ],
+  "roles": [
+    {
+      "profile": "compact_three",
+      "case": "music",
+      "answer": "[]",
+      "wall_s": 2.98,
+      "prompt_tokens": 131,
+      "passed": false
+    },
+    {
+      "profile": "compact_six",
+      "case": "music",
+      "answer": "[]",
+      "wall_s": 3.349,
+      "prompt_tokens": 140,
+      "passed": false
+    },
+    {
+      "profile": "compact_six",
+      "case": "running",
+      "answer": "[\"apps: Open Spotify\", \"gui: Play Michael Jackson on Spotify\"]",
+      "wall_s": 4.322,
+      "prompt_tokens": 147,
+      "passed": false
+    },
+    {
+      "profile": "compact_three",
+      "case": "running",
+      "answer": "[\"desktop: Play Michael Jackson on Spotify\"]",
+      "wall_s": 3.677,
+      "prompt_tokens": 138,
+      "passed": true
+    },
+    {
+      "profile": "compact_three",
+      "case": "simple",
+      "answer": "[\"desktop: Open Calculator\"]",
+      "wall_s": 3.568,
+      "prompt_tokens": 128,
+      "passed": true
+    },
+    {
+      "profile": "compact_six",
+      "case": "simple",
+      "answer": "[]",
+      "wall_s": 3.101,
+      "prompt_tokens": 137,
+      "passed": false
+    },
+    {
+      "profile": "compact_six",
+      "case": "notes",
+      "answer": "[]",
+      "wall_s": 3.561,
+      "prompt_tokens": 143,
+      "passed": false
+    },
+    {
+      "profile": "compact_three",
+      "case": "notes",
+      "answer": "[]",
+      "wall_s": 2.984,
+      "prompt_tokens": 134,
+      "passed": false
+    },
+    {
+      "profile": "compact_three",
+      "case": "missing",
+      "answer": "[\"desktop: Open Spotify\", \"desktop: Find Rome in Maps\", \"desktop: Find Rome in Maps\", \"desktop: Open Mail\"]",
+      "wall_s": 4.929,
+      "prompt_tokens": 136,
+      "passed": false
+    },
+    {
+      "profile": "compact_six",
+      "case": "missing",
+      "answer": "[]",
+      "wall_s": 3.157,
+      "prompt_tokens": 145,
+      "passed": true
+    },
+    {
+      "profile": "compact_six",
+      "case": "mixed",
+      "answer": "[\"web: Search the web for the weather in San Jose, Costa Rica\", \"files: Save the forecast to weather.txt\"]",
+      "wall_s": 5.149,
+      "prompt_tokens": 154,
+      "passed": true
+    },
+    {
+      "profile": "compact_three",
+      "case": "mixed",
+      "answer": "[\"research: Search the web for the weather in San Jose, Costa Rica\", \"research: Save the forecast to weather.txt\"]",
+      "wall_s": 5.008,
+      "prompt_tokens": 145,
+      "passed": true
+    }
+  ]
+}

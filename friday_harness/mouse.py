@@ -275,8 +275,15 @@ class MouseController:
         """
         Moves the mouse cursor to (x, y).
 
-        :param from_model_coords: If True, treats (x, y) as scaled model coordinates
-                                 and maps them to physical screen pixels.
+        :param from_model_coords: If True, treats (x, y) as downscaled
+                                 `display.model_resolution` coordinates (legacy
+                                 screenshot space, e.g. 1024x576) and maps them to
+                                 physical pixels. Coordinates beyond
+                                 `display.model_resolution` are passed through as
+                                 physical pixels. Model-emitted `0–1000` normalized
+                                 coordinates are converted upstream by System 0 via
+                                 `scale_coordinate_args()` in
+                                 `friday_harness/runtime/policy.py`.
         """
         if self.display and from_model_coords:
             scaled_w, scaled_h = self.display.model_resolution
@@ -360,7 +367,13 @@ class MouseController:
         clicks: int = 1,
         from_model_coords: bool = True
     ) -> None:
-        """Clicks at (x, y) or at current cursor position."""
+        """Clicks at (x, y) or at current cursor position.
+
+        :param from_model_coords: Passed through to :meth:`move`; see its docstring
+                                 for legacy `display.model_resolution` scaling vs.
+                                 System 0 `0–1000` conversion via
+                                 `scale_coordinate_args()` (`friday_harness/runtime/policy.py`).
+        """
         if x is not None and y is not None:
             tx, ty = self.move(x, y, smooth=True, from_model_coords=from_model_coords)
             self._emit_cursor(tx, ty, "clicking", force=True)
@@ -407,7 +420,16 @@ class MouseController:
         duration: float = 0.5,
         from_model_coords: bool = True
     ) -> None:
-        """Drags mouse to destination coordinates (supports native Wayland uinput and pyautogui)."""
+        """Drags mouse to destination coordinates (supports native Wayland uinput and pyautogui).
+
+        :param from_model_coords: If True, treats `(to_x, to_y)` as downscaled
+                                 `display.model_resolution` coordinates and maps them
+                                 to physical pixels via `display.model_to_physical`.
+                                 Model-emitted `0–1000` normalized coordinates are
+                                 converted upstream by System 0 via
+                                 `scale_coordinate_args()` in
+                                 `friday_harness/runtime/policy.py`.
+        """
         if self.display and from_model_coords:
             phys_x, phys_y = self.display.model_to_physical(to_x, to_y)
         else:

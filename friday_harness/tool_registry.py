@@ -30,13 +30,14 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     },
     {
         "name": "click",
-        "description": "Clicks at the specified screen coordinate.",
+        "description": "Clicks at the specified screen coordinate (supports left/right/middle and single/double click).",
         "parameters": {
             "type": "object",
             "properties": {
-                "x": {"type": "integer", "description": "X pixel coordinate"},
-                "y": {"type": "integer", "description": "Y pixel coordinate"},
+                "x": {"type": "integer", "description": "Normalized X coordinate (0-1000, left to right)"},
+                "y": {"type": "integer", "description": "Normalized Y coordinate (0-1000, top to bottom)"},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "clicks": {"type": "integer", "default": 1, "description": "Number of clicks (1 or 2)"},
             },
             "required": ["x", "y"],
         },
@@ -46,7 +47,10 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
         "description": "Double-clicks at the specified screen coordinates.",
         "parameters": {
             "type": "object",
-            "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}},
+            "properties": {
+                "x": {"type": "integer", "description": "Normalized X coordinate (0-1000, left to right)"},
+                "y": {"type": "integer", "description": "Normalized Y coordinate (0-1000, top to bottom)"},
+            },
             "required": ["x", "y"],
         },
     },
@@ -56,8 +60,8 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
         "parameters": {
             "type": "object",
             "properties": {
-                "to_x": {"type": "integer"},
-                "to_y": {"type": "integer"},
+                "to_x": {"type": "integer", "description": "Normalized target X coordinate (0-1000, left to right)"},
+                "to_y": {"type": "integer", "description": "Normalized target Y coordinate (0-1000, top to bottom)"},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
             },
             "required": ["to_x", "to_y"],
@@ -169,10 +173,15 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     },
     {
         "name": "press_key",
-        "description": "Presses a single keyboard key.",
+        "description": "Presses a single key (enter, esc, tab) or a '+'-joined shortcut combo (ctrl+s, alt+tab).",
         "parameters": {
             "type": "object",
-            "properties": {"key": {"type": "string", "description": "Key name (enter, esc, tab, etc.)"}},
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "description": "Key name or '+'-joined shortcut combo (e.g. enter, esc, ctrl+s)",
+                }
+            },
             "required": ["key"],
         },
     },
@@ -190,7 +199,10 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
         "description": "Right-clicks at the specified screen coordinates.",
         "parameters": {
             "type": "object",
-            "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}},
+            "properties": {
+                "x": {"type": "integer", "description": "Normalized X coordinate (0-1000, left to right)"},
+                "y": {"type": "integer", "description": "Normalized Y coordinate (0-1000, top to bottom)"},
+            },
             "required": ["x", "y"],
         },
     },
@@ -317,12 +329,43 @@ CORE_NON_GUI_TOOLS: Tuple[str, ...] = (
 
 CORE_TOOL_NAMES: Tuple[str, ...] = CORE_NON_GUI_TOOLS + CORE_GUI_TOOLS
 
+# ---------------------------------------------------------------------------
+# Friday Mode (Detached Live Skydive-Style Human I/O, Guidance & Stream Flow)
+# ---------------------------------------------------------------------------
+
+FRIDAY_MODE_EXTRA_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "highlight",
+        "description": "Highlights a screen coordinate on the HUD overlay without clicking to guide the user.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer", "description": "Normalized X coordinate (0-1000, left to right)"},
+                "y": {"type": "integer", "description": "Normalized Y coordinate (0-1000, top to bottom)"},
+                "label": {"type": "string", "default": "", "description": "Optional short caption"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+)
+
+FRIDAY_MODE_TOOL_NAMES: Tuple[str, ...] = (
+    "click",
+    "drag",
+    "scroll",
+    "type_text",
+    "press_key",
+    "highlight",
+    "wait",
+)
+
 _CORE_CATEGORY_BY_NAME: Dict[str, str] = {
     **{t: "files" for t in CORE_FILE_TOOLS},
     **{t: "execution" for t in CORE_EXECUTION_TOOLS},
     **{t: "web" for t in ("search", "get_web_content", "open_url")},
     **{t: "os" for t in ("open_app", "focus_window")},
     **{t: "gui" for t in CORE_GUI_TOOLS},
+    "highlight": "gui",
 }
 
 _BUILTIN_RISK_TIERS: Dict[str, RiskTier] = {
@@ -333,6 +376,7 @@ _BUILTIN_RISK_TIERS: Dict[str, RiskTier] = {
     "get_web_content": RiskTier.READ_ONLY,
     "take_screenshot": RiskTier.READ_ONLY,
     "wait": RiskTier.READ_ONLY,
+    "highlight": RiskTier.READ_ONLY,
     "write_file": RiskTier.LOCAL_MUTATION,
     "edit_file": RiskTier.LOCAL_MUTATION,
     "move_file": RiskTier.LOCAL_MUTATION,
@@ -455,21 +499,27 @@ class ToolRegistry:
     Unified registry for Friday's built-in tools and dynamically attached MCP tools.
 
     Profiles:
-    - `"core"`: Trimmed 24-tool local release surface (14 non-GUI + 10 GUI).
-    - `"legacy"`: Full 89+ built-in toolset for v1 benchmark compatibility.
+    - `"core"`: Trimmed 24-tool local release surface (14 non-GUI + 10 GUI) for Docked Mode.
+    - `"friday_mode"`: Lean 7-tool pure desktop human-I/O & guidance surface for Friday Mode.
     """
 
     def __init__(self, *, profile: str = "core") -> None:
-        if profile not in ("core",):
-            raise ValueError(f"Unsupported tool profile: {profile!r}. Expected 'core'.")
+        if profile not in ("core", "friday_mode"):
+            raise ValueError(
+                f"Unsupported tool profile: {profile!r}. Expected 'core' or 'friday_mode'."
+            )
         self.profile = profile
         self._tools: Dict[str, ToolSpec] = {}
         self._mcp_servers: Dict[str, List[str]] = {}
         self._load_builtins(profile)
 
     def _load_builtins(self, profile: str) -> None:
-        raw_schemas = {entry["name"]: entry for entry in _CORE_TOOL_SCHEMAS}
-        for name in CORE_TOOL_NAMES:
+        raw_schemas = {
+            entry["name"]: entry
+            for entry in (*_CORE_TOOL_SCHEMAS, *FRIDAY_MODE_EXTRA_TOOL_SCHEMAS)
+        }
+        names = FRIDAY_MODE_TOOL_NAMES if profile == "friday_mode" else CORE_TOOL_NAMES
+        for name in names:
             entry = raw_schemas.get(name)
             if entry is None:
                 continue

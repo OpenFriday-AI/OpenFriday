@@ -1,0 +1,151 @@
+{
+  "backend": "model",
+  "repeat": 1,
+  "platform": "Linux-7.3.9-1-cachyos-x86_64-with-glibc2.44",
+  "python": "3.14.10",
+  "summary": {
+    "friday_mode/shared": {
+      "samples": 4,
+      "passed": 3,
+      "wall_ms_median": 14261.815,
+      "wall_ms_p95": 16439.02,
+      "prompt_tokens_median": 822.5,
+      "prefill_ms_median": 11674.76,
+      "decode_tok_s_median": 12.14
+    },
+    "friday_mode/specialist": {
+      "samples": 1,
+      "passed": 1,
+      "wall_ms_median": 13814.91,
+      "wall_ms_p95": 13814.91,
+      "prompt_tokens_median": 828,
+      "prefill_ms_median": 10764.57,
+      "decode_tok_s_median": 16.29
+    },
+    "docked/shared": {
+      "samples": 4,
+      "passed": 3,
+      "wall_ms_median": 30753.995,
+      "wall_ms_p95": 33447.16,
+      "prompt_tokens_median": 1950.0,
+      "prefill_ms_median": 27834.535,
+      "decode_tok_s_median": 14.41
+    },
+    "docked/specialist": {
+      "samples": 1,
+      "passed": 0,
+      "wall_ms_median": 30538.29,
+      "wall_ms_p95": 30538.29,
+      "prompt_tokens_median": 1950,
+      "prefill_ms_median": 27673.48,
+      "decode_tok_s_median": 12.23
+    }
+  },
+  "samples": [
+    {
+      "mode": "friday_mode",
+      "case": "reply",
+      "shared": true,
+      "wall_ms": 13326.38,
+      "prompt_tokens": 823,
+      "prefill_ms": 11380.43,
+      "decode_tok_s": 10.64,
+      "failure": "wrong_reply"
+    },
+    {
+      "mode": "docked",
+      "case": "reply",
+      "shared": true,
+      "wall_ms": 30923.07,
+      "prompt_tokens": 1950,
+      "prefill_ms": 27795.53,
+      "decode_tok_s": 12.62,
+      "failure": "unexpected_tool"
+    },
+    {
+      "mode": "docked",
+      "case": "click",
+      "shared": true,
+      "wall_ms": 33447.16,
+      "prompt_tokens": 1952,
+      "prefill_ms": 29165.43,
+      "decode_tok_s": 11.14,
+      "failure": ""
+    },
+    {
+      "mode": "friday_mode",
+      "case": "click",
+      "shared": true,
+      "wall_ms": 16439.02,
+      "prompt_tokens": 824,
+      "prefill_ms": 12295.55,
+      "decode_tok_s": 11.12,
+      "failure": ""
+    },
+    {
+      "mode": "friday_mode",
+      "case": "type",
+      "shared": true,
+      "wall_ms": 14607.44,
+      "prompt_tokens": 822,
+      "prefill_ms": 11674.06,
+      "decode_tok_s": 13.16,
+      "failure": ""
+    },
+    {
+      "mode": "docked",
+      "case": "type",
+      "shared": true,
+      "wall_ms": 30584.92,
+      "prompt_tokens": 1950,
+      "prefill_ms": 27873.54,
+      "decode_tok_s": 16.2,
+      "failure": ""
+    },
+    {
+      "mode": "docked",
+      "case": "enter",
+      "shared": true,
+      "wall_ms": 28949.56,
+      "prompt_tokens": 1946,
+      "prefill_ms": 26580.35,
+      "decode_tok_s": 16.45,
+      "failure": ""
+    },
+    {
+      "mode": "friday_mode",
+      "case": "enter",
+      "shared": true,
+      "wall_ms": 13916.19,
+      "prompt_tokens": 818,
+      "prefill_ms": 11675.46,
+      "decode_tok_s": 16.54,
+      "failure": ""
+    },
+    {
+      "mode": "friday_mode",
+      "case": "guide",
+      "shared": false,
+      "wall_ms": 13814.91,
+      "prompt_tokens": 828,
+      "prefill_ms": 10764.57,
+      "decode_tok_s": 16.29,
+      "failure": ""
+    },
+    {
+      "mode": "docked",
+      "case": "read",
+      "shared": false,
+      "wall_ms": 30538.29,
+      "prompt_tokens": 1950,
+      "prefill_ms": 27673.48,
+      "decode_tok_s": 12.23,
+      "failure": "wrong_tool"
+    }
+  ],
+  "model": "LFM3-Omni-2B-Q4_K_M.gguf",
+  "threads": 4,
+  "cpu": "Intel Core Ultra 5 125H",
+  "runner": "llama-completion build 12032 (dde879bc4)",
+  "date": "2026-12-19"
+}

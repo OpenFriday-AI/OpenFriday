@@ -128,10 +128,10 @@ python3 scripts/download_models.py
 ## How It Works
 
 ```text
-Screen Mode / Friday Mode / CLI  ──►  RuntimeBridge  ──►  FridayRuntimeService (EventBus · PolicyBroker · TurnRunner)  ──►  Core Tools / MCP / OS Sandbox  ──►  Outcome Verifier
+Docked Mode (Agent) / Friday Mode (Live Motor) / CLI  ──►  RuntimeBridge  ──►  FridayRuntimeService (System 0: EventBus · PolicyBroker · Perception · Audio)  ──►  TurnRunner / LiveActionLoop  ──►  Core Tools / MCP / OS Sandbox
 ```
 
-1. **Shared Persistent Runtime** — Both **Screen Mode** (docked sidebar) and **Friday Mode** (detached floating orb/pill) attach to a single persistent `FridayRuntimeService` (`OmniAdapter`, `MemoryCore`, `PolicyBroker`, `PerceptionService`, `AudioService`). Switching modes never drops context or active tasks.
+1. **Shared System-0 Runtime, Isolated Mode Contexts** — Both **Docked Mode** (`docked`, right-edge sidebar) and **Friday Mode** (`friday_mode`, detached Skydive-style floating orb/pill) share one deterministic `FridayRuntimeService` (`OmniAdapter`, `MemoryCore`, `PolicyBroker`, `PerceptionService`, `AudioService`), while running **two completely separate model contexts and toolsets**: **Docked Mode** is a persistent `<think>`-enabled agent/orchestrator (Core-24 + Knowledge + MCP), whereas **Friday Mode** opens a fresh, rolling live-stream context with zero `<think>`, 7 pure desktop tools (`click`, `drag`, `scroll`, `type_text`, `press_key`, `highlight`, `wait`), and direct plain-text replies routed by Settings to native 24 kHz Omni voice or stacked dark OLED bubbles.
 2. **Execute with Guardrails** — Runs the 24 core local primitives, knowledge tools (`memory_search`, `web_search`, `fetch_page`, `local_doc_search`), and dynamically connected MCP servers under fail-closed `PolicyBroker` + OS sandboxing (`bwrap` / `sandbox-exec`), pausing for your single-authority **Approve / Deny** decision on mutating or external actions.
 3. **Verify & Remember** — Checks real outputs (files on disk, exit codes, coordinate-bound screen state) before reporting completion, and stores redacted episodic outcomes in local SQLite WAL + FTS5 memory.
 
@@ -160,6 +160,10 @@ OpenFriday/
 ├── docs/                    # Benchmarks and architecture guides
 └── tests/                   # Cross-platform headless pytest suite & entrypoint-reachability guardrail
 ```
+
+Docked uses [adaptive planning](docs/BENCHMARKS.md#docked-planning-and-specialist-routing) for selected text requests. Run all five [Fish benchmarks](docs/BENCHMARKS.md#fish-quick-start) with `fish scripts/benchmark_all.fish`.
+
+Run `python scripts/benchmark_modes.py` for a quick Friday vs Docked context benchmark. See [mode benchmarks](docs/BENCHMARKS.md#friday-mode-and-docked-mode-benchmarks) for service replay and local model scoring, or run [end-to-end task completion benchmarks](docs/BENCHMARKS.md#6-end-to-end-task-completion-benchmarks-scriptsbenchmark_taskspy) with `python scripts/benchmark_tasks.py --adapter server --track all` (model GUI coordinates use normalized `0–1000` space scaled by System 0).
 
 For deep architecture notes and benchmark results, see [`friday_harness/README.md`](friday_harness/README.md), [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), and [`docs/harness_guides/README.md`](docs/harness_guides/README.md).
 

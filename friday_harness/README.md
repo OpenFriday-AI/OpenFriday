@@ -1,6 +1,8 @@
 # Friday Harness — Persistent Runtime, Safety, Perception & Computer Use
 
-`friday_harness` is the offline-first persistent runtime, policy broker, perception engine, and OS/GUI automation layer powering **OpenFriday** (both **Screen Mode** and **Friday Mode**) on compact local multimodal models such as **LiquidAI `LFM3-Omni-2B-Q4_K_M`**.
+`friday_harness` is the offline-first persistent runtime, policy broker, perception engine, and OS/GUI automation layer powering **OpenFriday**—both **Docked Mode** (`docked`, deliberative agent & orchestrator) and **Friday Mode** (`friday_mode`, isolated live-stream human-I/O motor loop)—on compact local multimodal models such as **LiquidAI `LFM3-Omni-2B-Q4_K_M`**.
+
+[Docked planner v1](../docs/BENCHMARKS.md#docked-planning-and-specialist-routing) produces up to four goals for selected text requests. The runtime chooses Desktop, Workspace or Research tools per goal. Friday Mode bypasses the planner.
 
 ---
 

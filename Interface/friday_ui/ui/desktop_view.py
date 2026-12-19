@@ -550,6 +550,34 @@ class DesktopView(QWidget):
         ))
         settings_layout.addSpacing(23)
         settings_layout.addWidget(label(
+            self.tr("FRIDAY MODE"), size=10, tone="muted", weight=600
+        ))
+        settings_layout.addSpacing(8)
+        friday_output_choices = QFrame()
+        friday_output_choices.setObjectName("themeSelect")
+        friday_output_layout = row(friday_output_choices, (4, 4, 4, 4), 3)
+        self._friday_output_buttons: dict[str, QPushButton] = {}
+        for mode_key, mode_text in (
+            ("voice", self.tr("Voice")),
+            ("text", self.tr("Text Bubbles")),
+        ):
+            btn = action_button(mode_text, "themeChoice")
+            btn.setObjectName(f"fridayOutputMode_{mode_key}")
+            btn.setCheckable(True)
+            btn.setChecked(mode_key == "voice")
+            btn.clicked.connect(
+                lambda _checked, mode_key=mode_key: self._on_friday_output_mode_clicked(mode_key)
+            )
+            self._friday_output_buttons[mode_key] = btn
+            friday_output_layout.addWidget(btn, 1)
+        settings_layout.addWidget(friday_output_choices)
+        settings_layout.addSpacing(6)
+        settings_layout.addWidget(label(
+            self.tr("Choose whether Friday Mode replies aloud or displays floating OLED text bubbles."),
+            size=11, tone="muted", wrap=True,
+        ))
+        settings_layout.addSpacing(23)
+        settings_layout.addWidget(label(
             self.tr("PERMISSIONS"), size=10, tone="muted", weight=600
         ))
         settings_layout.addSpacing(8)
@@ -787,12 +815,19 @@ class DesktopView(QWidget):
         for card in self._task_cards.values():
             card.set_theme(theme)
 
+    def _on_friday_output_mode_clicked(self, mode: str) -> None:
+        norm = "text" if str(mode).strip().lower() == "text" else "voice"
+        for key, btn in self._friday_output_buttons.items():
+            btn.setChecked(key == norm)
+        self.setting_changed.emit("friday_output_mode", norm)
+
     def set_preferences(
         self,
         *,
         wave_style: int | None = None,
         highlights: bool | None = None,
         reduced_motion: bool | None = None,
+        friday_output_mode: str | None = None,
         screen_enabled: bool | None = None,
         screen_always_on: bool | None = None,
         save_local_metrics: bool | None = None,
@@ -809,6 +844,10 @@ class DesktopView(QWidget):
             self._reduced_motion = reduced_motion
             self._motion_control.setChecked(reduced_motion)
             self._orb.set_presentation(light_surface=self._theme == "light", reduced_motion=reduced_motion)
+        if friday_output_mode is not None:
+            norm = "text" if str(friday_output_mode).strip().lower() == "text" else "voice"
+            for key, btn in self._friday_output_buttons.items():
+                btn.setChecked(key == norm)
         if screen_enabled is not None:
             self._screen_control.setChecked(screen_enabled)
             self._sync_screen_button()
