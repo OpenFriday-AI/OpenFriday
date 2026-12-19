@@ -45,9 +45,12 @@ def test_model_report_and_exit_code(tmp_path, monkeypatch):
     ])
     seen = []
 
+    orig_run = bench.subprocess.run
+
     def complete(cmd, **kwargs):
-        if "--perf" in cmd:
-            seen.append("--grammar" in cmd)
+        if "--perf" not in cmd:
+            return orig_run(cmd, **kwargs)
+        seen.append("--grammar" in cmd)
         return SimpleNamespace(returncode=0, stdout="Ready [end of text]",
                                stderr="prompt eval time = 54.32 ms / 25 tokens\neval time = 200.00 ms / 4 runs")
 
