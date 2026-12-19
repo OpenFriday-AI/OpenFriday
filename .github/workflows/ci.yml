@@ -63,4 +63,4 @@ jobs:
 
       - name: Run cross-platform tests (pytest)
         run: |
-          pytest -v tests/
+          pytest -v tests/ Interface/tests/

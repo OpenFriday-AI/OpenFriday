@@ -665,7 +665,8 @@ class TimelineSelectionManager(QObject):
                 widget.installEventFilter(self)
                 if isinstance(widget, QTextEdit):
                     widget.viewport().installEventFilter(self)
-                widget.destroyed.connect(lambda _obj=None, w=widget: self._watched.discard(w))
+                watched = self._watched
+                widget.destroyed.connect(lambda _obj=None, w=widget, watched=watched: watched.discard(w))
 
     @staticmethod
     def _iter_selectable_in(root: QWidget) -> list[QWidget]:
