@@ -5,11 +5,14 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Interface.friday_ui.core import dbus_service
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux XDG .desktop launcher installer")
 def test_installed_launcher_replaces_legacy_bridge_entries(tmp_path, monkeypatch):
     interface = Path(__file__).resolve().parents[1]
     destination = tmp_path / "applications" / "io.friday.assistant.desktop"
@@ -30,6 +33,7 @@ def test_installed_launcher_replaces_legacy_bridge_entries(tmp_path, monkeypatch
     assert not legacy.exists()
 
 
+@pytest.mark.skipif(not dbus_service.DBUS_AVAILABLE, reason="QtDBus is required for D-Bus activation tests")
 def test_second_launch_uses_show_and_leaves_resident_socket_intact(monkeypatch):
     calls = []
     bus = SimpleNamespace(isConnected=lambda: True, registerService=lambda _name: False, call=calls.append)

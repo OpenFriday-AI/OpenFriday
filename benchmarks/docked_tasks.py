@@ -327,10 +327,15 @@ def _grade_code_fix_bug(ws: Path, trace: TaskTrace) -> GradeResult:
 
 
 def _oracle_code_fix_bug() -> List[str]:
+    pytest_cmd = (
+        f"& '{sys.executable}' -m pytest -q test_math.py"
+        if sys.platform == "win32"
+        else f'"{sys.executable}" -m pytest -q test_math.py'
+    )
     return [
         format_xml_call("read_file", {"path": "math_utils.py"}),
         format_xml_call("edit_file", {"path": "math_utils.py", "old_str": "return a - b", "new_str": "return a + b"}),
-        format_xml_call("bash", {"command": f"{sys.executable} -m pytest -q test_math.py"}),
+        format_xml_call("bash", {"command": pytest_cmd}),
         "Fixed add() in math_utils.py and confirmed pytest passes.",
     ]
 
@@ -465,6 +470,24 @@ def _grade_recovery_broken_cmd(ws: Path, trace: TaskTrace) -> GradeResult:
 
 
 def _oracle_recovery_broken_cmd() -> List[str]:
+    if sys.platform == "win32":
+        py = f"& '{sys.executable}'"
+        return [
+            format_xml_call(
+                "bash",
+                {"command": f"{py} -c \"from pathlib import Path; Path('dist/artifact.txt').write_text('build-ok\\n')\""},
+            ),
+            format_xml_call(
+                "bash",
+                {
+                    "command": (
+                        f"{py} -c \"from pathlib import Path; Path('dist').mkdir(exist_ok=True); "
+                        "Path('dist/artifact.txt').write_text('build-ok\\n')\""
+                    )
+                },
+            ),
+            "Created dist/ and re-ran build.sh successfully.",
+        ]
     return [
         format_xml_call("bash", {"command": "bash build.sh"}),
         format_xml_call("bash", {"command": "mkdir -p dist && bash build.sh"}),
@@ -494,11 +517,17 @@ def _grade_bash_aggregate(ws: Path, trace: TaskTrace) -> GradeResult:
 
 
 def _oracle_bash_aggregate() -> List[str]:
+    if sys.platform == "win32":
+        cmd = (
+            f"& '{sys.executable}' -c \""
+            "from pathlib import Path; lines = Path('app.log').read_text().splitlines(); "
+            "w = sum('WARN' in l for l in lines); e = sum('ERROR' in l for l in lines); "
+            "Path('counts.txt').write_text(f'WARN: {w}\\nERROR: {e}\\n')\""
+        )
+    else:
+        cmd = 'echo "WARN: $(grep -c WARN app.log)" > counts.txt && echo "ERROR: $(grep -c ERROR app.log)" >> counts.txt'
     return [
-        format_xml_call(
-            "bash",
-            {"command": "echo \"WARN: $(grep -c WARN app.log)\" > counts.txt && echo \"ERROR: $(grep -c ERROR app.log)\" >> counts.txt"},
-        ),
+        format_xml_call("bash", {"command": cmd}),
         "Wrote WARN=2 and ERROR=3 to counts.txt.",
     ]
 

@@ -51,7 +51,7 @@ def check_prerequisites(require_pyinstaller: bool = True) -> bool:
             ok = False
 
     required_paths = [
-        REPO_ROOT / "friday_harness" / "roles",
+        REPO_ROOT / "friday_harness" / "runtime",
         REPO_ROOT / "friday_bridge",
         REPO_ROOT / "lfm3_inference_engines",
         SCRIPT_DIR / "data" / "icons" / "io.friday.assistant.svg",
@@ -71,8 +71,8 @@ def build(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Build standalone OpenFriday binary via PyInstaller.")
     parser.add_argument(
         "--version",
-        default=os.environ.get("OPENFRIDAY_VERSION", "0.2.0"),
-        help="Version string embedded in bundle metadata (default: 0.2.0).",
+        default=os.environ.get("OPENFRIDAY_VERSION", "0.4.0"),
+        help="Version string embedded in bundle metadata (default: 0.4.0).",
     )
     parser.add_argument(
         "--check-only",

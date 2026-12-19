@@ -276,7 +276,7 @@ def test_python_packaging_scripts_compile():
     ast.parse(spec_src)
     for token in (
         "friday_harness",
-        "roles",
+        "friday_harness.runtime",
         "friday_bridge",
         "lfm3_inference_engines",
         "NSMicrophoneUsageDescription",

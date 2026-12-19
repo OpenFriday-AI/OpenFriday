@@ -1,11 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-PyInstaller Specification for OpenFriday AI Assistant (v0.2)
+PyInstaller Specification for OpenFriday AI Assistant (v0.4)
 ==============================================================
 Builds self-contained standalone packages bundling:
 - Interface/friday_ui (PyQt6 desktop interface + data/icons)
-- friday_harness (agent loop, planner, tools, and roles/*.md)
-- friday_bridge (orchestrator, IPC, wake-word, CLI)
+- friday_harness (unified runtime, policy, tools, perception)
+- friday_bridge (omni adapter, audio service, CLI)
 - lfm3_inference_engines (llama.cpp engine wrappers)
 
 Outputs:
@@ -34,7 +34,7 @@ if REPO_ROOT not in sys.path:
 if SPEC_DIR not in sys.path:
     sys.path.insert(0, SPEC_DIR)
 
-APP_VERSION = os.environ.get('OPENFRIDAY_VERSION', '0.2.0').lstrip('v')
+APP_VERSION = os.environ.get('OPENFRIDAY_VERSION', '0.4.0').lstrip('v')
 
 hidden_imports = [
     'PyQt6',
@@ -55,6 +55,7 @@ hidden_imports = [
     'friday_ui.core.i18n',
     'friday_ui.core.native_response',
     'friday_ui.core.request_context',
+    'friday_ui.core.runtime_bridge',
     'friday_ui.core.state',
     'friday_ui.core.task_model',
     'friday_ui.core.workers',
@@ -76,31 +77,44 @@ hidden_imports = [
     'friday_ui.ui.tray',
     'friday_ui.ui.ui_chips',
     'friday_harness',
-    'friday_harness.agent_loop',
     'friday_harness.action_parser',
-    'friday_harness.auditor',
     'friday_harness.computer',
     'friday_harness.display',
-    'friday_harness.events',
+    'friday_harness.grammars',
     'friday_harness.grounding',
+    'friday_harness.knowledge_tools',
     'friday_harness.ledger',
+    'friday_harness.mcp_client',
     'friday_harness.metrics',
+    'friday_harness.mouse',
     'friday_harness.os_control',
-    'friday_harness.planner',
-    'friday_harness.prompt',
-    'friday_harness.prompt_builder',
-    'friday_harness.role_prompts',
+    'friday_harness.perception',
+    'friday_harness.runtime',
+    'friday_harness.runtime.context',
+    'friday_harness.runtime.docked_plan',
+    'friday_harness.runtime.events',
+    'friday_harness.runtime.live_loop',
+    'friday_harness.runtime.memory',
+    'friday_harness.runtime.perception_service',
+    'friday_harness.runtime.planning',
+    'friday_harness.runtime.policy',
+    'friday_harness.runtime.runtime',
+    'friday_harness.runtime.scheduler',
+    'friday_harness.runtime.service',
+    'friday_harness.runtime.state',
+    'friday_harness.runtime.tools',
+    'friday_harness.runtime.turns',
     'friday_harness.safety',
-    'friday_harness.subagents',
-    'friday_harness.tool_retriever',
-    'friday_harness.verifier',
+    'friday_harness.sandbox',
+    'friday_harness.telemetry',
+    'friday_harness.tool_registry',
+    'friday_harness.updater',
     'friday_bridge',
+    'friday_bridge.audio_pipeline',
+    'friday_bridge.audio_service',
     'friday_bridge.cli',
     'friday_bridge.inference_connector',
-    'friday_bridge.interface_client',
-    'friday_bridge.ipc_channel',
-    'friday_bridge.orchestrator',
-    'friday_bridge.wake_word',
+    'friday_bridge.omni_adapter',
     'friday_bridge.whisper_transcriber',
     'lfm3_inference_engines',
     'lfm3_inference_engines.engines',
@@ -128,7 +142,6 @@ excludes = [
 
 datas = [
     (os.path.join(SPEC_DIR, 'data'), 'data'),
-    (os.path.join(REPO_ROOT, 'friday_harness', 'roles', '*.md'), os.path.join('friday_harness', 'roles')),
 ]
 
 # Platform-specific icon resolution (optional when .ico / .icns are generated in CI)
