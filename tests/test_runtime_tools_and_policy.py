@@ -289,12 +289,14 @@ def test_runtime_e2e_tool_turn_approval_and_memory_persistence(tmp_path: Path):
 
 
 def test_terminal_controller_sandbox_wiring_and_fallback(tmp_path: Path):
+    import platform
+
     tc = TerminalController(
         sandbox_config=SandboxConfig(workspace_root=tmp_path, allow_network=False),
     )
 
     # Explicit fallback when OS sandbox binary is unavailable
-    none_probe = SandboxProbe(platform_name="Linux", backend="none", binary_path=None, available=False)
+    none_probe = SandboxProbe(platform_name=platform.system(), backend="none", binary_path=None, available=False)
     cmd = f'"{sys.executable}" -c "print(123)"' if sys.platform != "win32" else f"& '{sys.executable}' -c 'print(123)'"
     res = tc.run(cmd, sandbox_probe=none_probe)
     assert res["success"] is True

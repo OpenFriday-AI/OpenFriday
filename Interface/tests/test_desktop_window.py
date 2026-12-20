@@ -264,7 +264,7 @@ def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
     settings = window.desktop
     QTest.mouseClick(settings._settings_button, Qt.MouseButton.LeftButton)
     selector = settings._wave_selector
-    assert selector._name.text() == "Acoustic Ripples"
+    assert selector._name.accessibleName() == "Acoustic Ripples"
     assert selector._position.text() == "3 of 4"
     assert selector._previous.isVisible() and selector._next.isVisible()
     initial_preview = selector.grab(selector._thumbnail.geometry()).toImage()
@@ -275,7 +275,7 @@ def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
         QTest.mouseClick(selector._next, Qt.MouseButton.LeftButton)
         desktop_qapp.processEvents()
         assert tuple(part.geometry() for part in parts) == initial_geometry
-        assert selector._name.text() == name
+        assert selector._name.accessibleName() == name
         assert selector._position.text() == f"{style} of 4"
         assert window.get_wave_style() == style
         assert ConfigManager(window.config_manager.config_path).config.wave_style == style
@@ -283,7 +283,7 @@ def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
             assert selector.grab(selector._thumbnail.geometry()).toImage() != initial_preview
 
     window.set_wave_style(1)
-    assert selector._name.text() == "Pearl & Lilac"
+    assert selector._name.accessibleName() == "Pearl & Lilac"
     QTest.mouseClick(selector._previous, Qt.MouseButton.LeftButton)
     assert window.get_wave_style() == 4
     QTest.keyClick(selector._previous, Qt.Key.Key_Right)
@@ -607,7 +607,7 @@ def test_privacy_settings_decoupled_local_and_remote_toggles_and_open_folder(win
     win.desktop._open_logs_folder_button.click()
     expected_runs = tmp_path / "state" / "friday" / "runs"
     assert expected_runs.is_dir()
-    assert opened_urls == [str(expected_runs)]
+    assert [Path(u) for u in opened_urls] == [expected_runs]
 
     # Back button returns to main Settings page
     win.desktop._privacy_back_button.click()
