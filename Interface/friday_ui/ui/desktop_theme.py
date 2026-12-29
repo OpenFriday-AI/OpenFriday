@@ -1,4 +1,4 @@
-"""Visual tokens and scalable icons for the FRIDAY.AI desktop surface."""
+"""Visual tokens and scalable icons for the Friday desktop surface."""
 
 from __future__ import annotations
 
@@ -17,22 +17,22 @@ except ImportError:
 
 PALETTES = {
     "dark": {
-        "panel": "#1e1e1e",
-        "raised": "#272727",
-        "input": "#282828",
-        "line": "#343434",
-        "line_soft": "#2b2b2b",
-        "hover": "#303030",
-        "text": "#eeeeee",
-        "sub": "#b9b9b9",
-        "muted": "#909090",
-        "faint": "#858585",
+        "panel": "#17181c",
+        "raised": "#202227",
+        "input": "#212329",
+        "line": "#2d3038",
+        "line_soft": "#24262d",
+        "hover": "#2a2d35",
+        "text": "#f0f2f6",
+        "sub": "#b8bec9",
+        "muted": "#8a919e",
+        "faint": "#6d7482",
         "accent": "#92b1fd",
         "success": "#8cd5b1",
         "danger": "#ee9991",
         "danger_bg": "#382727",
-        "composer_line": "#414141",
-        "scrollbar": "#4b4b4b",
+        "composer_line": "#353944",
+        "scrollbar": "#454954",
     },
     "light": {
         "panel": "#fafaf9",
@@ -57,7 +57,6 @@ PALETTES = {
 
 # The symbols use the 24×24 coordinate grid from the desktop reference.
 _ICON_MARKUP = {
-    "star": '<path fill="{color}" stroke="none" d="M12 1.8c1.2 6.1 3.1 8 9.2 10.2-6.1 1.2-8 3.1-9.2 10.2C10.8 16.1 8.9 14.2 2.8 12 8.9 10.8 10.8 7.9 12 1.8Z"/>',
     "plus": '<path d="M12 5v14M5 12h14"/>',
     "x": '<path d="M6 6l12 12M18 6 6 18"/>',
     "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/>',
@@ -69,6 +68,7 @@ _ICON_MARKUP = {
     "up": '<path d="M12 19V5m-6 6 6-6 6 6"/>',
     "mic": '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/>',
     "stop": '<rect x="6.5" y="6.5" width="11" height="11" rx="1"/>',
+    "stop_solid": '<rect x="7" y="7" width="10" height="10" rx="2.2" fill="{color}" stroke="none"/>',
     "pause": '<path d="M8 5v14M16 5v14"/>',
     "play": '<path d="m8 5 11 7-11 7V5Z"/>',
     "check": '<path d="m4 12 5 5L20 6"/>',
@@ -77,6 +77,7 @@ _ICON_MARKUP = {
     "file": '<path d="M6 3h8l4 4v14H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M14 3v5h4"/>',
     "monitor": '<rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/>',
     "copy": '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    "trash": '<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 11v6M14 11v6"/>',
     "rotate": '<path d="M20 10a8 8 0 1 0 1 5M20 4v6h-6"/>',
     "task": '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 2.5 2.5L16 9"/>',
     "warning": '<path d="M12 3 2 21h20L12 3Zm0 7v4m0 3v.2"/>',
@@ -124,7 +125,7 @@ _STYLE = Template("""
     }
     QWidget#fridayDesktop { border-left: 1px solid $line; }
     QWidget#desktopHeader { border-bottom: 1px solid $line_soft; }
-    QWidget#desktopFooter { border-top: 1px solid $line_soft; }
+    QWidget#desktopFooter { border-top: none; }
     QLabel { background: transparent; color: $text; }
     QLabel[tone="sub"] { color: $sub; }
     QLabel[tone="muted"] { color: $muted; }
@@ -146,31 +147,100 @@ _STYLE = Template("""
     QPushButton:checked { background: $raised; color: $text; }
     QPushButton:disabled { color: $faint; }
     QPushButton#closeButton:hover { background: $danger_bg; color: $danger; }
-    QPushButton#headerButton, QPushButton#closeButton { border-radius: 9px; }
-    QPushButton#microphone { background: transparent; border-radius: 16px; color: $sub; }
+    QPushButton#headerButton, QPushButton#closeButton, QPushButton#fridayModeToggleBtn { border-radius: 9px; }
+    QPushButton#voiceOrb,
+    QPushButton#voiceOrb:hover,
+    QPushButton#voiceOrb:pressed,
+    QPushButton#voiceOrb:focus {
+        background: transparent;
+        border: none;
+        outline: none;
+    }
+    QPushButton#microphone { background: transparent; border-radius: 15px; color: $sub; }
     QPushButton#microphone:hover { background: $hover; color: $text; }
     QPushButton#microphone:checked { background: $text; color: $panel; }
     QPushButton#microphone:disabled { background: transparent; color: $faint; }
-    QPushButton#sendButton { background: $text; border-radius: 16px; color: $panel; }
+    QPushButton#sendButton { background: $text; border-radius: 15px; color: $panel; }
     QPushButton#sendButton:hover { background: $sub; color: $panel; }
-    QPushButton#sendButton:disabled { background: $line; color: $muted; }
-    QPushButton#screenButton, QPushButton#actionButton { padding: 0 6px; }
-    QPushButton#screenButton:checked { background: $hover; }
-    QPushButton#voiceOrb { border-radius: 30px; border: 1px solid transparent; }
-    QPushButton#voiceOrb:focus { border-color: $accent; }
+    QPushButton#sendButton:disabled { background: $raised; border: 1px solid $line; color: $faint; }
+    QPushButton#sendButton[stopping="true"] { background: $text; border: none; color: $panel; }
+    QPushButton#sendButton[stopping="true"]:hover { background: $danger; color: $panel; }
+    QPushButton#screenButton {
+        border-radius: 14px;
+        padding: 0 11px 0 9px;
+        border: 1px solid transparent;
+    }
+    QPushButton#screenButton:hover { background: $hover; color: $text; }
+    QPushButton#screenButton:checked { background: $hover; color: $text; }
+    QPushButton#screenButton[screenActive="true"] {
+        background: $hover;
+        border: 1px solid $composer_line;
+        color: $text;
+        padding: 0 22px 0 9px;
+    }
+    QToolTip {
+        background: $raised;
+        color: $text;
+        border: 1px solid $line;
+        border-radius: 6px;
+        padding: 4px 8px;
+    }
 
     QPushButton#suggestion {
-        background: $panel;
-        border: 1px solid $line;
+        background: transparent;
+        border: 1px solid $line_soft;
         border-radius: 10px;
         color: $sub;
     }
     QPushButton#suggestion:hover {
         background: $raised;
+        border-color: $line;
         color: $text;
     }
     QPushButton#suggestion:focus { border-color: $accent; }
-    QPushButton#historyItem { border-radius: 9px; text-align: left; }
+    QFrame#historyRow {
+        background: transparent;
+        border-radius: 9px;
+    }
+    QFrame#historyRow[hovered="true"] { background: $hover; }
+    QPushButton#historyItem {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 9px;
+        text-align: left;
+    }
+    QPushButton#historyItem:hover { background: transparent; }
+    QPushButton#historyItem:focus { border: 1px solid $accent; }
+    QPushButton#historyDeleteButton {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 7px;
+    }
+    QPushButton#historyDeleteButton:hover { background: transparent; }
+    QPushButton#historyDeleteButton[revealed="true"]:hover {
+        background: $danger_bg;
+        color: $danger;
+    }
+    QPushButton#historyDeleteButton:focus { border: 1px solid $accent; }
+    QPushButton#copyButton {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 0 5px;
+        color: $muted;
+    }
+    QPushButton#copyButton[revealed="false"] {
+        padding: 0 4px;
+        color: transparent;
+    }
+    QPushButton#copyButton[revealed="true"]:hover {
+        background: $hover;
+        color: $text;
+    }
+    QPushButton#copyButton[copied="true"] {
+        color: $success;
+    }
+    QPushButton#copyButton:focus { border: 1px solid $accent; }
 
     QScrollArea { background: transparent; border: 0; }
     QScrollBar:vertical {
@@ -224,7 +294,7 @@ _STYLE = Template("""
     QFrame#composer {
         background: $input;
         border: 1px solid $composer_line;
-        border-radius: 12px;
+        border-radius: 14px;
     }
     QFrame#composer[focused="true"] { border-color: $muted; }
     QWidget#attachmentViewport, QWidget#attachmentContents { background: $input; }
@@ -246,11 +316,16 @@ _STYLE = Template("""
         background: $panel;
         border-left: 1px solid $line;
     }
-    QFrame#themeSelect, QFrame#waveSelect {
+    QFrame#themeSelect {
         border: 1px solid $line;
         border-radius: 8px;
     }
-    QFrame#settingsCard, QFrame#privacyCard {
+    QFrame#waveSelect {
+        background: $raised;
+        border: 1px solid $line;
+        border-radius: 12px;
+    }
+    QFrame#settingsCard {
         background: $raised;
         border: 1px solid $line;
         border-radius: 10px;

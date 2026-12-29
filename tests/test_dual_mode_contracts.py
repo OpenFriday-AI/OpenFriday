@@ -181,8 +181,26 @@ def test_service_routes_docked_and_friday_mode_with_direct_plain_text_replies(tm
 
             # 5. Re-entering Friday Mode resets the rolling motor buffer
             await svc.set_ui_mode("docked")
+            assert svc.live_action_loop.recent_actions == []
             await svc.set_ui_mode("friday_mode")
             assert svc.live_action_loop.recent_actions == []
+
+            # 6. Friday Mode turns must NEVER bleed into Docked Mode history or subsequent Docked prompts
+            assert svc._history == [("Docked question about my files", "Docked answer from TurnRunner.")]
+            await svc.set_ui_mode("docked")
+            adapter._responses.append("Follow-up docked reply.")
+            res_docked_2 = await svc.submit_text("Follow-up docked question")
+            assert res_docked_2["status"] == "completed"
+            assert res_docked_2["ui_mode"] == "docked"
+            docked_2_input = adapter.received_inputs[-1]
+            assert docked_2_input.metadata["context_mode"] == "docked"
+            assert "Docked question about my files" in docked_2_input.text
+            assert "Where is settings?" not in docked_2_input.text
+            assert "Check the form" not in docked_2_input.text
+            assert "All set!" not in docked_2_input.text
+            assert res_hl["ui_mode"] == "friday_mode"
+            assert res_text["ui_mode"] == "friday_mode"
+            assert res_voice["ui_mode"] == "friday_mode"
         finally:
             svc.shutdown()
 

@@ -53,7 +53,7 @@ def parse_args():
         default=None,
         choices=[1, 2, 3, 4],
         dest="wave",
-        help="Synth wave: 1 (Pearl & Lilac), 2 (Chromatic Ribbons), 3 (Acoustic Ripples), 4 (Omni Braid)",
+        help="Synth wave: 1 (Obsidian), 2 (Nebula), 3 (Arctic), 4 (Champagne)",
     )
     return parser.parse_args()
 

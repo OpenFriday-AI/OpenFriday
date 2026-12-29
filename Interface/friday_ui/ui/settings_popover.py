@@ -82,6 +82,7 @@ from ..core.config import (
     MIN_GLASS_OPACITY,
     FridayConfig,
 )
+from .acoustic_wave import WAVE_STYLE_NAMES
 from .ui_chips import make_mono_font, make_ui_font
 
 
@@ -644,16 +645,11 @@ class SettingsPopover(QWidget):
         root.addWidget(self._wave_label)
 
         self._wave_group = _SegmentedPillGroup(
-            items=[
-                (1, "1 Whisper"),
-                (2, "2 Chromatic"),
-                (3, "3 Harmonic"),
-                (4, "4 Braided"),
-            ],
+            items=[(int(style), name) for style, name in WAVE_STYLE_NAMES.items()],
             columns=2,
             parent=self,
         )
-        self._wave_group.set_value(3)
+        self._wave_group.set_value(1)
         self._wave_group.option_selected.connect(lambda val: self.wave_style_selected.emit(int(val)))
         root.addWidget(self._wave_group)
 

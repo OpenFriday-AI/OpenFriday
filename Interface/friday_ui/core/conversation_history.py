@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,35 @@ MAX_TURNS = 16
 MAX_MESSAGE_LENGTH = 6000
 MAX_HISTORY_BYTES = 1_048_576
 TERMINAL_STATUSES = frozenset({"done", "failed", "blocked", "cancelled", "interrupted"})
+
+
+_MONTH_ABBR = ("", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def format_relative_time(updated_at: float, now: float | None = None) -> str:
+    """Format a POSIX timestamp as a concise human-readable relative label."""
+    current = time.time() if now is None else float(now)
+    delta = max(0.0, current - float(updated_at))
+    if delta < 60:
+        return "Just now"
+    if delta < 3600:
+        return f"{int(delta // 60)}m ago"
+    try:
+        dt = datetime.fromtimestamp(updated_at).astimezone()
+        now_dt = datetime.fromtimestamp(current).astimezone()
+    except (OSError, OverflowError, ValueError):
+        return f"{int(delta // 3600)}h ago"
+    day_diff = (now_dt.date() - dt.date()).days
+    if day_diff <= 0:
+        return f"{max(1, int(delta // 3600))}h ago"
+    if day_diff == 1:
+        return "Yesterday"
+    if day_diff < 7:
+        return f"{day_diff}d ago"
+    month = _MONTH_ABBR[dt.month]
+    if dt.year == now_dt.year:
+        return f"{month} {dt.day}"
+    return f"{month} {dt.day}, {dt.year}"
 
 
 @dataclass

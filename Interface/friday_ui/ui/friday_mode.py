@@ -27,7 +27,7 @@ from __future__ import annotations
 import html
 import logging
 import math
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional
 
 try:
     from PyQt6.QtCore import (
@@ -42,20 +42,16 @@ try:
         pyqtSignal,
     )
     from PyQt6.QtGui import (
-        QBrush,
         QColor,
         QFont,
         QGuiApplication,
         QPainter,
         QPainterPath,
-        QPen,
-        QRadialGradient,
     )
     from PyQt6.QtWidgets import (
         QFrame,
         QHBoxLayout,
         QLabel,
-        QLayout,
         QPushButton,
         QSizePolicy,
         QVBoxLayout,
@@ -74,20 +70,16 @@ except ImportError:
         Signal as pyqtSignal,
     )
     from PySide6.QtGui import (
-        QBrush,
         QColor,
         QFont,
         QGuiApplication,
         QPainter,
         QPainterPath,
-        QPen,
-        QRadialGradient,
     )
     from PySide6.QtWidgets import (
         QFrame,
         QHBoxLayout,
         QLabel,
-        QLayout,
         QPushButton,
         QSizePolicy,
         QVBoxLayout,
@@ -95,7 +87,7 @@ except ImportError:
     )
 
 from ..core.state import AssistantState
-from .acoustic_wave import AcousticWave, WaveStyle
+from .acoustic_wave import AcousticWave, build_silhouette_path
 from .desktop_theme import icon
 from .ui_chips import make_ui_font
 
@@ -117,35 +109,6 @@ _PHASE_TO_STATE = {
     "paused": AssistantState.IDLE,
     "interrupted": AssistantState.IDLE,
     "degraded": AssistantState.IDLE,
-}
-
-# (core_rgb, mid_rgb, rim_rgb, glow_rgb) per WaveStyle — deep translucent core so
-# live AcousticWave filaments glow with crisp OLED contrast inside the silhouette.
-_STYLE_SILHOUETTE_PALETTES: dict[WaveStyle, Tuple[Tuple[int, int, int], ...]] = {
-    WaveStyle.WHISPER: (
-        (22, 20, 36),
-        (78, 72, 134),
-        (188, 182, 245),
-        (166, 160, 238),
-    ),
-    WaveStyle.CHROMATIC: (
-        (12, 24, 44),
-        (36, 108, 182),
-        (128, 218, 255),
-        (82, 188, 255),
-    ),
-    WaveStyle.HARMONIC: (
-        (20, 16, 38),
-        (92, 54, 152),
-        (194, 146, 255),
-        (164, 118, 252),
-    ),
-    WaveStyle.BRAIDED: (
-        (16, 20, 42),
-        (64, 88, 174),
-        (164, 186, 255),
-        (132, 162, 255),
-    ),
 }
 
 _PHASE_LABELS = {
@@ -296,29 +259,10 @@ def _build_energetic_silhouette(
     phase_t: float,
     activity: float,
     energy: float,
-    samples: int = 200,
+    samples: int = 180,
 ) -> QPainterPath:
-    """
-    Build a smooth organic 6/7-lobe synth-wave silhouette contour whose
-    undulation breathes gently when idle and ripples energetically when active.
-    """
-    lobe_amp_primary = base_r * (0.075 + 0.045 * activity + 0.035 * min(1.0, energy))
-    lobe_amp_secondary = base_r * (0.028 + 0.022 * activity)
-    path = QPainterPath()
-    for i in range(samples):
-        theta = (i * math.tau) / samples
-        w1 = math.sin(theta * 6.0 + phase_t * 1.35)
-        w2 = math.cos(theta * 3.0 - phase_t * 0.95)
-        w3 = math.sin(theta * 9.0 + phase_t * 1.9) * 0.25
-        r = base_r + lobe_amp_primary * w1 + lobe_amp_secondary * (w2 + w3)
-        px = cx + math.cos(theta) * r
-        py = cy + math.sin(theta) * r
-        if i == 0:
-            path.moveTo(px, py)
-        else:
-            path.lineTo(px, py)
-    path.closeSubpath()
-    return path
+    """Delegate to the shared sculptural 6-lobe silhouette builder."""
+    return build_silhouette_path(cx, cy, base_r, phase_t, activity, energy, samples=samples)
 
 
 class SynthWaveOrbWidget(QWidget):
@@ -399,66 +343,16 @@ class SynthWaveOrbWidget(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        w = float(self.width())
-        h = float(self.height())
-        cx, cy = w * 0.5, h * 0.5
-        base_r = min(w, h) * 0.34
-
-        phase_t = 0.0 if self._reduced_motion else self._wave.time
-        if self._phase in ("paused", "interrupted"):
-            activity = 0.16
-            energy = 0.0
-        else:
-            activity = 0.35 if self._reduced_motion else max(0.24, self._wave.activity)
-            energy = 0.0 if self._reduced_motion else (
-                self._wave.audio_level * 0.8 + self._wave.energy_pulse * 0.12
-            )
-
-        core_rgb, mid_rgb, rim_rgb, glow_rgb = _STYLE_SILHOUETTE_PALETTES.get(
-            self._wave.style, _STYLE_SILHOUETTE_PALETTES[WaveStyle.HARMONIC]
-        )
-        if self._phase in ("interrupted", "paused"):
-            mid_rgb, rim_rgb, glow_rgb = (248, 134, 134), (220, 72, 92), (248, 113, 113)
-        elif self._phase == "degraded":
-            mid_rgb, rim_rgb, glow_rgb = (252, 200, 104), (235, 146, 38), (245, 158, 11)
-
-        # 1. Soft radial ambient glow behind the organic silhouette
-        glow_r = base_r * 1.44
-        glow_alpha = int((112 if self._hovered else 86) + 36 * activity)
-        aura = QRadialGradient(cx, cy, glow_r)
-        aura.setColorAt(0.25, QColor(*glow_rgb, min(165, glow_alpha)))
-        aura.setColorAt(0.72, QColor(*rim_rgb, int(glow_alpha * 0.32)))
-        aura.setColorAt(1.0, QColor(*glow_rgb, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(aura))
-        painter.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
-
-        # 2. Energetic organic multi-lobed silhouette with deep translucent core
-        # so the luminous AcousticWave rings pop with crisp high contrast.
-        silhouette = _build_energetic_silhouette(cx, cy, base_r, phase_t, activity, energy)
-        body_grad = QRadialGradient(cx, cy, base_r * 1.18)
-        body_grad.setColorAt(0.0, QColor(*core_rgb, 240))
-        body_grad.setColorAt(0.58, QColor(*mid_rgb, 224))
-        body_grad.setColorAt(0.92, QColor(*rim_rgb, 212))
-        body_grad.setColorAt(1.0, QColor(*rim_rgb, 185))
-        painter.setBrush(QBrush(body_grad))
-        painter.setPen(QPen(QColor(*rim_rgb, 225 if self._hovered else 185), 1.35))
-        painter.drawPath(silhouette)
-
-        # 3. Live AcousticWave rings/ribbons dancing cleanly inside the silhouette
-        painter.save()
-        painter.setClipPath(silhouette)
-        wave_pad = (min(w, h) - base_r * 2.38) * 0.5
-        wave_rect = QRectF(wave_pad, wave_pad, w - wave_pad * 2.0, h - wave_pad * 2.0)
+        tint = self._phase if self._phase in ("paused", "interrupted", "degraded") else None
         self._wave.render_in_rect(
             painter,
-            wave_rect,
+            QRectF(0.0, 0.0, float(self.width()), float(self.height())),
             hero_mode=False,
             light_surface=False,
             reduced_motion=self._reduced_motion,
+            hovered=self._hovered,
+            tint_override=tint,
         )
-        painter.restore()
         painter.end()
 
     def enterEvent(self, event) -> None:
@@ -1080,10 +974,12 @@ class FridayModeController:
                 pass
 
     def enter(self, *, reduced_motion: bool = False) -> bool:
-        """Activate Detached Friday Mode without dropping runtime state."""
+        """Activate Detached Friday Mode with a fresh pill surface."""
         try:
             if self.pill is None:
                 self.pill = self._pill_factory()
+            self.pill.clear_answer()
+            self.pill.clear_approval()
             self.pill.set_reduced_motion(reduced_motion)
             self.pill.set_phase("listening")
             self.pill.show()
@@ -1100,7 +996,7 @@ class FridayModeController:
             return False
 
     def exit(self) -> None:
-        """Return to Docked Sidebar mode while keeping all runtime/task state intact."""
+        """Close Detached Friday Mode and clear its ephemeral pill state."""
         self.active = False
         if self._telemetry is not None:
             try:
@@ -1109,6 +1005,8 @@ class FridayModeController:
                 pass
         if self.pill is not None:
             try:
+                self.pill.clear_answer()
+                self.pill.clear_approval()
                 self.pill.hide()
             except Exception as exc:
                 self._disable_unattended(f"FridayModePill hide failed: {exc}")

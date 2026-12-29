@@ -482,3 +482,205 @@ def test_friday_mode_pill_streaming_reuses_bubbles_and_never_drifts_anchor(qapp)
         assert abs((pill.x() + pill.width() // 2) - initial_center_x) <= 1
     finally:
         pill.close()
+
+
+def test_friday_mode_conversation_and_tasks_do_not_leak_into_docked_after_exit(qapp, tmp_path: Path):
+    import time
+    from friday_bridge.omni_adapter import FakeOmniAdapter
+    from friday_harness.runtime.service import FridayRuntimeService
+    from friday_ui.core.runtime_bridge import RuntimeBridge
+
+    try:
+        from PyQt6.QtTest import QTest
+    except ImportError:
+        from PySide6.QtTest import QTest
+
+    def _wait_until(pred, ms: int = 4000) -> None:
+        deadline = time.monotonic() + ms / 1000.0
+        while time.monotonic() < deadline:
+            if pred():
+                return
+            QTest.qWait(10)
+        assert pred()
+
+    cfg = ConfigManager(config_path=tmp_path / "config_iso.json")
+    cfg.update(runtime_engine="runtime", friday_output_mode="text")
+    history_file = tmp_path / "history_iso.json"
+    adapter = FakeOmniAdapter(
+        responses=[
+            "Just chilling!",
+            "Looking for cats",
+            "Docked summary ready.",
+            "On it in Friday Mode.",
+            "Docked follow-up reply.",
+        ]
+    )
+    service = FridayRuntimeService(
+        adapter=adapter,
+        memory_db_path=tmp_path / "mem_iso.db",
+        enable_knowledge_tools=False,
+        enable_mcp=False,
+    )
+    service.start()
+    bridge = RuntimeBridge(service=service)
+    win = DesktopAssistantWindow(
+        config_manager=cfg,
+        history_path=history_file,
+        runtime_bridge=bridge,
+    )
+    win.show()
+    qapp.processEvents()
+    try:
+        # Case A: Docked starts on Welcome screen -> 2 Friday Mode voice turns -> exit Friday Mode
+        assert win._conversation_id is None
+        assert win._conversations == {}
+        assert win.enter_friday_mode() is True
+        _wait_until(lambda: bridge.last_state and bridge.last_state["ui_mode"] == "friday_mode")
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+
+        win.receive_transcription("Hey, what up?")
+        _wait_until(lambda: win._friday_active_task_id is None and pill.bubble_stack.bubble_texts == ["Just chilling!"])
+
+        # Re-enter listening state and submit a second Friday Mode turn
+        win.set_state(AssistantState.LISTENING)
+        win.receive_transcription("Hey, can you look for cats?")
+        _wait_until(lambda: win._friday_active_task_id is None and pill.bubble_stack.bubble_texts == ["Looking for cats"])
+
+        # Exit Friday Mode -> Docked MUST remain completely clean (Welcome screen, zero Friday turns/tasks/history)
+        win.exit_friday_mode()
+        qapp.processEvents()
+        _wait_until(lambda: bridge.last_state and bridge.last_state["ui_mode"] == "docked")
+        assert win.is_friday_mode is False
+        assert win._conversation_id is None
+        assert win._conversations == {}
+        assert win.task_manager.list_tabs() == []
+        assert win._standalone_text == ""
+        assert service._history == []
+        assert not history_file.exists() or "Hey, what up?" not in history_file.read_text()
+
+        # Case B: Docked has an existing conversation -> Friday Mode turn + approval -> exit Friday Mode
+        win._submit("Summarize my notes")
+        _wait_until(
+            lambda: win._runtime_active_task_id is None
+            and win._current_conversation() is not None
+            and win._current_conversation().turns[0].status == "done"
+        )
+        docked_conv_id = win._conversation_id
+        assert docked_conv_id is not None
+        assert win._current_conversation().turns[0].assistant == "Docked summary ready."
+        docked_task_ids = [t.task_id for t in win.task_manager.list_tabs()]
+        assert len(docked_task_ids) == 1
+
+        assert win.enter_friday_mode() is True
+        _wait_until(lambda: bridge.last_state and bridge.last_state["ui_mode"] == "friday_mode")
+        # Fresh pill surface on re-entry (previous session's bubble was cleared on exit)
+        assert pill.bubble_stack.bubble_texts == []
+
+        win.receive_transcription("Open my browser")
+        _wait_until(
+            lambda: win._friday_active_task_id is None
+            and pill.bubble_stack.bubble_texts == ["On it in Friday Mode."]
+        )
+
+        # Approval requested inside Friday Mode must NOT create a Docked conversation or TaskSession
+        apr_results = []
+        apr_id = win.request_human_approval(
+            {"request_id": "apr-friday-1", "task_id": "friday-live-99", "ui_mode": "friday_mode", "reason": "Approve?"},
+            lambda ok: apr_results.append(ok),
+        )
+        assert apr_id == "apr-friday-1"
+        assert pill.active_approval_id == "apr-friday-1"
+        assert win._conversation_id == docked_conv_id
+        assert [t.task_id for t in win.task_manager.list_tabs()] == docked_task_ids
+
+        # Exiting Friday Mode fails-closed any pending Friday approval and returns cleanly to Docked conversation
+        win.exit_friday_mode()
+        qapp.processEvents()
+        _wait_until(lambda: bridge.last_state and bridge.last_state["ui_mode"] == "docked")
+        assert apr_results == [False]
+        assert win._conversation_id == docked_conv_id
+        assert len(win._conversations) == 1
+        assert len(win._current_conversation().turns) == 1
+        assert win._current_conversation().turns[0].user == "Summarize my notes"
+        assert [t.task_id for t in win.task_manager.list_tabs()] == docked_task_ids
+        assert service._history == [("Summarize my notes", "Docked summary ready.")]
+
+        # Docked follow-up works cleanly after exiting Friday Mode
+        win._submit("Next docked question")
+        _wait_until(
+            lambda: win._runtime_active_task_id is None
+            and len(win._current_conversation().turns) == 2
+            and win._current_conversation().turns[1].status == "done"
+        )
+        assert win._current_conversation().turns[1].assistant == "Docked follow-up reply."
+    finally:
+        win.shutdown_workers()
+        win.close()
+        service.shutdown()
+
+
+def test_exiting_friday_mode_mid_flight_cancels_friday_turn_without_docked_leak(qapp, tmp_path: Path):
+    import time
+    from friday_bridge.omni_adapter import FakeOmniAdapter
+    from friday_harness.runtime.service import FridayRuntimeService
+    from friday_ui.core.runtime_bridge import RuntimeBridge
+
+    try:
+        from PyQt6.QtTest import QTest
+    except ImportError:
+        from PySide6.QtTest import QTest
+
+    def _wait_until(pred, ms: int = 4000) -> None:
+        deadline = time.monotonic() + ms / 1000.0
+        while time.monotonic() < deadline:
+            if pred():
+                return
+            QTest.qWait(10)
+        assert pred()
+
+    cfg = ConfigManager(config_path=tmp_path / "config_mid.json")
+    cfg.update(runtime_engine="runtime", friday_output_mode="text")
+    adapter = FakeOmniAdapter(
+        response_fn=lambda _inputs, _mode, _depth: ["Slow ", "Friday ", "Mode ", "stream ", "reply."],
+        token_delay_sec=0.05,
+    )
+    service = FridayRuntimeService(
+        adapter=adapter,
+        memory_db_path=tmp_path / "mem_mid.db",
+        enable_knowledge_tools=False,
+        enable_mcp=False,
+    )
+    service.start()
+    bridge = RuntimeBridge(service=service)
+    win = DesktopAssistantWindow(
+        config_manager=cfg,
+        history_path=tmp_path / "history_mid.json",
+        runtime_bridge=bridge,
+    )
+    win.show()
+    qapp.processEvents()
+    try:
+        assert win.enter_friday_mode() is True
+        _wait_until(lambda: bridge.last_state and bridge.last_state["ui_mode"] == "friday_mode")
+
+        win.receive_transcription("Do something slow in Friday Mode")
+        _wait_until(lambda: win._friday_active_task_id is not None and bool(win._friday_stream_buffer))
+
+        # Exit Friday Mode mid-flight
+        win.exit_friday_mode()
+        qapp.processEvents()
+        _wait_until(lambda: bridge.last_state and bridge.last_state["ui_mode"] == "docked")
+        _wait_until(lambda: service._active_turn_task is None)
+        QTest.qWait(50)
+
+        assert win.is_friday_mode is False
+        assert win._conversation_id is None
+        assert win._conversations == {}
+        assert win.task_manager.list_tabs() == []
+        assert win._standalone_text == ""
+        assert service._history == []
+    finally:
+        win.shutdown_workers()
+        win.close()
+        service.shutdown()

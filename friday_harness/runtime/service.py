@@ -284,6 +284,7 @@ class FridayRuntimeService:
         self._stopping = False
         self._life_lock = threading.RLock()
         self._history: List[Tuple[str, str]] = []
+        self._task_ui_modes: Dict[str, str] = {}
         self._turn_lock: Optional[asyncio.Lock] = None
         self._pump_task: Optional[asyncio.Task] = None
         self._active_turn_task: Optional[asyncio.Task] = None
@@ -345,6 +346,7 @@ class FridayRuntimeService:
         kind = event.kind
         p = event.payload or {}
         task_id = str(p.get("task_id") or event.task_id or "")
+        evt_ui_mode = self._task_ui_modes.get(task_id, self.runtime.state.ui_mode)
         if kind == "tool.proposed":
             tool_name = str(p.get("tool") or "")
             tool_args = dict(p.get("args") or {}) if isinstance(p.get("args"), dict) else {}
@@ -365,6 +367,7 @@ class FridayRuntimeService:
                 {
                     "event_type": "tool_started",
                     "task_id": task_id,
+                    "ui_mode": evt_ui_mode,
                     "payload": evt_payload,
                 },
             )
@@ -374,6 +377,7 @@ class FridayRuntimeService:
                 {
                     "event_type": "tool_finished",
                     "task_id": task_id,
+                    "ui_mode": evt_ui_mode,
                     "payload": {
                         "tool": str(p.get("tool") or ""),
                         "success": bool(p.get("success", False)),
@@ -793,8 +797,8 @@ class FridayRuntimeService:
 
     async def _set_ui_mode_impl(self, ui_mode: str) -> WorldState:
         state = await self.runtime.switch_ui_mode(ui_mode)
-        if state.ui_mode == "friday_mode":
-            self.live_action_loop.reset_session()
+        # Always reset the isolated Friday Mode rolling motor buffer on enter or exit.
+        self.live_action_loop.reset_session()
         return state
 
     async def _set_mode_impl(self, mode: str) -> WorldState:
@@ -961,6 +965,17 @@ class FridayRuntimeService:
         async with self._turn_lock:
             started_ns = time.monotonic_ns()
             task_goal = clean_text or "Spoken request"
+            requested_ui_mode = str(meta.get("ui_mode") or "").strip().lower()
+            turn_ui_mode = (
+                requested_ui_mode
+                if requested_ui_mode in ("docked", "friday_mode")
+                else self.runtime.state.ui_mode
+            )
+            is_friday_turn = turn_ui_mode == "friday_mode"
+            self._task_ui_modes[task_id] = turn_ui_mode
+            if len(self._task_ui_modes) > 128:
+                self._task_ui_modes.pop(next(iter(self._task_ui_modes)), None)
+
             # Explicit new user turn always clears any prior emergency-stop latch.
             self.runtime.scheduler.clear_stop()
 
@@ -972,6 +987,7 @@ class FridayRuntimeService:
                     "task_id": task_id,
                     "metadata": meta,
                     "has_audio": bool(audio_16k_pcm or audio_path),
+                    "ui_mode": turn_ui_mode,
                 },
                 source="user",
                 priority=EventPriority.LIVE_CONVERSATION,
@@ -982,7 +998,8 @@ class FridayRuntimeService:
                 {
                     "event_type": "task_started",
                     "task_id": task_id,
-                    "payload": {"objective": task_goal},
+                    "ui_mode": turn_ui_mode,
+                    "payload": {"objective": task_goal, "ui_mode": turn_ui_mode},
                 },
             )
 
@@ -1013,6 +1030,7 @@ class FridayRuntimeService:
                     {
                         "event_type": "tool_intent_started",
                         "task_id": task_id,
+                        "ui_mode": turn_ui_mode,
                         "payload": {"tool": tool_name},
                     },
                 )
@@ -1023,6 +1041,7 @@ class FridayRuntimeService:
                     {
                         "event_type": "hud_highlight",
                         "task_id": task_id,
+                        "ui_mode": turn_ui_mode,
                         "payload": dict(payload or {}),
                     },
                 )
@@ -1033,6 +1052,7 @@ class FridayRuntimeService:
                     {
                         "event_type": "friday_response",
                         "task_id": task_id,
+                        "ui_mode": turn_ui_mode,
                         "payload": dict(payload or {}),
                     },
                 )
@@ -1040,7 +1060,7 @@ class FridayRuntimeService:
             current = asyncio.current_task()
             self._active_turn_task = current
             try:
-                if self.runtime.state.ui_mode == "friday_mode":
+                if is_friday_turn:
                     # Explicit user-initiated Friday Mode turn grants local motor scope
                     # (click/drag/scroll/type_text/press_key) for this task_id only;
                     # GuiLease, coordinate freshness, user override, and emergency stop
@@ -1136,7 +1156,7 @@ class FridayRuntimeService:
                 )
 
             duration_ms = (time.monotonic_ns() - started_ns) / 1_000_000.0
-            if status == "completed":
+            if status == "completed" and not is_friday_turn:
                 self._history.append((clean_text or "[voice]", answer_text))
                 self._history = self._history[-self.max_history_turns :]
             elif error_message:
@@ -1147,6 +1167,7 @@ class FridayRuntimeService:
                 {
                     "event_type": "task_finished",
                     "task_id": task_id,
+                    "ui_mode": turn_ui_mode,
                     "payload": {
                         "status": status,
                         "final_response": answer_text,
@@ -1167,7 +1188,7 @@ class FridayRuntimeService:
                 "steps": len(turn_res.steps),
                 "duration_ms": round(duration_ms, 3),
                 "state_version": self.runtime.state.version,
-                "ui_mode": self.runtime.state.ui_mode,
+                "ui_mode": turn_ui_mode,
                 "metadata": dict(turn_res.metadata or {}),
             }
             self.last_answer = result
@@ -1343,11 +1364,13 @@ class FridayRuntimeService:
                 priority=EventPriority.LIVE_CONVERSATION,
                 task_id=pending.proposal.task_id or None,
             )
+        evt_ui_mode = self._task_ui_modes.get(pending.proposal.task_id, self.runtime.state.ui_mode)
         self._notify(
             "agent_event",
             {
                 "event_type": "approval_resolved",
                 "task_id": pending.proposal.task_id,
+                "ui_mode": evt_ui_mode,
                 "payload": {
                     "approval_id": pending.approval_id,
                     "approved": bool(approved),
@@ -1397,10 +1420,12 @@ class FridayRuntimeService:
         redacted_args: Dict[str, Any] = {
             str(key): _safe_arg(value) for key, value in dict(redacted_source or {}).items()
         }
+        evt_ui_mode = self._task_ui_modes.get(proposal.task_id, self.runtime.state.ui_mode)
         payload = {
             "approval_id": approval_id,
             "request_id": approval_id,
             "task_id": proposal.task_id,
+            "ui_mode": evt_ui_mode,
             "tool": proposal.tool,
             "args": redacted_args,
             "args_hash": canonical_args_hash(proposal.args or {}),
@@ -1424,6 +1449,7 @@ class FridayRuntimeService:
             {
                 "event_type": "approval_requested",
                 "task_id": proposal.task_id,
+                "ui_mode": evt_ui_mode,
                 "payload": payload,
             },
         )

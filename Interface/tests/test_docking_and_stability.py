@@ -414,32 +414,47 @@ def test_acoustic_wave_damped_state_transitions_and_all_styles(qapp: QApplicatio
 
 
 def test_voice_orb_and_pill_timer_lifecycle(desktop_win, qapp: QApplication) -> None:
-    orb: VoiceOrb = desktop_win.desktop._orb
-    assert orb._animation.isActive()
-    assert not desktop_win.anim_timer.isActive()
+    # Standalone VoiceOrb starts animating when shown and stops when hidden
+    orb = VoiceOrb(desktop_win.wave)
+    try:
+        orb.show()
+        qapp.processEvents()
+        assert orb._animation.isActive()
+        assert not desktop_win.anim_timer.isActive()
 
-    # Hiding the window stops VoiceOrb timer
+        orb.hide()
+        qapp.processEvents()
+        assert not orb._animation.isActive()
+    finally:
+        orb.close()
+
+    # Settings wave preview timer runs only while Settings is visible and motion is enabled
+    desktop_win.desktop.open_settings()
+    qapp.processEvents()
+    preview = desktop_win.desktop._wave_selector._thumbnail
+    assert preview._timer.isActive()
+
     desktop_win.hide()
     qapp.processEvents()
-    assert not orb._animation.isActive()
+    assert not preview._timer.isActive()
     assert not desktop_win.anim_timer.isActive()
 
-    # Showing again restarts VoiceOrb timer
     desktop_win.show()
+    desktop_win.desktop.open_settings()
     qapp.processEvents()
-    assert orb._animation.isActive()
+    assert preview._timer.isActive()
+    desktop_win.desktop.close_settings()
 
-    # Collapsing to pill stops VoiceOrb timer and starts pill anim_timer
+    # Collapsing to pill starts pill anim_timer
     desktop_win.set_collapsed(True, animate=False, persist=False)
     qapp.processEvents()
-    assert not orb._animation.isActive()
     assert desktop_win.anim_timer.isActive()
 
     # Reduced motion stops pill anim_timer too
     desktop_win.config_manager.update(reduced_motion=True)
     qapp.processEvents()
     assert not desktop_win.anim_timer.isActive()
-    assert not orb._animation.isActive()
+    assert not preview._timer.isActive()
 
 
 # ---------------------------------------------------------------------------

@@ -67,7 +67,7 @@ class FridayConfig:
     """Persistent UI and interaction configuration for Friday."""
 
     language: str = "auto"
-    wave_style: int = 3
+    wave_style: int = 1
     dock_mode: str = "right"
     collapsed: bool = False
     glass_opacity: float = 0.88
@@ -111,7 +111,7 @@ class FridayConfig:
         lang = str(self.language).strip().lower() if self.language is not None else "auto"
         self.language = lang if lang in VALID_LANGUAGES else "auto"
 
-        self.wave_style = _clamp_int(self.wave_style, MIN_WAVE_STYLE, MAX_WAVE_STYLE, 3)
+        self.wave_style = _clamp_int(self.wave_style, MIN_WAVE_STYLE, MAX_WAVE_STYLE, 1)
 
         dock = str(self.dock_mode).strip().lower() if self.dock_mode is not None else "right"
         self.dock_mode = dock if dock in VALID_DOCK_MODES else "right"

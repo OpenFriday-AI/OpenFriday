@@ -84,7 +84,7 @@ from ..core.task_model import (
     _sanitize_stream_text,
 )
 from ..core.workers import HarnessExecutionWorker
-from .acoustic_wave import AcousticWave, WaveStyle
+from .acoustic_wave import AcousticWave, WAVE_STYLE_NAMES, WaveStyle
 from .action_hud import ActionHudOverlay
 from .approval_card import ApprovalCard
 from .harness_card import HarnessCard
@@ -2132,15 +2132,10 @@ class AssistantWindow(QWidget):
             """
         )
 
-        waves = [
-            (1, "1. Whisper Filaments (Text)"),
-            (2, "2. Chromatic Ribbon (Vision)"),
-            (3, "3. Harmonic Resonant (Audio - Default)"),
-            (4, "4. Multi-Harmonic Braided (Omni)"),
-        ]
-        for idx, name in waves:
+        for style, name in WAVE_STYLE_NAMES.items():
+            idx = int(style)
             prefix = "* " if int(self.wave.style) == idx else "  "
-            action = menu.addAction(f"{prefix}{name}")
+            action = menu.addAction(f"{prefix}{idx}. {name}")
             action.triggered.connect(lambda _checked=False, s=idx: self.set_wave_style(s))
 
         menu.addSeparator()
@@ -2287,8 +2282,8 @@ class AssistantWindow(QWidget):
         p.setPen(QPen(border_header, 1.0))
         p.drawLine(QPointF(content_left, header_h - 0.5), QPointF(w, header_h - 0.5))
 
-        # 1. Left: uppercase wordmark anchored flush-left in #E5E5E5
-        brand = self._strings.get("brand", "FRIDAY.AI").upper()
+        # 1. Left: clean wordmark anchored flush-left in #E5E5E5
+        brand = self._strings.get("brand", "Friday")
         p.setFont(self._brand_font)
         p.setPen(self._tokens.get("text_wordmark", QColor(229, 229, 229)))
         p.drawText(
@@ -2352,8 +2347,8 @@ class AssistantWindow(QWidget):
         text_x = 60.0
         text_w = max(20.0, self.width() - text_x - 14.0)
 
-        # Top row: FRIDAY.AI + #4ADE80 telemetry dot
-        brand = self._strings.get("brand", "FRIDAY.AI").upper()
+        # Top row: Friday + #4ADE80 telemetry dot
+        brand = self._strings.get("brand", "Friday")
         p.setFont(self._pill_title_font)
         p.setPen(self._tokens.get("text_wordmark", QColor(229, 229, 229)))
         title_rect = QRectF(text_x, 12.0, text_w - 14.0, 18.0)

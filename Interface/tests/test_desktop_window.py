@@ -15,11 +15,11 @@ import pytest
 try:
     from PyQt6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, Qt, pyqtSignal
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QApplication, QPushButton
+    from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 except ImportError:
     from PySide6.QtCore import QObject, QPoint, QPropertyAnimation, QRect, Qt, Signal as pyqtSignal
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QPushButton
+    from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
 from Interface.friday_ui.core.config import ConfigManager
 from Interface.friday_ui.core.conversation_history import load_history
@@ -236,27 +236,29 @@ def test_present_reopens_hidden_and_minimized_windows(window):
     assert window.isVisible() and not window.isMinimized()
 
 
-def test_synth_wave_renders_in_welcome_and_collapsed_modes(window):
-    orb = window.desktop._orb
-    assert orb._animation.isActive()
+def test_synth_wave_renders_in_settings_and_collapsed_modes(window):
+    window.desktop.open_settings()
+    preview = window.desktop._wave_selector._thumbnail
+    assert preview._timer.isActive()
     window.config_manager.update(reduced_motion=True)
-    assert not orb._animation.isActive()
+    assert not preview._timer.isActive()
 
-    expanded_frames, compact_frames = [], []
+    preview_frames, compact_frames = [], []
     for style in range(1, 5):
         window.set_wave_style(style)
-        expanded_frames.append(orb.grab().toImage())
+        preview_frames.append(preview.grab().toImage())
         window.set_collapsed(True, animate=False, persist=False)
         compact_frames.append(window.grab(QRect(10, (window.height() - 44) // 2, 44, 44)).toImage())
         window.set_collapsed(False, animate=False, persist=False)
 
-    for frames in (expanded_frames, compact_frames):
+    for frames in (preview_frames, compact_frames):
         assert all(frame != other for index, frame in enumerate(frames) for other in frames[index + 1:])
     assert window.config.wave_style == 4
-    idle = orb.grab().toImage()
+    idle = preview.grab().toImage()
     window.set_state(AssistantState.LISTENING)
-    assert idle != orb.grab().toImage()
-    assert not orb._animation.isActive()
+    assert idle != preview.grab().toImage()
+    assert not preview._timer.isActive()
+    window.desktop.close_settings()
 
 
 def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
@@ -264,14 +266,19 @@ def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
     settings = window.desktop
     QTest.mouseClick(settings._settings_button, Qt.MouseButton.LeftButton)
     selector = settings._wave_selector
-    assert selector._name.accessibleName() == "Acoustic Ripples"
-    assert selector._position.text() == "3 of 4"
+    assert selector._name.accessibleName() == "Obsidian"
+    assert selector._position.text() == "1 of 4"
     assert selector._previous.isVisible() and selector._next.isVisible()
-    initial_preview = selector.grab(selector._thumbnail.geometry()).toImage()
+    initial_preview = selector._thumbnail.grab().toImage()
     parts = (selector, selector._previous, selector._thumbnail, selector._name, selector._position, selector._next)
     initial_geometry = tuple(part.geometry() for part in parts)
 
-    for style, name in ((4, "Omni Braid"), (1, "Pearl & Lilac"), (2, "Chromatic Ribbons"), (3, "Acoustic Ripples")):
+    for style, name in (
+        (2, "Nebula"),
+        (3, "Arctic"),
+        (4, "Champagne"),
+        (1, "Obsidian"),
+    ):
         QTest.mouseClick(selector._next, Qt.MouseButton.LeftButton)
         desktop_qapp.processEvents()
         assert tuple(part.geometry() for part in parts) == initial_geometry
@@ -279,17 +286,46 @@ def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
         assert selector._position.text() == f"{style} of 4"
         assert window.get_wave_style() == style
         assert ConfigManager(window.config_manager.config_path).config.wave_style == style
-        if style == 4:
-            assert selector.grab(selector._thumbnail.geometry()).toImage() != initial_preview
+        if style == 2:
+            assert selector._thumbnail.grab().toImage() != initial_preview
 
     window.set_wave_style(1)
-    assert selector._name.accessibleName() == "Pearl & Lilac"
+    assert selector._name.accessibleName() == "Obsidian"
     QTest.mouseClick(selector._previous, Qt.MouseButton.LeftButton)
     assert window.get_wave_style() == 4
     QTest.keyClick(selector._previous, Qt.Key.Key_Right)
     assert window.get_wave_style() == 1
     QTest.keyClick(selector._previous, Qt.Key.Key_Left)
     assert window.get_wave_style() == 4
+
+
+def test_overhauled_main_screen_decluttered_no_friday_ai_text_and_no_reply_stars(window):
+    from Interface.friday_ui.ui.desktop_components import AssistantTurn, Glyph, IconButton, VoiceOrb
+
+    view = window.desktop
+    # 1. Header has the single crisp friday_mode icon button top-left (no text pill, no "FRIDAY.AI", no duplicate icons)
+    header_labels = [lbl.text() for lbl in view._header_bar.findChildren(QLabel)]
+    assert not any("FRIDAY" in txt or ".AI" in txt for txt in header_labels)
+    assert isinstance(view._friday_mode_button, IconButton)
+    assert view._friday_mode_button.glyph == "friday_mode"
+    assert view._friday_mode_button.text() == ""
+    assert not any(g.name in ("friday_mark", "friday_mode") for g in view._header_bar.findChildren(Glyph))
+
+    # 2. Welcome screen hides redundant titlebar, has no middle synth wave, and hides "+" button
+    assert view._titlebar.isHidden()
+    assert view._new_button.isHidden()
+    assert view._welcome.findChildren(VoiceOrb) == []
+
+    # 3. Conversation timeline shows titlebar + "+" button, and assistant turns have NO star glyph
+    view.show_conversation([
+        MessageView("user", "Hello"),
+        MessageView("assistant", "Clean reply with no sparkle star."),
+    ])
+    assert not view._titlebar.isHidden()
+    assert not view._new_button.isHidden()
+    turns = view.findChildren(AssistantTurn)
+    assert len(turns) == 1
+    assert not any(g.name == "star" for g in turns[0].findChildren(Glyph))
 
 
 def test_native_approval_uses_matching_callback_and_denies_hidden_review(window):
@@ -553,8 +589,10 @@ def test_hud_enabled_gate_and_capture_mute_wiring(window):
     assert win.action_hud.canvas_overlay.isVisible() is False
 
 
-def test_privacy_settings_decoupled_local_and_remote_toggles_and_open_folder(window, tmp_path, monkeypatch):
+def test_privacy_settings_unified_toggles_live_telemetry_and_open_folder(window, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QLabel
     from Interface.friday_ui.ui import desktop_window as dw_mod
+    from Interface.friday_ui.ui.desktop_components import Toggle
 
     win = window
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
@@ -565,41 +603,54 @@ def test_privacy_settings_decoupled_local_and_remote_toggles_and_open_folder(win
     win.desktop._open_privacy_button.click()
     assert win.desktop._settings_stack.currentWidget() is win.desktop._privacy_settings_page
 
-    # All local & remote toggles default to False (strict opt-in)
+    # Exactly 2 toggles + 1 Open folder button, and zero em dashes in copy
+    privacy_toggles = win.desktop._privacy_settings_page.findChildren(Toggle)
+    assert len(privacy_toggles) == 2
+    assert not hasattr(win.desktop, "_local_metrics_control")
+    assert not hasattr(win.desktop, "_local_logs_control")
+    for lbl in win.desktop._privacy_settings_page.findChildren(QLabel):
+        assert "—" not in lbl.text()
+
+    # All sharing/local flags default to False (strict opt-in)
     assert win.config.save_local_metrics is False
     assert win.config.save_local_logs is False
     assert win.config.telemetry_share_usage is False
     assert win.config.telemetry_share_crashes is False
     assert win.config.telemetry_share_conversations is False
-    assert win.desktop._local_metrics_control.isChecked() is False
-    assert win.desktop._local_logs_control.isChecked() is False
     assert win.desktop._share_metrics_control.isChecked() is False
     assert win.desktop._share_logs_chats_control.isChecked() is False
 
-    # Enabling local metrics/logs NEVER enables remote sharing
-    win.desktop.setting_changed.emit("save_local_metrics", True)
-    win.desktop.setting_changed.emit("save_local_logs", True)
+    # Toggling Share anonymous metrics & crashes enables local metrics + remote metrics/crashes live
+    win.desktop._share_metrics_control.click()
     assert win.config.save_local_metrics is True
+    assert win.config.telemetry_share_usage is True
+    assert win.config.telemetry_share_crashes is True
+    assert win.config.save_local_logs is False
+    assert win.config.telemetry_share_conversations is False
+    if win._telemetry_client is not None:
+        assert win._telemetry_client.config.share_usage is True
+        assert win._telemetry_client.config.share_crashes is True
+        assert win._telemetry_client.config.share_conversations is False
+
+    # Toggling Share redacted logs & chats enables local logs + remote conversations live
+    win.desktop._share_logs_chats_control.click()
     assert win.config.save_local_logs is True
+    assert win.config.telemetry_share_conversations is True
+    if win._telemetry_client is not None:
+        assert win._telemetry_client.config.share_conversations is True
+
+    # Turning both back OFF disables local + remote flags immediately
+    win.desktop._share_metrics_control.click()
+    win.desktop._share_logs_chats_control.click()
+    assert win.config.save_local_metrics is False
+    assert win.config.save_local_logs is False
     assert win.config.telemetry_share_usage is False
     assert win.config.telemetry_share_crashes is False
     assert win.config.telemetry_share_conversations is False
-    assert win.desktop._local_metrics_control.isChecked() is True
-    assert win.desktop._local_logs_control.isChecked() is True
-    assert win.desktop._share_metrics_control.isChecked() is False
-    assert win.desktop._share_logs_chats_control.isChecked() is False
-
-    # Enabling remote sharing toggles updates only the remote telemetry flags
-    win.desktop.setting_changed.emit("share_remote_metrics", True)
-    assert win.config.telemetry_share_usage is True
-    assert win.config.telemetry_share_crashes is True
-    assert win.config.telemetry_share_conversations is False
-    assert win.desktop._share_metrics_control.isChecked() is True
-    assert win.desktop._share_logs_chats_control.isChecked() is False
-
-    win.desktop.setting_changed.emit("share_remote_logs", True)
-    assert win.config.telemetry_share_conversations is True
-    assert win.desktop._share_logs_chats_control.isChecked() is True
+    if win._telemetry_client is not None:
+        assert win._telemetry_client.config.share_usage is False
+        assert win._telemetry_client.config.share_crashes is False
+        assert win._telemetry_client.config.share_conversations is False
 
     # Clicking Open folder invokes QDesktopServices.openUrl on XDGPaths.runs_dir()
     opened_urls = []
@@ -612,3 +663,307 @@ def test_privacy_settings_decoupled_local_and_remote_toggles_and_open_folder(win
     # Back button returns to main Settings page
     win.desktop._privacy_back_button.click()
     assert win.desktop._settings_stack.currentWidget() is win.desktop._settings_main_page
+
+
+def test_assistant_markdown_rendering_is_safe_themed_and_copies_raw_source(desktop_qapp, window):
+    from Interface.friday_ui.ui.desktop_components import AssistantTurn, markdown_to_html
+    from Interface.friday_ui.ui.desktop_theme import PALETTES
+
+    raw = (
+        "## Summary\n"
+        "Use **bold**, *italic*, and `pytest -q`.\n\n"
+        "- Item one\n"
+        "- <script>alert(1)</script> & <img src=x onerror=alert(2)>\n\n"
+        "```python\n"
+        "def add(a, b):\n"
+        "    return a + b\n"
+        "```"
+    )
+    rendered_dark = markdown_to_html(raw, "dark")
+    assert "<b>bold</b>" in rendered_dark
+    assert "<i>italic</i>" in rendered_dark
+    assert "<code" in rendered_dark and "pytest -q" in rendered_dark
+    assert "<ul" in rendered_dark and "<pre" in rendered_dark
+    assert "<script>" not in rendered_dark and "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered_dark
+    assert "<img" not in rendered_dark and "&lt;img src=x onerror=alert(2)&gt;" in rendered_dark
+    assert PALETTES["dark"]["raised"] in rendered_dark
+
+    # Unclosed code fence while streaming still renders inside <pre>
+    streaming_html = markdown_to_html("Working:\n```bash\necho hi", "dark")
+    assert "<pre" in streaming_html and "echo hi" in streaming_html
+
+    win = window
+    win.desktop.show_conversation([
+        MessageView("user", "Show me an example"),
+        MessageView("assistant", raw),
+    ])
+    turn = next(w for role, w in win.desktop._turns if role == "assistant")
+    assert isinstance(turn, AssistantTurn)
+    assert PALETTES["dark"]["raised"] in turn.message.toHtml()
+
+    # Switching theme re-renders Markdown code blocks with the light palette
+    win.desktop.set_theme("light")
+    assert PALETTES["light"]["raised"] in turn.message.toHtml()
+
+    # Copy preserves the original raw Markdown source
+    turn.copy.click()
+    assert desktop_qapp.clipboard().text() == raw
+
+
+def test_composer_stop_button_and_screen_pill_behavior(window):
+    from Interface.friday_ui.ui.desktop_components import DraftEdit
+
+    win = window
+    assert DraftEdit.MIN_HEIGHT <= 32
+
+    # Screen pill shows live active dot only when screen context is enabled, not merely popover open
+    win.desktop.set_preferences(screen_enabled=False)
+    assert win.desktop._screen_button.property("screenActive") in (None, False)
+    win.desktop._toggle_screen_popover()
+    assert win.desktop._screen_button.isChecked() is True
+    assert win.desktop._screen_button.property("screenActive") in (None, False)
+    win.desktop.set_preferences(screen_enabled=True)
+    assert win.desktop._screen_button.property("screenActive") is True
+
+    # While submission is unavailable (task running), send button becomes active Stop button
+    submitted = []
+    stop_signals = []
+    bridge_stops = []
+
+    class _FakeBridge:
+        def stop(self, reason: str = "") -> None:
+            bridge_stops.append(reason)
+
+    win.desktop.submitted.connect(submitted.append)
+    win.desktop.stop_requested.connect(lambda: stop_signals.append(True))
+    win._runtime_bridge = _FakeBridge()
+    win._runtime_active_task_id = "task-stop-test"
+    win.desktop.set_draft("Follow-up while busy")
+    win.desktop.set_submission_available(False)
+
+    assert win.desktop._send.isEnabled() is True
+    assert win.desktop._send.glyph == "stop_solid"
+    assert win.desktop._send.property("stopping") is True
+    assert win.desktop._microphone.isEnabled() is False
+
+    # Pressing Return in DraftEdit must NOT submit while busy
+    win.desktop.input.submit_requested.emit()
+    assert submitted == []
+
+    # Clicking the Stop button emits stop_requested and cancels the active runtime task
+    win.desktop._send.click()
+    assert stop_signals == [True]
+    assert bridge_stops == ["user.stop"]
+    assert win._stopped_task == "task-stop-test"
+
+    # Once idle again, send button restores to "up" arrow
+    win._runtime_active_task_id = None
+    win.desktop.set_submission_available(True)
+    assert win.desktop._send.glyph == "up"
+    assert win.desktop._send.property("stopping") is False
+    assert win.desktop._send.isEnabled() is True
+
+
+def test_inline_thinking_state_before_first_token_and_transition(window):
+    from Interface.friday_ui.ui.desktop_components import AssistantTurn
+
+    win = window
+    win.show()
+    # Submit a turn where no assistant tokens have arrived yet
+    from Interface.friday_ui.ui.desktop_window import Exchange
+    conv = win._create_conversation("Explain async")
+    win._conversation_id = conv.id
+    ex = Exchange("Explain async", status="running")
+    conv.turns.append(ex)
+    win._runtime_active_task_id = "task-thinking-1"
+    win._render_conversation()
+
+    assistant_turns = [w for role, w in win.desktop._turns if role == "assistant"]
+    assert len(assistant_turns) == 1
+    turn = assistant_turns[0]
+    assert isinstance(turn, AssistantTurn)
+    assert not turn.thinking.isHidden()
+    assert turn.message.isHidden()
+    assert turn.copy.isHidden()
+
+    # Respects reduced_motion by stopping the dot timer
+    win.desktop.set_preferences(reduced_motion=True)
+    assert not turn.thinking._dot._timer.isActive()
+
+    # First token arrives -> Thinking hides immediately, text streams in same widget
+    ex.assistant = "Async lets tasks yield"
+    win._render_conversation()
+    assert turn.thinking.isHidden()
+    assert not turn.message.isHidden()
+    assert "Async lets tasks yield" in turn.message.text()
+    assert turn.copy.isHidden()
+
+    # Turn completes -> Copy appears
+    ex.status = "done"
+    win._runtime_active_task_id = None
+    win._render_conversation()
+    assert turn.thinking.isHidden()
+    assert not turn.copy.isHidden()
+
+
+def test_format_relative_time_buckets():
+    from datetime import datetime, timedelta
+    from Interface.friday_ui.core.conversation_history import format_relative_time
+
+    anchor = datetime(2026, 6, 15, 14, 30, 0).astimezone()
+    now_ts = anchor.timestamp()
+
+    assert format_relative_time(now_ts - 10, now=now_ts) == "Just now"
+    assert format_relative_time(now_ts - 5 * 60, now=now_ts) == "5m ago"
+    assert format_relative_time(now_ts - 3 * 3600, now=now_ts) == "3h ago"
+    assert format_relative_time((anchor - timedelta(days=1)).timestamp(), now=now_ts) == "Yesterday"
+    assert format_relative_time((anchor - timedelta(days=4)).timestamp(), now=now_ts) == "4d ago"
+    assert format_relative_time(datetime(2026, 4, 5, 10, 0).astimezone().timestamp(), now=now_ts) == "Apr 5"
+    assert format_relative_time(datetime(2025, 11, 4, 10, 0).astimezone().timestamp(), now=now_ts) == "Nov 4, 2025"
+
+
+def test_history_rows_relative_timestamps_delete_and_persist_empty(window, tmp_path):
+    import time
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QEnterEvent
+    from Interface.friday_ui.core.conversation_history import Conversation, Exchange, load_history
+    from Interface.friday_ui.ui.desktop_components import HistoryRow
+
+    win = window
+    now = time.time()
+
+    # Create a real session task in task_manager AND a second older failed conversation
+    task = win.task_manager.create_task("Organize notes", task_id="task-hist-del-1")
+    task.status = "done"
+    task.transcript = "Organized."
+    win._refresh_tasks()
+    session_conv = next(iter(win._conversations.values()))
+    session_conv.updated_at = now - 15  # "Just now"
+
+    older = Conversation(
+        id="conv-older-1",
+        title="Debug failing build",
+        updated_at=now - 2 * 86400,
+        turns=[Exchange("Debug failing build", "Build error", status="failed")],
+    )
+    win._conversations[older.id] = older
+    win._conversation_id = session_conv.id
+    win._history_visible = True
+    win._render_conversation()
+
+    rows = [
+        win.desktop._history_layout.itemAt(i).widget()
+        for i in range(win.desktop._history_layout.count())
+    ]
+    rows = [r for r in rows if isinstance(r, HistoryRow)]
+    assert len(rows) == 2
+
+    # Subtitles use relative timestamps instead of repetitive "Completed"
+    by_id = {r.entry.id: r for r in rows}
+    assert by_id[session_conv.id].entry.detail == "Just now"
+    assert "Completed" not in by_id[session_conv.id].entry.detail
+    assert by_id[older.id].entry.detail.startswith("Failed · ")
+    assert "2d ago" in by_id[older.id].entry.detail
+
+    # Delete button starts visually unrevealed, reveals on row hover, hides on leave
+    row_session = by_id[session_conv.id]
+    assert row_session.delete_button.property("revealed") is False
+    row_session.enterEvent(QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4)))
+    assert row_session.delete_button.property("revealed") is True
+    row_session.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert row_session.delete_button.property("revealed") is False
+
+    # Delete the active session conversation via its delete button -> must NOT resurrect via task_manager!
+    row_session.delete_button.click()
+    assert session_conv.id not in win._conversations
+    assert win._conversation_id is None
+    win._refresh_tasks()
+    win._render_conversation()
+    assert session_conv.id not in win._conversations
+
+    # Clicking Back after deleting the active conversation returns cleanly to Welcome
+    win.desktop.back_requested.emit()
+    assert win.desktop._pages.currentWidget() is win.desktop._welcome
+
+    # Delete the last remaining conversation and shut down immediately -> disk persists empty []
+    win._history_visible = True
+    win._render_conversation()
+    remaining_rows = [
+        win.desktop._history_layout.itemAt(i).widget()
+        for i in range(win.desktop._history_layout.count())
+        if isinstance(win.desktop._history_layout.itemAt(i).widget(), HistoryRow)
+    ]
+    assert len(remaining_rows) == 1
+    remaining_rows[0].delete_button.click()
+    assert win._conversations == {}
+
+    win.shutdown_workers()
+    assert (tmp_path / "history.json").exists()
+    assert load_history(tmp_path / "history.json") == {}
+
+
+def test_history_delete_refuses_active_running_conversation(window):
+    from Interface.friday_ui.core.conversation_history import Exchange
+    from Interface.friday_ui.ui.desktop_components import HistoryRow
+
+    win = window
+    conv = win._create_conversation("Long running analysis")
+    ex = Exchange("Long running analysis", status="running", task_id="task-active-99")
+    conv.turns.append(ex)
+    win._runtime_active_task_id = "task-active-99"
+    win._history_visible = True
+    win._render_conversation()
+
+    rows = [
+        win.desktop._history_layout.itemAt(i).widget()
+        for i in range(win.desktop._history_layout.count())
+        if isinstance(win.desktop._history_layout.itemAt(i).widget(), HistoryRow)
+    ]
+    assert len(rows) == 1
+    assert rows[0].entry.deletable is False
+    assert rows[0].delete_button.isHidden()
+    assert rows[0].entry.detail.startswith("Working · ")
+
+    # Direct controller signal also refuses deletion while active
+    win.desktop.conversation_delete_requested.emit(conv.id)
+    assert conv.id in win._conversations
+
+
+def test_assistant_copy_button_reveals_on_hover_and_copied_feedback(desktop_qapp, window):
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QEnterEvent
+    from Interface.friday_ui.ui.desktop_components import AssistantTurn
+
+    win = window
+    win.desktop.show_conversation([
+        MessageView("user", "Give me a snippet"),
+        MessageView("assistant", "Use `git status` to inspect changes."),
+    ])
+    turn = next(w for role, w in win.desktop._turns if role == "assistant")
+    assert isinstance(turn, AssistantTurn)
+
+    # Idle: layout-reserved icon-only, unrevealed (no noisy repeated "Copy" text)
+    assert not turn.copy.isHidden()
+    assert turn.copy.property("revealed") is False
+    assert turn.copy.text() == ""
+
+    # Hover over turn reveals full "Copy" label
+    turn.enterEvent(QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4)))
+    assert turn.copy.property("revealed") is True
+    assert turn.copy.text() == "Copy"
+
+    # Clicking Copy copies raw Markdown and keeps "Copied" visible even if mouse leaves
+    turn.copy.click()
+    assert desktop_qapp.clipboard().text() == "Use `git status` to inspect changes."
+    assert turn.copy.property("copied") is True
+    assert turn.copy.text() == "Copied"
+    turn.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert turn.copy.property("revealed") is True
+    assert turn.copy.text() == "Copied"
+
+    # Once reset timer finishes while unhovered, returns to quiet idle icon
+    turn._copy_reset.stop()
+    turn._restore_copy_label()
+    assert turn.copy.property("copied") is False
+    assert turn.copy.property("revealed") is False
+    assert turn.copy.text() == ""

@@ -1,4 +1,4 @@
-"""Native FRIDAY.AI reference sidebar.
+"""Native Friday desktop sidebar.
 
 The controller owns conversation history, drafts per conversation, attachments,
 preferences, screen permissions and agent execution. The view renders snapshots
@@ -33,8 +33,10 @@ from .desktop_components import (
     ElidedLabel,
     Glyph,
     HistoryEntry as HistoryEntry,
+    HistoryRow,
     IconButton,
     MessageView as MessageView,
+    ScreenPillButton,
     SelectableText,
     StepView as StepView,
     TaskCard,
@@ -42,7 +44,6 @@ from .desktop_components import (
     TimelineSelectionManager,
     Toggle,
     UserTurn,
-    VoiceOrb,
     WaveSelector,
     action_button,
     clear_layout,
@@ -50,7 +51,6 @@ from .desktop_components import (
     label,
     refresh_style,
     row,
-    set_tone,
 )
 from .desktop_theme import PALETTES, color, stylesheet
 
@@ -126,8 +126,10 @@ class DesktopView(QWidget):
     attachment_removed = pyqtSignal(str)
     screen_changed = pyqtSignal(bool)
     submitted = pyqtSignal(str)
+    stop_requested = pyqtSignal()
     suggestion_requested = pyqtSignal(str)
     conversation_requested = pyqtSignal(str)
+    conversation_delete_requested = pyqtSignal(str)
     back_requested = pyqtSignal()
     setting_changed = pyqtSignal(str, object)
     screen_permission_check_requested = pyqtSignal()
@@ -139,7 +141,7 @@ class DesktopView(QWidget):
     def __init__(self, parent: QWidget | None = None, *, wave: AcousticWave | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("fridayDesktop")
-        self.setAccessibleName("FRIDAY.AI")
+        self.setAccessibleName("Friday")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._theme = "dark"
@@ -150,11 +152,12 @@ class DesktopView(QWidget):
         self._turns: list[tuple[str, AssistantTurn | UserTurn]] = []
         self._task_cards: dict[str, TaskCard] = {}
         self._standalone_task = QWidget()
-        self._standalone_task_layout = column(self._standalone_task, (34, 0, 0, 0))
+        self._standalone_task_layout = column(self._standalone_task, (2, 0, 2, 0))
         self._standalone_task.hide()
         self._history: tuple[HistoryEntry, ...] | None = None
         self._settings_focus: QWidget | None = None
 
+        wave = wave if wave is not None else AcousticWave()
         layout = column(self, (1, 0, 0, 0))
         self._content = QWidget()
         surface = column(self._content, (0, 0, 0, 0))
@@ -164,8 +167,7 @@ class DesktopView(QWidget):
 
         self._pages = QStackedWidget()
         surface.addWidget(self._pages, 1)
-        wave = wave if wave is not None else AcousticWave()
-        self._welcome = self._build_welcome(wave)
+        self._welcome = self._build_welcome()
         self._timeline = self._build_timeline()
         self._history_page = self._build_history()
         for page in (self._welcome, self._timeline, self._history_page):
@@ -226,21 +228,21 @@ class DesktopView(QWidget):
         self._header_bar = header
         header.setObjectName("desktopHeader")
         header.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        header.setFixedHeight(56)
-        layout = row(header, (20, 0, 12, 0))
-        brand = QWidget()
-        brand_layout = row(brand, (0, 0, 0, 0), 0)
-        brand_layout.addWidget(label("FRIDAY", size=14, weight=700))
-        brand_layout.addWidget(label(".AI", size=13, tone="muted", weight=500))
-        layout.addWidget(brand)
-        layout.addStretch(1)
-        actions = QWidget()
-        actions_layout = row(actions, (0, 0, 0, 0), 4)
+        header.setFixedHeight(52)
+        layout = row(header, (10, 0, 10, 0))
         self._friday_mode_button = IconButton(
-            "friday_mode", self.tr("Open Friday Mode"), role="headerButton"
+            "friday_mode",
+            self.tr("Open Friday Mode"),
+            role="headerButton",
+            glyph_size=20,
         )
         self._friday_mode_button.setObjectName("fridayModeToggleBtn")
+        self._friday_mode_button.setFixedSize(34, 34)
         self._friday_mode_button.clicked.connect(self.friday_mode_requested)
+        layout.addWidget(self._friday_mode_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addStretch(1)
+        actions = QWidget()
+        actions_layout = row(actions, (0, 0, 0, 0), 3)
         self._new_button = IconButton("plus", self.tr("New conversation"), role="headerButton")
         self._new_button.clicked.connect(self.new_requested)
         self._history_button = IconButton(
@@ -253,21 +255,21 @@ class DesktopView(QWidget):
         close = IconButton("x", self.tr("Close assistant"), role="closeButton")
         close.clicked.connect(self.close_requested)
         for button in (
-            self._friday_mode_button,
             self._new_button,
             self._history_button,
             self._settings_button,
             close,
         ):
-            button.setFixedSize(36, 36)
+            button.setFixedSize(34, 34)
             actions_layout.addWidget(button)
         layout.addWidget(actions)
         return header
 
     def _build_titlebar(self) -> QWidget:
         title = QWidget()
+        self._titlebar = title
         title.setObjectName("titleBar")
-        layout = row(title, (20, 14, 20, 6), 10)
+        layout = row(title, (20, 10, 20, 4), 10)
         headings = QWidget()
         heading_layout = column(headings, (0, 0, 0, 0), 2)
         self._page_title = ElidedLabel(size=14, weight=600)
@@ -289,39 +291,35 @@ class DesktopView(QWidget):
         layout.addLayout(status_layout)
         return title
 
-    def _build_welcome(self, wave: AcousticWave) -> _DesktopScroll:
+    def _build_welcome(self) -> _DesktopScroll:
         page = QWidget()
         page.setObjectName("desktopPage")
-        layout = column(page, (20, 12, 20, 20))
+        layout = column(page, (22, 16, 22, 20))
         layout.addStretch(2)
-        self._orb = VoiceOrb(wave)
-        self._orb.clicked.connect(self.voice_requested)
-        layout.addWidget(self._orb, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(18)
         layout.addWidget(
-            label(self.tr("How can I help?"), size=21, weight=600),
+            label(self.tr("How can I help?"), size=20, weight=500),
             0, Qt.AlignmentFlag.AlignHCenter,
         )
-        layout.addSpacing(28)
+        layout.addSpacing(24)
         suggestions = QWidget()
-        suggestions.setMaximumWidth(368)
+        suggestions.setMaximumWidth(340)
         self._suggestions_box = suggestions
         suggestions.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        suggestions_layout = column(suggestions, (0, 0, 0, 0), 10)
+        suggestions_layout = column(suggestions, (0, 0, 0, 0), 8)
         for action, glyph, text in (
             ("downloads", "folder", self.tr("Organize my Downloads")),
             ("screen", "monitor", self.tr("Help me with this screen")),
             ("document", "file", self.tr("Summarize a document")),
         ):
-            button = action_button(text, "suggestion", 48)
+            button = action_button(text, "suggestion", 42)
             button.setAccessibleName(text)
             button.setText("")
-            button_layout = row(button, (16, 0, 14, 0), 14)
-            button_layout.addWidget(Glyph(glyph, 16))
-            title = label(text, size=13, tone="sub")
+            button_layout = row(button, (14, 0, 12, 0), 12)
+            button_layout.addWidget(Glyph(glyph, 15))
+            title = label(text, size=12, tone="sub")
             title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             button_layout.addWidget(title, 1)
-            button_layout.addWidget(Glyph("arrow", 14, "faint"))
+            button_layout.addWidget(Glyph("arrow", 13, "faint"))
             button.clicked.connect(lambda _checked, action=action: self.suggestion_requested.emit(action))
             suggestions_layout.addWidget(button)
         self._add_centered(layout, suggestions)
@@ -376,10 +374,10 @@ class DesktopView(QWidget):
         footer.setObjectName("desktopFooter")
         footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         footer.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        layout = column(footer, (16, 12, 16, 16), 0)
+        layout = column(footer, (16, 6, 16, 14), 0)
         self._composer = QFrame()
         self._composer.setObjectName("composer")
-        composer_layout = column(self._composer, (14, 12, 12, 10), 6)
+        composer_layout = column(self._composer, (13, 10, 10, 8), 4)
         attachments = QWidget()
         attachments.setObjectName("attachmentContents")
         attachments.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -404,32 +402,32 @@ class DesktopView(QWidget):
         actions = QWidget()
         buttons = row(actions, (0, 0, 0, 0), 3)
         attach = IconButton("plus", self.tr("Attach a file"), glyph_size=15)
-        attach.setFixedSize(30, 32)
+        attach.setFixedSize(28, 28)
         attach.clicked.connect(self.attachment_requested)
         buttons.addWidget(attach)
-        self._screen_button = IconButton(
-            "monitor", self.tr("Screen context settings"), text=self.tr("Screen"),
-            role="screenButton", glyph_size=15, active_tone="text",
+        self._screen_button = ScreenPillButton(
+            self.tr("Screen context settings"), self.tr("Screen")
         )
         self._screen_button.setCheckable(True)
-        self._screen_button.setFixedHeight(32)
+        self._screen_button.setFixedHeight(28)
         self._screen_button.clicked.connect(self._toggle_screen_popover)
         buttons.addWidget(self._screen_button)
         buttons.addStretch(1)
         self._microphone = IconButton(
-            "mic", self.tr("Start voice input"), role="microphone", glyph_size=17,
+            "mic", self.tr("Start voice input"), role="microphone", glyph_size=16,
             tone="sub", active_tone="panel",
         )
         self._microphone.setCheckable(True)
-        self._microphone.setFixedSize(32, 32)
+        self._microphone.setFixedSize(30, 30)
         self._microphone.clicked.connect(self.voice_requested)
         buttons.addWidget(self._microphone)
         buttons.addSpacing(4)
         self._send = IconButton(
-            "up", self.tr("Send message"), role="sendButton", glyph_size=16, tone="panel"
+            "up", self.tr("Send message"), role="sendButton", glyph_size=15,
+            tone="panel", disabled_tone="faint",
         )
-        self._send.setFixedSize(32, 32)
-        self._send.clicked.connect(self._submit)
+        self._send.setFixedSize(30, 30)
+        self._send.clicked.connect(self._on_send_clicked)
         buttons.addWidget(self._send)
         composer_layout.addWidget(actions)
         layout.addWidget(self._composer)
@@ -613,7 +611,7 @@ class DesktopView(QWidget):
         settings_layout.addWidget(self._settings_card(
             self._setting_row(
                 self.tr("Improving Friday & Privacy"),
-                self.tr("Manage local metrics, logs, and optional remote sharing."),
+                self.tr("Manage optional sharing and saved diagnostic data."),
                 self._open_privacy_button,
                 divider=False,
             ),
@@ -623,7 +621,7 @@ class DesktopView(QWidget):
         settings_layout.addWidget(extra)
         settings_layout.addSpacing(24)
         settings_layout.addWidget(label(
-            self.tr("About FRIDAY.AI"), size=11, tone="sub", weight=600, wrap=True,
+            self.tr("About Friday"), size=11, tone="sub", weight=600, wrap=True,
         ))
         settings_layout.addSpacing(3)
         settings_layout.addWidget(label(
@@ -663,76 +661,49 @@ class DesktopView(QWidget):
 
         layout.addSpacing(8)
         layout.addWidget(label(
-            self.tr("Choose what Friday saves locally and what—if anything—you opt in to share."),
+            self.tr("Choose whether to share data to help improve Friday. Everything is off by default."),
             size=11, tone="muted", wrap=True,
         ))
 
         layout.addSpacing(20)
-        layout.addWidget(label(self.tr("LOCAL DATA (ON THIS DEVICE)"), size=10, tone="muted", weight=600))
+        layout.addWidget(label(self.tr("DATA & SHARING"), size=10, tone="muted", weight=600))
         layout.addSpacing(8)
 
-        self._local_metrics_control = Toggle(self.tr("Save local metrics"))
-        self._local_metrics_control.clicked.connect(
-            lambda checked: self.setting_changed.emit("save_local_metrics", checked)
+        self._share_metrics_control = Toggle(self.tr("Share anonymous metrics & crashes"))
+        self._share_metrics_control.clicked.connect(
+            lambda checked: self.setting_changed.emit("share_metrics", checked)
         )
-        self._local_logs_control = Toggle(self.tr("Save local logs & chats"))
-        self._local_logs_control.clicked.connect(
-            lambda checked: self.setting_changed.emit("save_local_logs", checked)
+        self._share_logs_chats_control = Toggle(self.tr("Share redacted logs & chats"))
+        self._share_logs_chats_control.clicked.connect(
+            lambda checked: self.setting_changed.emit("share_logs_and_chats", checked)
         )
         self._open_logs_folder_button = action_button(self.tr("Open folder"), "controlButton")
         self._open_logs_folder_button.setFixedHeight(30)
         self._open_logs_folder_button.clicked.connect(self.open_logs_folder_requested)
         layout.addWidget(self._settings_card(
             self._setting_row(
-                self.tr("Save local metrics"),
-                self.tr("Store anonymous run metrics locally on your device. Never sent over the network."),
-                self._local_metrics_control,
-                divider=False,
-            ),
-            self._setting_row(
-                self.tr("Save local logs & chats"),
-                self.tr("Store redacted tool logs and traces locally for your own inspection."),
-                self._local_logs_control,
-                divider=True,
-            ),
-            self._setting_row(
-                self.tr("Saved data folder"),
-                self.tr("Inspect or delete saved metrics and logs on your device anytime."),
-                self._open_logs_folder_button,
-                divider=True,
-            ),
-        ))
-
-        layout.addSpacing(20)
-        layout.addWidget(label(self.tr("OPTIONAL REMOTE SHARING"), size=10, tone="muted", weight=600))
-        layout.addSpacing(8)
-
-        self._share_metrics_control = Toggle(self.tr("Share anonymous metrics & crashes"))
-        self._share_metrics_control.clicked.connect(
-            lambda checked: self.setting_changed.emit("share_remote_metrics", checked)
-        )
-        self._share_logs_chats_control = Toggle(self.tr("Share redacted logs & chats"))
-        self._share_logs_chats_control.clicked.connect(
-            lambda checked: self.setting_changed.emit("share_remote_logs", checked)
-        )
-        layout.addWidget(self._settings_card(
-            self._setting_row(
                 self.tr("Share anonymous metrics & crashes"),
-                self.tr("Send anonymous run metrics and crash reports. Never includes chat text."),
+                self.tr("Collect and send anonymous performance metrics and crash reports. Never includes chat text or files."),
                 self._share_metrics_control,
                 divider=False,
             ),
             self._setting_row(
                 self.tr("Share redacted logs & chats"),
-                self.tr("Send redacted tool logs and conversations to help improve Friday's models."),
+                self.tr("Collect and send redacted tool logs and conversations to help improve Friday's models."),
                 self._share_logs_chats_control,
+                divider=True,
+            ),
+            self._setting_row(
+                self.tr("Saved data folder"),
+                self.tr("Inspect or delete local diagnostic copies saved on your device anytime."),
+                self._open_logs_folder_button,
                 divider=True,
             ),
         ))
 
-        layout.addSpacing(8)
+        layout.addSpacing(10)
         layout.addWidget(label(
-            self.tr("Chat history stays on your device by default for usability."),
+            self.tr("Your chat history always stays on your device unless you opt in above."),
             size=10, tone="muted", wrap=True,
         ))
 
@@ -743,10 +714,10 @@ class DesktopView(QWidget):
         notice_layout = column(notice_card, (14, 12, 14, 12), 5)
         notice_layout.addWidget(label(self.tr("Your privacy"), size=11, tone="sub", weight=600))
         for bullet in (
-            self.tr("• Off by default — opt in or out anytime."),
-            self.tr("• Local saving never triggers network uploads."),
-            self.tr("• Detected secrets and API keys are redacted."),
-            self.tr("• Logs and chats may still contain personal details—avoid sharing sensitive info."),
+            self.tr("• Off by default. You can opt in or out anytime."),
+            self.tr("• Enabling an option saves a local copy you can inspect in the folder above."),
+            self.tr("• Detected secrets, passwords, and API keys are redacted before saving or sending."),
+            self.tr("• Logs and chats may still contain personal details, so avoid sharing sensitive info."),
         ):
             notice_layout.addWidget(label(bullet, size=10, tone="muted", wrap=True))
         layout.addWidget(notice_card)
@@ -804,7 +775,6 @@ class DesktopView(QWidget):
         self._theme = theme
         self.setStyleSheet(stylesheet(theme))
         self._wave_selector.set_theme(theme)
-        self._orb.set_presentation(light_surface=theme == "light", reduced_motion=self._reduced_motion)
         palette = self.input.palette()
         palette.setColor(QPalette.ColorRole.PlaceholderText, color(theme, "muted"))
         self.input.setPalette(palette)
@@ -812,6 +782,11 @@ class DesktopView(QWidget):
         for choice, button in self._theme_buttons.items():
             button.setChecked(choice == theme)
         self._sync_icons(self)
+        for _, turn in self._turns:
+            if isinstance(turn, AssistantTurn):
+                turn.set_theme(theme)
+        for history_row in self._history_page.findChildren(HistoryRow):
+            history_row.set_theme(theme)
         for card in self._task_cards.values():
             card.set_theme(theme)
 
@@ -830,20 +805,20 @@ class DesktopView(QWidget):
         friday_output_mode: str | None = None,
         screen_enabled: bool | None = None,
         screen_always_on: bool | None = None,
-        save_local_metrics: bool | None = None,
-        save_local_logs: bool | None = None,
         share_metrics: bool | None = None,
         share_logs_and_chats: bool | None = None,
     ) -> None:
         if wave_style is not None:
             self._wave_selector.set_style(wave_style)
-            self._orb.update()
         if highlights is not None:
             self._highlights_control.setChecked(highlights)
         if reduced_motion is not None:
             self._reduced_motion = reduced_motion
             self._motion_control.setChecked(reduced_motion)
-            self._orb.set_presentation(light_surface=self._theme == "light", reduced_motion=reduced_motion)
+            self._wave_selector.set_reduced_motion(reduced_motion)
+            for _, turn in self._turns:
+                if isinstance(turn, AssistantTurn):
+                    turn.set_reduced_motion(reduced_motion)
         if friday_output_mode is not None:
             norm = "text" if str(friday_output_mode).strip().lower() == "text" else "voice"
             for key, btn in self._friday_output_buttons.items():
@@ -854,10 +829,6 @@ class DesktopView(QWidget):
         if screen_always_on is not None:
             self._screen_always_control.setChecked(screen_always_on)
             self._settings_screen_always_control.setChecked(screen_always_on)
-        if save_local_metrics is not None:
-            self._local_metrics_control.setChecked(save_local_metrics)
-        if save_local_logs is not None:
-            self._local_logs_control.setChecked(save_local_logs)
         if share_metrics is not None:
             self._share_metrics_control.setChecked(share_metrics)
         if share_logs_and_chats is not None:
@@ -882,14 +853,11 @@ class DesktopView(QWidget):
         name = self.tr("Stop voice input") if listening else self.tr("Start voice input")
         self._microphone.setAccessibleName(name)
         self._microphone.setToolTip(name)
-        self._orb.setAccessibleName(name)
-        self._orb.update()
 
     def set_submission_available(self, available: bool) -> None:
         """Temporarily gate new submissions while the controller owns a running task."""
         self._submission_available = available
         self._microphone.setEnabled(available)
-        self._orb.setEnabled(available)
         self._sync_send_button()
 
     def set_attachments(self, paths: Sequence[str]) -> None:
@@ -952,9 +920,8 @@ class DesktopView(QWidget):
 
     def show_welcome(self) -> None:
         self._show_page(self._welcome)
-        self.set_header(
-            self.tr("New conversation"), self.tr("Ask anything, or start with a task"), self.tr("Idle")
-        )
+        self._titlebar.hide()
+        self.set_header("", "", "")
 
     def show_conversation(
         self,
@@ -975,8 +942,9 @@ class DesktopView(QWidget):
             tasks = {len(messages) - 1: task} if task is not None else {}
         self._sync_tasks(tasks)
         self._show_page(self._timeline)
+        self._titlebar.show()
         if switched:
-            self.set_header(self.tr("Conversation"), self.tr("Chat with Friday"), self.tr("Ready"))
+            self.set_header(self.tr("Conversation"), "", "")
         if switched or stick_to_bottom:
             self._timeline.scroll_to_bottom()
 
@@ -1002,8 +970,11 @@ class DesktopView(QWidget):
                 empty.setMinimumHeight(101)
                 self._history_layout.addWidget(empty)
             self._sync_icons(self._history_page)
+            if abs(self._zoom_factor - 1.0) >= 0.005:
+                self._apply_zoom_to(self._history_page)
         self._show_page(self._history_page)
-        self.set_header(self.tr("History"), self.tr("Your recent activity"), self._status.text(), self._status_busy)
+        self._titlebar.show()
+        self.set_header(self.tr("History"), "", self._status.text(), self._status_busy)
 
     def open_settings(self) -> None:
         self._settings_stack.setCurrentWidget(self._settings_main_page)
@@ -1151,13 +1122,12 @@ class DesktopView(QWidget):
         for turn in root.findChildren(UserTurn):
             turn.refit_geometry()
         if root is self:
-            self._orb.set_scale(factor)
             self.input.set_scale(factor)
-            self._header_bar.setFixedHeight(max(44, int(round(56 * factor))))
+            self._header_bar.setFixedHeight(max(42, int(round(52 * factor))))
             dot = max(5, int(round(6 * factor)))
             self._status_dot.setFixedSize(dot, dot)
             self._sync_status_dot()
-            self._suggestions_box.setMaximumWidth(int(round(368 * factor)))
+            self._suggestions_box.setMaximumWidth(int(round(340 * factor)))
         elif root.isAncestorOf(self.input):
             self.input.set_scale(factor)
 
@@ -1207,6 +1177,7 @@ class DesktopView(QWidget):
         if self._pages.currentWidget() is not page:
             self._pages.setCurrentWidget(page)
         self._history_button.setChecked(page is self._history_page)
+        self._new_button.setVisible(page is not self._welcome)
 
     def _sync_turns(self, messages: Sequence[MessageView]) -> None:
         for index, (role, widget) in enumerate(self._turns):
@@ -1219,7 +1190,11 @@ class DesktopView(QWidget):
                 break
             widget.set_message(messages[index])
         for message in messages[len(self._turns):]:
-            turn = UserTurn(message) if message.role == "user" else AssistantTurn(message)
+            turn = (
+                UserTurn(message)
+                if message.role == "user"
+                else AssistantTurn(message, theme=self._theme, reduced_motion=self._reduced_motion)
+            )
             self._timeline_layout.insertWidget(len(self._turns), turn)
             turn.show()
             self._turns.append((message.role, turn))
@@ -1269,25 +1244,10 @@ class DesktopView(QWidget):
         self._task_cards = cards
 
     def _add_history_row(self, entry: HistoryEntry) -> None:
-        button = action_button("", "historyItem", 59)
-        button.setAccessibleName(entry.title)
-        button.setAccessibleDescription(entry.detail)
-        layout = row(button, (10, 0, 10, 0), 13)
-        layout.addWidget(Glyph("clock", 17))
-        headings = QWidget()
-        headings.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        heading_layout = column(headings, (0, 0, 0, 0), 2)
-        title = ElidedLabel(size=13, weight=500)
-        title.set_full_text(entry.title)
-        detail = ElidedLabel(size=11, tone="muted")
-        detail.set_full_text(entry.detail)
-        heading_layout.addWidget(title)
-        heading_layout.addWidget(detail)
-        detail.setVisible(bool(entry.detail))
-        layout.addWidget(headings, 1)
-        layout.addWidget(Glyph("arrow", 14))
-        button.clicked.connect(lambda: self.conversation_requested.emit(entry.id))
-        self._history_layout.addWidget(button)
+        item = HistoryRow(entry, theme=self._theme)
+        item.opened.connect(self.conversation_requested)
+        item.delete_requested.connect(self.conversation_delete_requested)
+        self._history_layout.addWidget(item)
 
     def _sync_icons(self, widget: QWidget) -> None:
         for glyph in widget.findChildren(Glyph):
@@ -1306,7 +1266,11 @@ class DesktopView(QWidget):
         self.screen_changed.emit(enabled)
 
     def _sync_screen_button(self) -> None:
-        self._screen_button.setChecked(self._screen_control.isChecked() or self._screen_popover.isVisible())
+        active = self._screen_control.isChecked()
+        self._screen_button.setChecked(active or self._screen_popover.isVisible())
+        self._screen_button.set_screen_active(active)
+        tip = self.tr("Screen context is on") if active else self.tr("Screen context settings")
+        self._screen_button.setToolTip(tip)
 
     def _toggle_screen_popover(self) -> None:
         self._set_screen_popover(not self._screen_popover.isVisible())
@@ -1352,10 +1316,29 @@ class DesktopView(QWidget):
         refresh_style(self._composer)
 
     def _sync_send_button(self) -> None:
-        self._send.setEnabled(
-            self._submission_available and bool(self.draft().strip() or self._attachments)
-        )
+        stopping = not self._submission_available
+        if self._send.property("stopping") != stopping:
+            self._send.setProperty("stopping", stopping)
+            refresh_style(self._send)
+        if stopping:
+            self._send.set_glyph("stop_solid")
+            name = self.tr("Stop response")
+            self._send.setToolTip(name)
+            self._send.setAccessibleName(name)
+            self._send.setEnabled(True)
+        else:
+            self._send.set_glyph("up")
+            name = self.tr("Send message")
+            self._send.setToolTip(name)
+            self._send.setAccessibleName(name)
+            self._send.setEnabled(bool(self.draft().strip() or self._attachments))
+
+    def _on_send_clicked(self) -> None:
+        if not self._submission_available:
+            self.stop_requested.emit()
+            return
+        self._submit()
 
     def _submit(self) -> None:
-        if self._send.isEnabled():
+        if self._submission_available and bool(self.draft().strip() or self._attachments):
             self.submitted.emit(self.draft().strip())

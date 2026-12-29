@@ -36,7 +36,7 @@ _SPANISH_CUE_PATTERN = re.compile(
 
 _STRINGS: Dict[str, Dict[str, str]] = {
     "en": {
-        "brand": "FRIDAY.AI",
+        "brand": "Friday",
         "status_online": "Online",
         "status_listening": "Listening",
         "status_thinking": "Thinking",
@@ -101,7 +101,7 @@ _STRINGS: Dict[str, Dict[str, str]] = {
         "step_skipped": "Skipped",
     },
     "es": {
-        "brand": "FRIDAY.AI",
+        "brand": "Friday",
         "status_online": "En línea",
         "status_listening": "Escuchando",
         "status_thinking": "Pensando",
