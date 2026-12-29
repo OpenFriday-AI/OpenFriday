@@ -94,12 +94,16 @@ def test_live_motor_context_builder_isolates_context_and_has_no_output_mode_hint
     assert "output_mode" not in inputs.system_prompt
     assert "output=voice" not in inputs.system_prompt
     assert "output=text" not in inputs.system_prompt
-    assert "app=Firefox" in inputs.system_prompt
-    assert "frame=f7 (1280x720)" in inputs.system_prompt
+    # Dynamic state lives in the user turn so the system prompt prefix stays cache-stable.
+    assert "app=Firefox" not in inputs.system_prompt
+    assert "frame=f7" not in inputs.system_prompt
+    assert "app=Firefox" in inputs.text
+    assert "frame=f7 (1280x720)" in inputs.text
     assert "Recent actions:" in inputs.text
     assert "Click the play button" in inputs.text
     assert inputs.grammar is not None
-    assert "root ::= (tool-call | plain-text)" in inputs.grammar
+    assert "root ::= (tool-batch | plain-text)" in inputs.grammar
+    assert "tool-batch ::= tool-call (ws tool-call (ws tool-call)?)?" in inputs.grammar
     assert "thought-prefix" not in inputs.grammar
     assert inputs.metadata["context_mode"] == "friday_mode"
     assert inputs.metadata["memory_ids"] == []

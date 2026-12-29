@@ -165,6 +165,7 @@ class InferenceConnector:
         system_prompt: Optional[str] = None,
         image_base64: Optional[str] = None,
         image_path: Optional[str] = None,
+        prev_image_base64: Optional[str] = None,
         screen_metadata: Optional[Dict[str, int]] = None,
         abort_event: Optional[Any] = None,
         json_schema: Optional[Dict[str, Any]] = None,
@@ -244,18 +245,23 @@ class InferenceConnector:
                 messages = []
                 if sys_text:
                     messages.append({"role": "system", "content": sys_text})
-                messages.append(
+                user_content = []
+                if prev_image_base64:
+                    user_content.append({"type": "text", "text": "Previous frame (before last action):"})
+                    user_content.append(
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{prev_image_base64}"}}
+                    )
+                    user_content.append({"type": "text", "text": "Current frame:"})
+                user_content.append(
+                    {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{resolved_img_b64}"}}
+                )
+                user_content.append(
                     {
-                        "role": "user",
-                        "content": [
-                            {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{resolved_img_b64}"}},
-                            {
-                                "type": "text",
-                                "text": effective_prompt or "Continue observing or acting on the current screen.",
-                            },
-                        ],
+                        "type": "text",
+                        "text": effective_prompt or "Continue observing or acting on the current screen.",
                     }
                 )
+                messages.append({"role": "user", "content": user_content})
                 extra_kwargs["messages"] = messages
                 extra_kwargs["cache_prompt"] = True
                 extra_kwargs["stop"] = ["<|im_end|>", "<|endoftext|>"]
@@ -297,6 +303,14 @@ class InferenceConnector:
                 on_token=on_token,
                 screen_metadata=screen_metadata
             )
+
+    def abort_active(self) -> None:
+        """Immediately abort any active HTTP stream / subprocess on the loaded engine."""
+        if self._engine is not None and hasattr(self._engine, "abort_active_request"):
+            try:
+                self._engine.abort_active_request()
+            except Exception:
+                logger.debug("abort_active_request failed", exc_info=True)
 
     def generate_stream(
         self,

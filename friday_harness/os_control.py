@@ -678,30 +678,42 @@ class OsController:
 
     def get_active_window(self) -> Dict[str, Any]:
         """Returns details about the currently active window if detectable."""
-        info = {"title": "Unknown", "left": 0, "top": 0, "width": 0, "height": 0}
+        info = {"id": "", "window_id": "", "title": "Unknown", "left": 0, "top": 0, "width": 0, "height": 0}
         if self.is_headless():
             return info
 
+        def _is_own_window(title_s: str) -> bool:
+            low = str(title_s or "").strip().lower()
+            return low in ("friday", "openfriday", "friday mode", "friday action hud", "friday pill") or low.startswith(("openfriday —", "openfriday -"))
+
         if self.system == "Linux":
             env = self._ensure_desktop_env()
-            # 1a. Native Wayland/X11 active window tools (exact focus order)
-            for tool_cmd in (
-                ["kdotool", "getactivewindow", "getwindowname"],
-                ["xdotool", "getactivewindow", "getwindowname"],
-            ):
-                if shutil.which(tool_cmd[0]):
+            # 1a. Native Wayland/X11 active window tools (exact focus order + window_id)
+            for tool_bin in ("kdotool", "xdotool"):
+                if shutil.which(tool_bin):
                     try:
-                        res = subprocess.run(
-                            tool_cmd,
+                        id_res = subprocess.run(
+                            [tool_bin, "getactivewindow"],
                             env=env,
                             stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL,
                             text=True,
-                            timeout=1.0,
+                            timeout=0.3,
                         )
-                        title = (res.stdout or "").strip()
-                        if res.returncode == 0 and title and "friday" not in title.lower():
+                        win_id = (id_res.stdout or "").strip() if id_res.returncode == 0 else ""
+                        name_res = subprocess.run(
+                            [tool_bin, "getactivewindow", "getwindowname"],
+                            env=env,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            text=True,
+                            timeout=0.3,
+                        )
+                        title = (name_res.stdout or "").strip()
+                        if name_res.returncode == 0 and title and not _is_own_window(title):
                             info["title"] = title
+                            info["id"] = win_id
+                            info["window_id"] = win_id
                             return info
                     except Exception:
                         pass
@@ -726,19 +738,27 @@ class OsController:
                             if last is not None and (time.monotonic() - last[2]) <= 60.0:
                                 last_id, last_title = last[0], last[1]
                                 by_id = next((m for m in matches if m[0] == last_id), None)
-                                if by_id is not None:
-                                    info["title"] = by_id[1]
-                                    return info
-                                by_title = next((m for m in matches if last_title and last_title.lower() in m[1].lower()), None)
-                                if by_title is not None:
-                                    info["title"] = by_title[1]
-                                    return info
-                            non_friday = [m for m in matches if "friday" not in m[1].lower() and "friday" not in m[2].lower()]
-                            if non_friday:
-                                info["title"] = non_friday[0][1]
+                            if by_id is not None:
+                                info["title"] = by_id[1]
+                                info["id"] = by_id[0]
+                                info["window_id"] = by_id[0]
                                 return info
-                            info["title"] = matches[0][1]
+                            by_title = next((m for m in matches if last_title and last_title.lower() in m[1].lower()), None)
+                            if by_title is not None:
+                                info["title"] = by_title[1]
+                                info["id"] = by_title[0]
+                                info["window_id"] = by_title[0]
+                                return info
+                        non_friday = [m for m in matches if not _is_own_window(m[1]) and "friday" not in m[2].lower()]
+                        if non_friday:
+                            info["title"] = non_friday[0][1]
+                            info["id"] = non_friday[0][0]
+                            info["window_id"] = non_friday[0][0]
                             return info
+                        info["title"] = matches[0][1]
+                        info["id"] = matches[0][0]
+                        info["window_id"] = matches[0][0]
+                        return info
                     except Exception:
                         pass
 

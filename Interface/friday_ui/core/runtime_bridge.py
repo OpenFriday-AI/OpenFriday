@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 try:
     from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
@@ -235,6 +235,21 @@ class RuntimeBridge(QObject):
             self._service.set_friday_output_mode(str(output_mode or "voice"))
         except Exception as exc:
             self.runtime_error.emit(str(exc))
+
+    def set_capture_mute_callback(self, cb: Optional[Any]) -> None:
+        try:
+            if hasattr(self._service, "set_capture_mute_callback"):
+                self._service.set_capture_mute_callback(cb)
+        except Exception as exc:
+            self.runtime_error.emit(str(exc))
+
+    def steer_friday_mode(self, text: str, *, interrupt: bool = True) -> bool:
+        try:
+            if hasattr(self._service, "steer_friday_mode"):
+                return bool(self._service.steer_friday_mode(str(text or ""), interrupt=bool(interrupt)))
+        except Exception as exc:
+            self.runtime_error.emit(str(exc))
+        return False
 
     @pyqtSlot(bool)
     def set_screen_capture(self, enabled: bool) -> None:

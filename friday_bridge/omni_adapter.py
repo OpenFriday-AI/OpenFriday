@@ -307,6 +307,8 @@ class LlamaServerOmniAdapter(OmniAdapter):
         self._sessions: Dict[str, OmniSession] = {}
         self._inference_semaphore = asyncio.Semaphore(1)  # Serialize single weight instance
         self._cached_capabilities: Optional[CapabilityMatrix] = None
+        self._active_worker: Optional[threading.Thread] = None
+        self.last_abort_wedged: bool = False
 
     def _probe_sync(self) -> CapabilityMatrix:
         from friday_harness.paths import candidate_llama_bin_dirs, candidate_models_dirs
@@ -442,6 +444,12 @@ class LlamaServerOmniAdapter(OmniAdapter):
         token_q: "queue.Queue[Optional[OmniChunk]]" = queue.Queue()
         connector = self._get_connector()
 
+        prev_image_b64 = None
+        if isinstance(inputs.metadata, dict):
+            raw_prev = inputs.metadata.get("prev_image_base64")
+            if isinstance(raw_prev, str) and raw_prev:
+                prev_image_b64 = raw_prev
+
         def _worker() -> None:
             try:
                 def _on_token(tok: str) -> None:
@@ -449,20 +457,28 @@ class LlamaServerOmniAdapter(OmniAdapter):
                         return
                     token_q.put(OmniChunk(kind="text", text=tok))
 
-                res = connector.generate(
-                    prompt=inputs.text,
-                    audio_path=effective_audio_path,
-                    max_new_tokens=inputs.max_new_tokens,
-                    temperature=inputs.temperature,
-                    on_token=_on_token,
-                    system_prompt=inputs.system_prompt or session.config.system_prompt,
-                    image_base64=inputs.image_base64,
-                    image_path=inputs.image_path,
-                    screen_metadata=inputs.screen_metadata,
-                    abort_event=session._abort_event,
-                    json_schema=inputs.json_schema,
-                    grammar=inputs.grammar,
-                )
+                gen_kwargs: Dict[str, Any] = {
+                    "prompt": inputs.text,
+                    "audio_path": effective_audio_path,
+                    "max_new_tokens": inputs.max_new_tokens,
+                    "temperature": inputs.temperature,
+                    "on_token": _on_token,
+                    "system_prompt": inputs.system_prompt or session.config.system_prompt,
+                    "image_base64": inputs.image_base64,
+                    "image_path": inputs.image_path,
+                    "screen_metadata": inputs.screen_metadata,
+                    "abort_event": session._abort_event,
+                    "json_schema": inputs.json_schema,
+                    "grammar": inputs.grammar,
+                }
+                if prev_image_b64:
+                    gen_kwargs["prev_image_base64"] = prev_image_b64
+
+                try:
+                    res = connector.generate(**gen_kwargs)
+                except TypeError:
+                    gen_kwargs.pop("prev_image_base64", None)
+                    res = connector.generate(**gen_kwargs)
                 if session._abort_event.is_set():
                     if session._cancel_requested_ns is not None:
                         session.last_cancel_latency_ms = (
@@ -471,28 +487,42 @@ class LlamaServerOmniAdapter(OmniAdapter):
                     session.last_interrupted = True
                     token_q.put(OmniChunk(kind="cancelled", metadata={"generation_id": gen_id}))
                 else:
+                    usage_info = res.get("usage") if isinstance(res, dict) else None
+                    cache_n = None
+                    if isinstance(usage_info, dict):
+                        cache_n = usage_info.get("cache_n")
+                        if cache_n is None and isinstance(usage_info.get("timings"), dict):
+                            cache_n = usage_info["timings"].get("cache_n")
+                    meta_out: Dict[str, Any] = {
+                        "generation_id": gen_id,
+                        "loop_depth": 1,
+                        "mode": mode,
+                        "aborted": bool(res.get("aborted", False)),
+                    }
+                    if cache_n is not None:
+                        meta_out["cache_n"] = cache_n
                     token_q.put(
                         OmniChunk(
                             kind="done",
                             text=str(res.get("text", "")),
-                            metadata={
-                                "generation_id": gen_id,
-                                "loop_depth": 1,
-                                "mode": mode,
-                                "aborted": bool(res.get("aborted", False)),
-                            },
+                            metadata=meta_out,
                         )
                     )
             except Exception as exc:
-                token_q.put(OmniChunk(kind="error", text=str(exc), metadata={"generation_id": gen_id}))
+                if session._abort_event.is_set():
+                    token_q.put(OmniChunk(kind="cancelled", metadata={"generation_id": gen_id}))
+                else:
+                    token_q.put(OmniChunk(kind="error", text=str(exc), metadata={"generation_id": gen_id}))
             finally:
                 token_q.put(None)
 
+        worker_thread: Optional[threading.Thread] = None
         try:
             async with self._inference_semaphore:
                 worker_thread = threading.Thread(
                     target=_worker, name=f"OmniGen-{gen_id}", daemon=True
                 )
+                self._active_worker = worker_thread
                 worker_thread.start()
                 while True:
                     if session._abort_event.is_set():
@@ -504,13 +534,26 @@ class LlamaServerOmniAdapter(OmniAdapter):
                         yield OmniChunk(kind="cancelled", metadata={"generation_id": gen_id})
                         break
                     try:
-                        chunk = await asyncio.to_thread(token_q.get, True, 0.02)
+                        chunk = await asyncio.to_thread(token_q.get, True, 0.015)
                     except queue.Empty:
                         continue
                     if chunk is None:
                         break
                     yield chunk
+                # Bounded wait so rapid barge-in follow-ups don't race a wedged worker lock.
+                if worker_thread is not None and worker_thread.is_alive():
+                    await asyncio.to_thread(worker_thread.join, 0.15)
+                    if worker_thread.is_alive():
+                        self.last_abort_wedged = True
+                        logger.warning(
+                            "Aborted worker thread %s still alive after 150ms; backend slot may still be draining.",
+                            worker_thread.name,
+                        )
+                    else:
+                        self.last_abort_wedged = False
         finally:
+            if self._active_worker is worker_thread:
+                self._active_worker = None
             session.active_generation_id = None
             if tmp_wav_path and os.path.exists(tmp_wav_path):
                 try:
@@ -522,6 +565,11 @@ class LlamaServerOmniAdapter(OmniAdapter):
         session._cancel_requested_ns = time.monotonic_ns()
         session._abort_event.set()
         session.last_interrupted = True
+        if self._connector is not None and hasattr(self._connector, "abort_active"):
+            try:
+                self._connector.abort_active()
+            except Exception:
+                logger.debug("Connector abort_active failed", exc_info=True)
 
     async def close(self, session: OmniSession) -> None:
         await self.cancel(session)

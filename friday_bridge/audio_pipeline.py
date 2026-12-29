@@ -16,14 +16,12 @@ Implements `TECHNICAL_ARCHITECTURE.md` Section 4.4:
 
 from __future__ import annotations
 
-import asyncio
 import math
-import struct
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Deque, List, Optional, Tuple
+from typing import Any, Deque, List, Optional
 
 import numpy as np
 
@@ -133,10 +131,8 @@ class AudioPlaybackPipeline:
     def enqueue(self, pcm_24k: bytes) -> None:
         if not pcm_24k:
             return
-        ref_16k = pcm16_bytes_to_float32(resample_pcm16(pcm_24k, self.sample_rate, AUDIO_IN_SAMPLE_RATE))
         with self._lock:
             self._chunks.append(pcm_24k)
-            self._recent_ref_16k.append(ref_16k)
             self._playing = True
             self.total_bytes_enqueued += len(pcm_24k)
 
@@ -145,7 +141,12 @@ class AudioPlaybackPipeline:
             if not self._chunks:
                 self._playing = False
                 return None
-            return self._chunks.popleft()
+            chunk = self._chunks.popleft()
+        # Time-align AEC reference to DAC/output callback consumption, not enqueue time.
+        ref_16k = pcm16_bytes_to_float32(resample_pcm16(chunk, self.sample_rate, AUDIO_IN_SAMPLE_RATE))
+        with self._lock:
+            self._recent_ref_16k.append(ref_16k)
+        return chunk
 
     def pop_aec_reference(self, num_samples_16k: int) -> Optional[np.ndarray]:
         with self._lock:
@@ -316,7 +317,13 @@ class BargeInController:
 
         if evt.kind == "speech.started":
             start_ns = time.monotonic_ns()
-            was_active = self.playback.is_playing or (self.runtime.state.cognition.active_job is not None)
+            loop_probe = getattr(self.runtime, "_active_loop_probe", None)
+            loop_active = bool(loop_probe and loop_probe())
+            was_active = (
+                self.playback.is_playing
+                or (self.runtime.state.cognition.active_job is not None)
+                or loop_active
+            )
             if was_active:
                 self.playback.flush()
             from friday_harness.runtime.events import EventPriority

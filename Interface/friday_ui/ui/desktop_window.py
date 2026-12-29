@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -421,10 +422,20 @@ class DesktopAssistantWindow(AssistantWindow):
                 sig.disconnect(slot)
             except Exception:
                 pass
+        if self._runtime_bridge is not None and hasattr(self._runtime_bridge, "set_capture_mute_callback"):
+            try:
+                self._runtime_bridge.set_capture_mute_callback(None)
+            except Exception:
+                pass
         self._runtime_bridge_slots = []
         self._runtime_bridge = bridge
         if bridge is None:
             return
+        if hasattr(bridge, "set_capture_mute_callback") and hasattr(self, "action_hud"):
+            try:
+                bridge.set_capture_mute_callback(self._set_hud_capture_muted_safe)
+            except Exception:
+                pass
         connections = (
             (bridge.token_delta, self._on_runtime_token),
             (bridge.answer_complete, self._on_runtime_answer),
@@ -494,13 +505,62 @@ class DesktopAssistantWindow(AssistantWindow):
             return False
         return True
 
+    def _set_hud_capture_muted_safe(self, muted: bool) -> None:
+        """Thread-safe HUD capture mute hook with bounded Qt ack so screenshots never race the overlay."""
+        hud = getattr(self, "action_hud", None)
+        if hud is None or not hasattr(hud, "set_capture_muted"):
+            return
+        try:
+            try:
+                from PyQt6.QtCore import QThread, QTimer
+                from PyQt6.QtWidgets import QApplication
+            except ImportError:
+                from PySide6.QtCore import QThread, QTimer
+                from PySide6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is None or QThread.currentThread() is app.thread():
+                hud.set_capture_muted(bool(muted))
+                return
+
+            done = threading.Event()
+
+            def _apply(m: bool = bool(muted)) -> None:
+                try:
+                    hud.set_capture_muted(m)
+                finally:
+                    done.set()
+
+            QTimer.singleShot(0, hud, _apply)
+            done.wait(timeout=0.06)
+            return
+        except Exception:
+            pass
+        try:
+            hud.set_capture_muted(bool(muted))
+        except Exception:
+            pass
+
     def _submit_friday_mode(self, query: str) -> bool:
-        """Submit an isolated Friday Mode utterance without touching Docked conversations or tasks."""
+        """Submit or live-steer an isolated Friday Mode utterance without touching Docked tasks."""
         cleaned = str(query or "").strip()
-        if not cleaned or self._is_running():
+        if not cleaned:
             return False
         bridge = self._ensure_runtime_bridge()
         if bridge is None:
+            return False
+        # If a Friday Mode loop is already running, steer it live instead of dropping the utterance!
+        if self._friday_active_task_id is not None and hasattr(bridge, "steer_friday_mode"):
+            try:
+                if bridge.steer_friday_mode(cleaned, interrupt=True):
+                    self._friday_mode_user_paused = False
+                    self._friday_stream_buffer = ""
+                    self._friday_mode.set_action_caption("Switching", cleaned[:24])
+                    self.set_state(AssistantState.THINKING)
+                    return True
+            except Exception:
+                pass
+        if self._is_running():
             return False
         if not getattr(bridge, "is_started", False):
             try:
@@ -1612,6 +1672,15 @@ class DesktopAssistantWindow(AssistantWindow):
                 resp_text = str(payload_evt.get("text") or "").strip()
                 if resp_text:
                     self._friday_mode.set_answer_text(resp_text, streaming=False)
+            elif event_type == "friday_steered":
+                steer_text = str(payload_evt.get("text") or "").strip()
+                self._friday_mode.set_action_caption("Switching", steer_text[:24])
+            elif event_type == "user_input_override":
+                self._friday_mode_user_paused = True
+                self.action_hud.hide_hud()
+                self._friday_mode.set_action_caption("Paused", "You took control")
+                self._friday_mode.set_phase("paused")
+                self.set_state(AssistantState.IDLE)
             elif event_type == "task_finished":
                 fin_status = str(payload_evt.get("status") or "").strip().lower()
                 if self._friday_mode_user_paused or fin_status == "cancelled":

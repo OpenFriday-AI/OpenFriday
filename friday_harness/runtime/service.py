@@ -24,11 +24,10 @@ from friday_bridge.audio_service import AudioService
 from friday_bridge.omni_adapter import (
     CapabilityMatrix,
     OmniAdapter,
-    OmniChunk,
     OmniSession,
     SessionConfig,
-    TurnInputs,
 )
+from friday_harness.input_monitor import UserInputOverrideMonitor
 from friday_harness.knowledge_tools import register_knowledge_tools
 from friday_harness.mcp_client import MCPManager
 from friday_harness.perception import DEFAULT_EXCLUDED_APPS
@@ -45,15 +44,12 @@ from friday_harness.updater import (
 from .context import (
     ContextBuilder,
     LiveMotorContextBuilder,
-    estimate_tokens,
 )
 from .events import EventPriority, RuntimeEvent
 from .live_loop import LiveActionLoop
 from .perception_service import PerceptionService
 from .policy import (
     PolicyBroker,
-    PolicyDecision,
-    RiskClass,
     ToolProposal,
     canonical_args_hash,
 )
@@ -145,6 +141,9 @@ class FridayRuntimeService:
         frame_capture_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
         accessibility_provider: Optional[Any] = None,
         perception_fps: float = 2.0,
+        capture_mute_cb: Optional[Callable[[bool], Any]] = None,
+        enable_input_monitor: bool = True,
+        input_monitor: Optional[UserInputOverrideMonitor] = None,
     ) -> None:
         self.project_root = project_root or Path(__file__).resolve().parents[2]
         if adapter is None:
@@ -220,12 +219,18 @@ class FridayRuntimeService:
             excluded_apps=excluded_apps,
             frame_capture_fn=frame_capture_fn,
             accessibility_provider=accessibility_provider,
+            capture_mute_cb=capture_mute_cb,
         )
 
         self.audio_service = AudioService(
             runtime=self.runtime,
             on_utterance=self._on_audio_utterance,
             telemetry_collector=self.telemetry_collector,
+        )
+
+        self.enable_input_monitor = bool(enable_input_monitor)
+        self.input_monitor = input_monitor or UserInputOverrideMonitor(
+            on_override=self._on_os_input_override,
         )
 
         self.tool_executor = ToolExecutor(
@@ -237,6 +242,7 @@ class FridayRuntimeService:
             coordinate_binder=self.perception.binder,
             accessibility_provider=self.perception.accessibility,
             telemetry_collector=self.telemetry_collector,
+            synthetic_input_cb=self.input_monitor.mark_synthetic_input,
         )
         self.turn_runner = TurnRunner(
             runtime=self.runtime,
@@ -252,7 +258,10 @@ class FridayRuntimeService:
             context_builder=self.live_context_builder,
             tool_executor=self.tool_executor,
             perception=self.perception,
+            cancel_cb=self._abort_adapter_sync,
         )
+        # Enable full-phase barge-in across generating, settling, tool exec, and speaking.
+        self.runtime.set_active_loop_probe(lambda: self.live_action_loop.is_active)
 
         self.capabilities: Optional[CapabilityMatrix] = None
         self.session: Optional[OmniSession] = None
@@ -796,10 +805,102 @@ class FridayRuntimeService:
     # Implementation coroutines (always execute on service loop)
     # ------------------------------------------------------------------
 
+    def set_capture_mute_callback(self, cb: Optional[Callable[[bool], Any]]) -> None:
+        """Attach/clear the HUD capture-mute hook used around desktop screen captures."""
+        self.perception.set_capture_mute_callback(cb)
+
+    def _on_os_input_override(self, input_kind: str) -> None:
+        """Thread-safe bridge from `UserInputOverrideMonitor` to `FridayRuntime`."""
+        if self._stopping:
+            return
+        # Immediately revoke GUI lease synchronously (<1 ms) even before event-loop hop.
+        self.policy_broker.gui_lease.revoke(reason=f"user_{input_kind}_input")
+        sess = self.runtime.session
+        if sess is not None and not sess.closed:
+            sess._abort_event.set()
+        self.audio_service.flush_playback()
+        loop = self._loop
+        if loop is not None and self._started:
+            if sess is not None and not sess.closed:
+                with contextlib.suppress(Exception):
+                    asyncio.run_coroutine_threadsafe(
+                        self.runtime.adapter.cancel(sess),
+                        loop,
+                    )
+            with contextlib.suppress(Exception):
+                asyncio.run_coroutine_threadsafe(
+                    self.runtime.report_user_input_override(input_kind),
+                    loop,
+                )
+        self._notify(
+            "agent_event",
+            {
+                "event_type": "user_input_override",
+                "task_id": "",
+                "ui_mode": self.runtime.state.ui_mode,
+                "payload": {"input_kind": input_kind, "reason": f"user_{input_kind}_input"},
+            },
+        )
+
+    def _abort_adapter_sync(self) -> None:
+        """Synchronously close any live backend SSE socket / subprocess from any thread."""
+        conn = getattr(self.adapter, "_connector", None)
+        if conn is not None and hasattr(conn, "abort_active"):
+            with contextlib.suppress(Exception):
+                conn.abort_active()
+
+    def steer_friday_mode(
+        self,
+        text: str = "",
+        *,
+        audio_16k_pcm: Optional[bytes] = None,
+        interrupt: bool = True,
+    ) -> bool:
+        """
+        Immediately steer an active Friday Mode `LiveActionLoop` without waiting
+        on `_turn_lock`. Thread-safe from Qt main thread, audio thread, or asyncio loop.
+        """
+        if not self.live_action_loop.is_active:
+            return False
+        delivered = self.live_action_loop.steer(
+            text=text,
+            audio_16k_pcm=audio_16k_pcm,
+            interrupt=interrupt,
+            loop=self._loop,
+        )
+        if delivered:
+            self._notify(
+                "agent_event",
+                {
+                    "event_type": "friday_steered",
+                    "task_id": "",
+                    "ui_mode": "friday_mode",
+                    "payload": {"text": str(text or "")[:160], "interrupt": bool(interrupt)},
+                },
+            )
+        return delivered
+
     async def _set_ui_mode_impl(self, ui_mode: str) -> WorldState:
         state = await self.runtime.switch_ui_mode(ui_mode)
         # Always reset the isolated Friday Mode rolling motor buffer on enter or exit.
         self.live_action_loop.reset_session()
+        if state.ui_mode == "friday_mode" and self.enable_input_monitor:
+            backend = self.input_monitor.start()
+            if self.input_monitor.degraded_reason:
+                with contextlib.suppress(Exception):
+                    await self.runtime.emit(
+                        "degraded.component",
+                        {
+                            "component": "input_override_monitor",
+                            "reason": self.input_monitor.degraded_reason,
+                            "critical": False,
+                        },
+                        source="os_input",
+                        priority=EventPriority.BACKGROUND_TASK,
+                    )
+            logger.info("Friday Mode input override monitor started: %s", backend)
+        else:
+            self.input_monitor.stop()
         return state
 
     async def _set_mode_impl(self, mode: str) -> WorldState:
@@ -962,6 +1063,48 @@ class FridayRuntimeService:
                 "chunks": [],
                 "audio_chunks": 0,
             }
+
+        requested_ui_mode = str(meta.get("ui_mode") or "").strip().lower()
+        effective_ui_mode = (
+            requested_ui_mode
+            if requested_ui_mode in ("docked", "friday_mode")
+            else self.runtime.state.ui_mode
+        )
+        # Live Skydive steering: when Friday Mode's motor loop is already active,
+        # inject the new utterance directly into its steering inbox instead of
+        # blocking behind `_turn_lock`!
+        if effective_ui_mode == "friday_mode" and self.live_action_loop.is_active:
+            self.runtime.scheduler.clear_stop()
+            await self.runtime.emit(
+                "user.message",
+                {
+                    "text": clean_text,
+                    "task_id": task_id,
+                    "metadata": meta,
+                    "has_audio": bool(audio_16k_pcm or audio_path),
+                    "ui_mode": "friday_mode",
+                    "steering": True,
+                },
+                source="user",
+                priority=EventPriority.USER_INTERRUPTION,
+                task_id=task_id,
+            )
+            steered = self.steer_friday_mode(
+                clean_text,
+                audio_16k_pcm=audio_16k_pcm,
+                interrupt=bool(meta.get("interrupt", True)),
+            )
+            if steered:
+                return {
+                    "task_id": task_id,
+                    "text": "",
+                    "status": "steered",
+                    "steered": True,
+                    "error": "",
+                    "chunks": [],
+                    "audio_chunks": 0,
+                    "ui_mode": "friday_mode",
+                }
 
         async with self._turn_lock:
             started_ns = time.monotonic_ns()
@@ -1222,7 +1365,7 @@ class FridayRuntimeService:
         self,
         manifest: Any,
         *,
-        current_app_version: str = "0.4.2",
+        current_app_version: str = "0.4.3",
         installed_model_versions: Optional[Dict[str, str]] = None,
         public_key_bytes: Optional[bytes] = None,
         verifier: Optional[Callable[[bytes, bytes, bytes], bool]] = None,
@@ -1310,6 +1453,21 @@ class FridayRuntimeService:
                 "flush_count": self.audio_service.playback.flush_count,
                 "last_barge_in_ms": self.audio_service.barge_in.last_barge_in_ms,
                 "last_eos_to_first_audio_ms": self.audio_service.barge_in.last_eos_to_first_audio_ms,
+            },
+            "live_loop": {
+                "active": self.live_action_loop.is_active,
+                "max_ticks": self.live_action_loop.max_ticks,
+                "max_actions_per_tick": self.live_action_loop.max_actions_per_tick,
+                "delta_frames_enabled": self.live_action_loop.enable_delta_frames,
+                "last_settle_ms": round(self.live_action_loop.last_settle_ms, 2),
+                "steering_pivots": self.live_action_loop.last_steering_pivots,
+            },
+            "input_monitor": {
+                "running": self.input_monitor.running,
+                "backend": self.input_monitor.backend,
+                "override_count": self.input_monitor.override_count,
+                "suppressed_synthetic_count": self.input_monitor.suppressed_synthetic_count,
+                "degraded_reason": self.input_monitor.degraded_reason,
             },
             "system": {
                 "rss_mb": rss_mb,
@@ -1495,6 +1653,8 @@ class FridayRuntimeService:
     async def _shutdown_async(self, reason: str) -> None:
         self._stopping = True
         self._deny_pending_approvals(reason)
+        with contextlib.suppress(Exception):
+            self.input_monitor.stop()
         with contextlib.suppress(Exception):
             self.audio_service.stop_device_io()
         with contextlib.suppress(Exception):

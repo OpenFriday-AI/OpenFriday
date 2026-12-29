@@ -17,7 +17,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
@@ -271,6 +271,7 @@ class ToolExecutor:
         coordinate_binder: Optional[Any] = None,
         accessibility_provider: Optional[Any] = None,
         telemetry_collector: Optional[Any] = None,
+        synthetic_input_cb: Optional[Callable[[float], Any]] = None,
     ) -> None:
         self.runtime = runtime
         self.registry = registry
@@ -280,6 +281,10 @@ class ToolExecutor:
         self.coordinate_binder = coordinate_binder
         self.accessibility_provider = accessibility_provider
         self.telemetry_collector = telemetry_collector or runtime.telemetry_collector
+        self._synthetic_input_cb = synthetic_input_cb
+
+    def set_synthetic_input_callback(self, cb: Optional[Callable[[float], Any]]) -> None:
+        self._synthetic_input_cb = cb
 
     @property
     def computer(self) -> Any:
@@ -410,12 +415,18 @@ class ToolExecutor:
             policy_ctx["sandbox_config"] = self.sandbox_config
 
         def _invoke() -> Dict[str, Any]:
+            if proposal.tool in GUI_ACTION_TOOLS and self._synthetic_input_cb is not None:
+                with contextlib.suppress(Exception):
+                    self._synthetic_input_cb(250.0)
             with comp.policy_context(
                 safety_policy=getattr(comp, "safety_policy", None),
                 human_hook=None,
                 context=policy_ctx,
             ):
                 res = comp.dispatch_tool(proposal.tool, **exec_args)
+            if proposal.tool in GUI_ACTION_TOOLS and self._synthetic_input_cb is not None:
+                with contextlib.suppress(Exception):
+                    self._synthetic_input_cb(120.0)
             if isinstance(res, dict):
                 return res
             return {"success": bool(res), "action": proposal.tool, "output": res}

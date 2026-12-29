@@ -38,11 +38,36 @@ from .runtime import FridayRuntime
 logger = logging.getLogger("FridayPerceptionService")
 
 
-def _default_capture_frame() -> Optional[Dict[str, Any]]:
+def _is_own_overlay_title(title: str) -> bool:
+    """Ignore OpenFriday's own detached overlay/pill windows without blocking user tabs mentioning 'friday'."""
+    low = str(title or "").strip().lower()
+    if not low:
+        return True
+    if low == "unknown":
+        return True
+    return low in (
+        "friday",
+        "openfriday",
+        "friday mode",
+        "friday action hud",
+        "friday pill",
+    ) or low.startswith("openfriday —") or low.startswith("openfriday -")
+
+
+def _default_capture_frame(
+    *,
+    capture_mute_cb: Optional[Callable[[bool], Any]] = None,
+    mute_settle_sec: float = 0.008,
+    display_controller: Optional[Any] = None,
+    os_controller: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
     """
-    Best-effort desktop frame capture using `DisplayController`.
+    Best-effort desktop frame capture using cached `DisplayController` & `OsController`.
+    Mutes any attached HUD overlay via `capture_mute_cb` inside `try/finally`
+    so Friday never screenshots its own cursor beacon, ripples, or highlights.
     Returns None in headless/unavailable environments without raising.
     """
+    muted = False
     try:
         from friday_harness.os_control import OsController
 
@@ -50,7 +75,14 @@ def _default_capture_frame() -> Optional[Dict[str, Any]]:
             return None
         from friday_harness.display import DisplayController
 
-        dc = DisplayController()
+        if capture_mute_cb is not None:
+            with contextlib.suppress(Exception):
+                capture_mute_cb(True)
+                muted = True
+            if muted and mute_settle_sec > 0:
+                time.sleep(mute_settle_sec)
+
+        dc = display_controller if display_controller is not None else DisplayController()
         img, meta = dc.capture(return_format="pil")
         if img is None:
             return None
@@ -60,14 +92,18 @@ def _default_capture_frame() -> Optional[Dict[str, Any]]:
         if phys_w <= 0 or phys_h <= 0:
             phys_w, phys_h = getattr(dc, "physical_resolution", getattr(img, "size", (1920, 1080)))
 
+        window_id = ""
         window_title = ""
         app_name = ""
         try:
-            win_info = OsController().get_active_window()
+            osc = os_controller if os_controller is not None else OsController()
+            win_info = osc.get_active_window()
             if isinstance(win_info, dict):
+                raw_id = str(win_info.get("window_id") or win_info.get("id") or "").strip()
                 raw_title = str(win_info.get("title") or "").strip()
-                if raw_title and raw_title.lower() != "unknown" and "friday" not in raw_title.lower():
+                if raw_title and not _is_own_overlay_title(raw_title):
                     window_title = raw_title
+                    window_id = raw_id
                     # Best-effort app name from trailing " - App" / " — App" segment
                     for sep in (" — ", " - ", " – "):
                         if sep in raw_title:
@@ -75,13 +111,16 @@ def _default_capture_frame() -> Optional[Dict[str, Any]]:
                             break
                     if not app_name:
                         app_name = raw_title[:48]
+                    if not window_id:
+                        # Stable fingerprint fallback when Wayland compositor hides raw window IDs
+                        window_id = f"win:{app_name.lower()[:24]}:{raw_title.lower()[:32]}"
         except Exception:
             logger.debug("Active window lookup failed during frame capture", exc_info=True)
 
         return {
             "image": img,
             "display_id": "primary",
-            "window_id": "",
+            "window_id": window_id,
             "app_name": app_name,
             "window_title": window_title,
             "dimensions": (int(phys_w), int(phys_h)),
@@ -92,6 +131,10 @@ def _default_capture_frame() -> Optional[Dict[str, Any]]:
     except Exception:
         logger.debug("Default frame capture failed", exc_info=True)
         return None
+    finally:
+        if muted and capture_mute_cb is not None:
+            with contextlib.suppress(Exception):
+                capture_mute_cb(False)
 
 
 class PerceptionService:
@@ -112,6 +155,8 @@ class PerceptionService:
         excluded_apps: Iterable[str] = DEFAULT_EXCLUDED_APPS,
         frame_capture_fn: Optional[Callable[[], Optional[Dict[str, Any]]]] = None,
         accessibility_provider: Optional[AccessibilityProvider] = None,
+        capture_mute_cb: Optional[Callable[[bool], Any]] = None,
+        capture_mute_settle_sec: float = 0.008,
     ) -> None:
         self.runtime = runtime
         self.active_fps = max(0.1, min(self.MAX_FPS, float(active_fps)))
@@ -122,11 +167,54 @@ class PerceptionService:
             excluded_apps=excluded_apps,
         )
         self.accessibility = accessibility_provider or AccessibilityProvider()
-        self._frame_capture_fn = frame_capture_fn or _default_capture_frame
+        self.cached_display = None
+        self.cached_os = None
+        self._capture_mute_cb = capture_mute_cb
+        self._capture_mute_settle_sec = max(0.0, float(capture_mute_settle_sec))
+        self._custom_capture_fn = frame_capture_fn
+        self._frame_capture_fn = frame_capture_fn or self._run_default_capture
         self._consent_enabled: bool = False
         self._paused: bool = False
         self._poll_task: Optional[asyncio.Task[Any]] = None
         self._last_window_key: Tuple[str, str, str] = ("", "", "")
+
+    def set_capture_mute_callback(self, cb: Optional[Callable[[bool], Any]]) -> None:
+        """Attach/clear the HUD capture-mute hook invoked around desktop captures."""
+        self._capture_mute_cb = cb
+
+    def _run_default_capture(self) -> Optional[Dict[str, Any]]:
+        if self.cached_display is None:
+            with contextlib.suppress(Exception):
+                from friday_harness.display import DisplayController
+
+                self.cached_display = DisplayController()
+        if self.cached_os is None:
+            with contextlib.suppress(Exception):
+                from friday_harness.os_control import OsController
+
+                self.cached_os = OsController()
+        return _default_capture_frame(
+            capture_mute_cb=self._capture_mute_cb,
+            mute_settle_sec=self._capture_mute_settle_sec,
+            display_controller=self.cached_display,
+            os_controller=self.cached_os,
+        )
+
+    def latest_dhash(self) -> Optional[int]:
+        latest = self.buffer.latest()
+        return latest.binding.dhash if latest is not None else None
+
+    def has_frame_changed(self, since_dhash: Optional[int], *, threshold: Optional[int] = None) -> bool:
+        """Return True if the latest buffered frame differs from `since_dhash` by >= threshold bits."""
+        latest = self.buffer.latest()
+        if latest is None:
+            return False
+        if since_dhash is None:
+            return True
+        from friday_harness.perception import hamming_distance
+
+        min_bits = self.buffer._hash_threshold if threshold is None else max(0, int(threshold))
+        return hamming_distance(latest.binding.dhash, since_dhash) >= min_bits
 
     @property
     def binder(self) -> CoordinateBinder:
@@ -281,7 +369,22 @@ class PerceptionService:
         """Run one capture sample via `frame_capture_fn` off the event loop."""
         if not force and not self.should_capture():
             return None
-        sample = await asyncio.to_thread(self._frame_capture_fn)
+        if self._custom_capture_fn is not None and self._capture_mute_cb is not None:
+            def _wrapped_capture() -> Optional[Dict[str, Any]]:
+                muted = False
+                try:
+                    with contextlib.suppress(Exception):
+                        self._capture_mute_cb(True)
+                        muted = True
+                    return self._custom_capture_fn()
+                finally:
+                    if muted:
+                        with contextlib.suppress(Exception):
+                            self._capture_mute_cb(False)
+
+            sample = await asyncio.to_thread(_wrapped_capture)
+        else:
+            sample = await asyncio.to_thread(self._frame_capture_fn)
         if not isinstance(sample, dict) or sample.get("image") is None:
             return None
         return await self.ingest_frame(

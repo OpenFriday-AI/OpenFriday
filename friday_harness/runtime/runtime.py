@@ -64,6 +64,7 @@ class FridayRuntime:
         self._last_event_ns: Optional[int] = None
         self._barge_in_callbacks: List[Callable[[], Any]] = []
         self._state_listeners: List[Callable[[WorldState], Any]] = []
+        self._active_loop_probe: Optional[Callable[[], bool]] = None
         self.recovered_tasks: List[TaskRecord] = []
 
         # Single-writer subscription: every dispatched event updates WorldState
@@ -83,6 +84,10 @@ class FridayRuntime:
 
     def on_barge_in(self, callback: Callable[[], Any]) -> None:
         self._barge_in_callbacks.append(callback)
+
+    def set_active_loop_probe(self, probe: Optional[Callable[[], bool]]) -> None:
+        """Register a probe returning True while a live sensory-motor loop is active (any phase)."""
+        self._active_loop_probe = probe
 
     async def start(self, config: Optional[SessionConfig] = None) -> OmniSession:
         """Open the OmniAdapter session and recover any persisted tasks from SQLite."""
@@ -118,8 +123,10 @@ class FridayRuntime:
         elif event.kind == "user.input_override":
             self.policy.gui_lease.revoke(reason=str(event.payload.get("reason") or "user_input"))
         elif event.kind == "speech.started":
-            # Barge-in if assistant is currently generating or speaking
-            if self.state.cognition.active_job is not None:
+            # Full-phase barge-in: interrupt if generating OR if the live motor loop is active
+            # (e.g. during post-action settle, tool execution, or speaking).
+            loop_active = bool(self._active_loop_probe and self._active_loop_probe())
+            if self.state.cognition.active_job is not None or loop_active:
                 await self._trigger_barge_in()
 
         # 2. Apply single-writer state reducer

@@ -23,22 +23,57 @@ from lfm3_inference_engines.engines.llamacpp_engine import LlamaCppInferenceEngi
 
 
 class _FakeSSEResponse:
-    """Context-manager mock for urllib.request.urlopen returning SSE lines."""
+    """Mock response for persistent keep-alive http.client.HTTPConnection SSE streams."""
 
     def __init__(self, lines):
         self._stream = io.BytesIO(
             "".join(f"{line}\n" for line in lines).encode("utf-8")
         )
         self.status = 200
+        self._closed = False
+
+    def isclosed(self):
+        return self._closed
+
+    def read(self):
+        return self._stream.read()
+
+    def close(self):
+        self._closed = True
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        self.close()
         return False
 
     def __iter__(self):
         return iter(self._stream)
+
+
+def _fake_http_conn(captured, lines):
+    """Build a fake HTTPConnection class capturing path and JSON payload."""
+
+    class _FakeConn:
+        def __init__(self, host, port, timeout=45):
+            self.host = host
+            self.port = port
+            self.timeout = timeout
+            self.sock = None
+
+        def request(self, method, path, body=None, headers=None):
+            captured["url"] = f"http://{self.host}:{self.port}{path}"
+            captured["payload"] = json.loads((body or b"{}").decode("utf-8"))
+            captured["headers"] = dict(headers or {})
+
+        def getresponse(self):
+            return _FakeSSEResponse(lines)
+
+        def close(self):
+            pass
+
+    return _FakeConn
 
 
 class TestPlannerJsonSchema(unittest.TestCase):
@@ -127,19 +162,16 @@ class TestLlamaCppConstrainedDecoding(unittest.TestCase):
     def test_completion_endpoint_includes_json_schema_and_grammar_when_provided(self):
         engine = self._make_cli_server_engine()
         captured = {}
-
-        def fake_urlopen(req, timeout=45):
-            captured["url"] = req.full_url
-            captured["payload"] = json.loads(req.data.decode("utf-8"))
-            return _FakeSSEResponse(
-                [
-                    'data: {"content": "{\\"steps\\": []}", "stop": false}',
-                    'data: {"content": "", "stop": true, "timings": {"prompt_n": 10, "predicted_n": 4}}',
-                ]
-            )
+        fake_conn_cls = _fake_http_conn(
+            captured,
+            [
+                'data: {"content": "{\\"steps\\": []}", "stop": false}',
+                'data: {"content": "", "stop": true, "timings": {"prompt_n": 10, "predicted_n": 4}}',
+            ],
+        )
 
         grammar = build_xml_tool_grammar(["list_files"])
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("http.client.HTTPConnection", fake_conn_cls):
             res = engine.generate(
                 prompt="Plan this task",
                 max_new_tokens=64,
@@ -150,22 +182,20 @@ class TestLlamaCppConstrainedDecoding(unittest.TestCase):
         self.assertTrue(captured["url"].endswith("/completion"))
         self.assertEqual(captured["payload"]["json_schema"], PLANNER_JSON_SCHEMA)
         self.assertEqual(captured["payload"]["grammar"], grammar)
+        self.assertEqual(captured["headers"].get("Connection"), "keep-alive")
         self.assertEqual(res["text"], '{"steps": []}')
 
     def test_completion_endpoint_omits_constraints_when_none(self):
         engine = self._make_cli_server_engine()
         captured = {}
+        fake_conn_cls = _fake_http_conn(
+            captured,
+            [
+                'data: {"content": "Hello", "stop": true, "timings": {"prompt_n": 5, "predicted_n": 1}}'
+            ],
+        )
 
-        def fake_urlopen(req, timeout=45):
-            captured["url"] = req.full_url
-            captured["payload"] = json.loads(req.data.decode("utf-8"))
-            return _FakeSSEResponse(
-                [
-                    'data: {"content": "Hello", "stop": true, "timings": {"prompt_n": 5, "predicted_n": 1}}'
-                ]
-            )
-
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("http.client.HTTPConnection", fake_conn_cls):
             res = engine.generate(prompt="Say hello", max_new_tokens=16)
 
         self.assertTrue(captured["url"].endswith("/completion"))
@@ -177,21 +207,18 @@ class TestLlamaCppConstrainedDecoding(unittest.TestCase):
     def test_chat_completions_endpoint_includes_response_format_and_grammar(self):
         engine = self._make_cli_server_engine()
         captured = {}
-
-        def fake_urlopen(req, timeout=45):
-            captured["url"] = req.full_url
-            captured["payload"] = json.loads(req.data.decode("utf-8"))
-            return _FakeSSEResponse(
-                [
-                    'data: {"choices": [{"delta": {"content": "{\\"steps\\": []}"}, "finish_reason": null}]}',
-                    'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}',
-                    "data: [DONE]",
-                ]
-            )
+        fake_conn_cls = _fake_http_conn(
+            captured,
+            [
+                'data: {"choices": [{"delta": {"content": "{\\"steps\\": []}"}, "finish_reason": null}]}',
+                'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}',
+                "data: [DONE]",
+            ],
+        )
 
         grammar = build_xml_tool_grammar(["read_file"])
         messages = [{"role": "user", "content": "Create a plan"}]
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("http.client.HTTPConnection", fake_conn_cls):
             res = engine.generate(
                 prompt="",
                 messages=messages,
@@ -212,18 +239,15 @@ class TestLlamaCppConstrainedDecoding(unittest.TestCase):
     def test_chat_completions_endpoint_omits_constraints_when_none(self):
         engine = self._make_cli_server_engine()
         captured = {}
+        fake_conn_cls = _fake_http_conn(
+            captured,
+            [
+                'data: {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}',
+                "data: [DONE]",
+            ],
+        )
 
-        def fake_urlopen(req, timeout=45):
-            captured["url"] = req.full_url
-            captured["payload"] = json.loads(req.data.decode("utf-8"))
-            return _FakeSSEResponse(
-                [
-                    'data: {"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}',
-                    "data: [DONE]",
-                ]
-            )
-
-        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        with patch("http.client.HTTPConnection", fake_conn_cls):
             res = engine.generate(
                 prompt="",
                 messages=[{"role": "user", "content": "Hi"}],

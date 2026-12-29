@@ -21,8 +21,10 @@ import asyncio
 import contextlib
 import logging
 import os
+import queue
+import threading
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from friday_bridge.audio_pipeline import (
     AudioBlockEvent,
@@ -77,6 +79,8 @@ class AudioService:
         self._in_stream: Any = None
         self._out_stream: Any = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._mic_queue: "queue.SimpleQueue[Optional[bytes]]" = queue.SimpleQueue()
+        self._dsp_thread: Optional[threading.Thread] = None
         self._running: bool = False
         self._device_available: bool = False
         self._degraded_reason: str = ""
@@ -150,11 +154,30 @@ class AudioService:
         out_frames = max(240, int(self.output_sample_rate * self.block_ms / 1000))
 
         def _in_cb(indata: Any, frames: int, time_info: Any, status: Any) -> None:
-            if not self._running or self._loop is None:
+            if not self._running:
                 return
-            pcm = bytes(indata)
-            with contextlib.suppress(Exception):
-                asyncio.run_coroutine_threadsafe(self.feed_mic_block(pcm), self._loop)
+            # Never touch asyncio from the realtime audio callback thread; push to lock-free DSP queue.
+            self._mic_queue.put(bytes(indata))
+
+        def _dsp_worker() -> None:
+            while self._running:
+                try:
+                    pcm = self._mic_queue.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if pcm is None or not self._running:
+                    break
+                loop_ref = self._loop
+                if loop_ref is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    # Only emit onto the runtime loop for actual VAD/barge-in processing on a dedicated thread.
+                    ref = self.playback.pop_aec_reference(int(AUDIO_IN_SAMPLE_RATE * self.block_ms / 1000))
+                    evt = self.capture.process_block(pcm, playback_ref_16k=ref)
+                    if evt.kind in ("speech.started", "speech.ended"):
+                        asyncio.run_coroutine_threadsafe(
+                            self._dispatch_dsp_event(evt), loop_ref
+                        )
 
         def _out_cb(outdata: Any, frames: int, time_info: Any, status: Any) -> None:
             needed = frames * 2  # int16 mono = 2 bytes/sample
@@ -182,11 +205,13 @@ class AudioService:
                 dtype="int16",
                 callback=_out_cb,
             )
+            self._running = True
+            self._dsp_thread = threading.Thread(target=_dsp_worker, name="FridayAudioDSP", daemon=True)
+            self._dsp_thread.start()
             self._in_stream.start()
             self._out_stream.start()
             self._device_available = True
             self._degraded_reason = ""
-            self._running = True
             return True
         except Exception as exc:
             self.stop_device_io()
@@ -196,8 +221,61 @@ class AudioService:
             await self._emit_degraded(self._degraded_reason)
             return False
 
+    async def _dispatch_dsp_event(self, evt: AudioBlockEvent) -> None:
+        """Emit only `speech.started` / `speech.ended` transitions onto the runtime event loop."""
+        from friday_harness.runtime.events import EventPriority
+
+        if evt.kind == "speech.started":
+            start_ns = time.monotonic_ns()
+            loop_probe = getattr(self.runtime, "_active_loop_probe", None)
+            loop_active = bool(loop_probe and loop_probe())
+            was_active = (
+                self.playback.is_playing
+                or (self.runtime.state.cognition.active_job is not None)
+                or loop_active
+            )
+            if was_active:
+                self.playback.flush()
+            await self.runtime.emit(
+                "speech.started",
+                {"rms": evt.rms, "barge_in": was_active},
+                source="audio_pipeline",
+                priority=EventPriority.USER_INTERRUPTION,
+            )
+            if was_active:
+                self.barge_in.last_barge_in_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+                if self.telemetry_collector is not None:
+                    self.telemetry_collector.record_latency(
+                        "barge_in_cancel_ms", self.barge_in.last_barge_in_ms
+                    )
+        elif evt.kind == "speech.ended":
+            self.barge_in._eos_ns = time.monotonic_ns()
+            if evt.utterance_pcm_16k:
+                self.barge_in.captured_utterances.append(evt.utterance_pcm_16k)
+                if self.runtime.session is not None:
+                    await self.runtime.adapter.append_audio(
+                        self.runtime.session, evt.utterance_pcm_16k
+                    )
+            await self.runtime.emit(
+                "speech.ended",
+                {"utterance_bytes": len(evt.utterance_pcm_16k or b"")},
+                source="audio_pipeline",
+                priority=EventPriority.LIVE_CONVERSATION,
+            )
+            if evt.utterance_pcm_16k and self._on_utterance is not None:
+                try:
+                    res = self._on_utterance(evt.utterance_pcm_16k)
+                    if asyncio.iscoroutine(res):
+                        asyncio.create_task(res)
+                except Exception:
+                    logger.debug("on_utterance callback failed", exc_info=True)
+
     def stop_device_io(self) -> None:
         self._running = False
+        self._mic_queue.put(None)
+        if self._dsp_thread is not None and self._dsp_thread.is_alive():
+            self._dsp_thread.join(timeout=0.5)
+        self._dsp_thread = None
         self.flush_playback()
         for stream in (self._in_stream, self._out_stream):
             if stream is not None:

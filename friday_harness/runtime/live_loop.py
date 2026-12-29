@@ -3,13 +3,19 @@ Persistent Async Runtime — Friday Mode LiveActionLoop
 =====================================================
 Dedicated Skydive-style sensory-motor loop for Friday Mode (`friday_mode`).
 
-Runs in a completely isolated rolling context (`LiveMotorContextBuilder`) with:
-- Zero `<think>` tokens and mutually-exclusive GBNF (`root ::= tool-call | plain-text`)
-- Mid-stream `<function=NAME>` intent detection (`tool.intent_started`) for
-  immediate orb/cursor responsiveness before arguments finish streaming
-- Lean 7-tool pure desktop human-I/O & guidance surface (`click`, `drag`,
-  `scroll`, `type_text`, `press_key`, `highlight`, `wait`) executed through
-  shared System-0 `PolicyBroker` + `GuiLease`
+Runs in an isolated rolling context (`LiveMotorContextBuilder`) with:
+- Zero `<think>` tokens and mutually-exclusive GBNF (`root ::= (tool-call | plain-text)`)
+- Static system prefix (`FRIDAY_MODE_SYSTEM_PROMPT` + 7 tool schemas) for KV /
+  `ShortConv` prefix-cache hits across every tick
+- Pinned `BoundFrameSnapshot` captured **before** inference (prevents stale-frame
+  spoofing when background perception captures a newer frame mid-generation)
+- Delta visual continuity (`prev_image_base64` + `ui_changed` + `delta_summary`)
+- Safe micro-batches (`max_actions_per_tick=3`) with strict pre-step stop,
+  override, steering, and frame/window validity checks between every step
+- Live steering inbox (`steer(...)`) so mid-task voice/text redirects the active
+  loop immediately with `[INTERRUPTED]` / `[USER_UPDATE]` instead of blocking
+  behind a global turn lock
+- Adaptive post-action visual settle waking immediately on `dHash` change
 - Direct `plain-text` replies routed by System 0 to native 24 kHz Omni voice
   (`output_mode="voice"`) or stacked dark OLED bubbles (`output_mode="text"`),
   with `output_mode` kept completely outside the model's context window.
@@ -25,10 +31,11 @@ import logging
 import re
 import time
 from collections import deque
-from dataclasses import asdict, is_dataclass
+from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from friday_bridge.omni_adapter import OmniChunk
+from friday_harness.perception import hamming_distance
 from friday_harness.safety import redact_secrets
 
 from .context import LiveMotorContextBuilder
@@ -48,6 +55,43 @@ logger = logging.getLogger("FridayLiveActionLoop")
 _MIDSTREAM_FUNC_RE = re.compile(r"<function\s*=\s*([A-Za-z0-9_.:-]+)\s*>", re.IGNORECASE)
 
 
+@dataclass(frozen=True)
+class BoundFrameSnapshot:
+    """Immutable frame binding pinned *before* inference starts."""
+
+    frame_id: str = ""
+    window_id: str = ""
+    app_name: str = ""
+    window_title: str = ""
+    dimensions: Tuple[int, int] = (1920, 1080)
+    origin: Tuple[int, int] = (0, 0)
+    coordinates_valid: bool = False
+    dhash: Optional[int] = None
+    image_path: Optional[str] = None
+    image_base64: Optional[str] = None
+
+    def to_state_dict(self) -> Dict[str, Any]:
+        return {
+            "frame_id": self.frame_id,
+            "window_id": self.window_id,
+            "app_name": self.app_name,
+            "window_title": self.window_title,
+            "dimensions": list(self.dimensions),
+            "origin": list(self.origin),
+            "coordinates_valid": self.coordinates_valid,
+        }
+
+
+@dataclass(frozen=True)
+class SteeringMessage:
+    """Live mid-task user redirection injected into the active Friday Mode loop."""
+
+    text: str = ""
+    audio_16k_pcm: Optional[bytes] = None
+    interrupt: bool = True
+    monotonic_ns: int = 0
+
+
 def _split_response_bubbles(text: str) -> List[str]:
     """Split a concise Friday Mode reply into stacked OLED bubble segments."""
     cleaned = str(text or "").strip()
@@ -63,7 +107,49 @@ def _format_action_brief(call: ParsedToolCall, ok: bool, detail: str = "") -> st
     return f"{call.tool}({args_str}) -> {status}"
 
 
-def _encode_frame_image_base64(image: Any, max_dimension: int = 1024) -> Optional[str]:
+def _make_diff_thumbnail(image: Any, size: int = 64) -> Optional[Any]:
+    """Build a tiny grayscale numpy array (~4 KB) for fast change-bbox detection."""
+    if image is None or not hasattr(image, "convert") or not hasattr(image, "resize"):
+        return None
+    try:
+        import numpy as np
+
+        gray = image.convert("L").resize((size, size))
+        return np.asarray(gray, dtype=np.int16)
+    except Exception:
+        return None
+
+
+def _compute_diff_bbox_norm(
+    prev_thumb: Any,
+    curr_thumb: Any,
+    *,
+    pixel_threshold: int = 18,
+    min_changed_pixels: int = 6,
+) -> Optional[Tuple[int, int, int, int]]:
+    """Return normalized (x1, y1, x2, y2) in 0-1000 of the changed UI region, or None."""
+    if prev_thumb is None or curr_thumb is None:
+        return None
+    try:
+        import numpy as np
+
+        if prev_thumb.shape != curr_thumb.shape:
+            return None
+        diff = np.abs(curr_thumb - prev_thumb)
+        ys, xs = np.nonzero(diff >= pixel_threshold)
+        if xs.size < min_changed_pixels:
+            return None
+        h, w = diff.shape
+        x1 = int(round(int(xs.min()) * 1000.0 / max(1, w - 1)))
+        y1 = int(round(int(ys.min()) * 1000.0 / max(1, h - 1)))
+        x2 = int(round(int(xs.max()) * 1000.0 / max(1, w - 1)))
+        y2 = int(round(int(ys.max()) * 1000.0 / max(1, h - 1)))
+        return (x1, y1, x2, y2)
+    except Exception:
+        return None
+
+
+def _encode_frame_image_base64(image: Any, max_dimension: int = 1024, quality: int = 82) -> Optional[str]:
     """Encode a volatile PIL Image or JPEG/PNG bytes frame to base64 JPEG for vision inference."""
     if image is None:
         return None
@@ -84,7 +170,7 @@ def _encode_frame_image_base64(image: Any, max_dimension: int = 1024) -> Optiona
                     nh = max(2, int(round(h * scale)) & ~1)
                     work = work.resize((nw, nh))
             buf = io.BytesIO()
-            work.save(buf, format="JPEG", quality=82)
+            work.save(buf, format="JPEG", quality=quality)
             return base64.b64encode(buf.getvalue()).decode("ascii")
         except Exception:
             logger.debug("Failed to encode live frame to base64", exc_info=True)
@@ -93,15 +179,17 @@ def _encode_frame_image_base64(image: Any, max_dimension: int = 1024) -> Optiona
 
 class LiveActionLoop:
     """
-    Isolated sensory-motor action loop for Friday Mode (`friday_mode`).
+    Isolated, steerable sensory-motor action loop for Friday Mode (`friday_mode`).
 
     Does NOT inherit Docked Mode chat history or backend/MCP tool schemas.
     """
 
-    DEFAULT_MAX_TICKS = 8
+    DEFAULT_MAX_TICKS = 20
     DEFAULT_MAX_RETRIES = 2
+    DEFAULT_MAX_ACTIONS_PER_TICK = 3
     DEFAULT_DEADLINE_SEC = 120.0
-    DEFAULT_MAX_NEW_TOKENS = 192
+    DEFAULT_MAX_NEW_TOKENS = 224
+    DEFAULT_DELTA_MAX_DIM = 384
 
     def __init__(
         self,
@@ -112,9 +200,16 @@ class LiveActionLoop:
         perception: Optional[Any] = None,
         max_ticks: int = DEFAULT_MAX_TICKS,
         max_retries: int = DEFAULT_MAX_RETRIES,
+        max_actions_per_tick: int = DEFAULT_MAX_ACTIONS_PER_TICK,
         deadline_sec: float = DEFAULT_DEADLINE_SEC,
-        post_action_settle_sec: float = 0.18,
+        post_action_settle_min_sec: float = 0.04,
+        post_action_settle_sec: float = 0.25,
+        settle_poll_sec: float = 0.03,
+        enable_delta_frames: Any = "auto",
+        enable_accessibility_hints: bool = True,
+        max_no_progress_ticks: int = 3,
         persist_episodic_outcomes: bool = True,
+        cancel_cb: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.runtime = runtime
         self.context_builder = context_builder
@@ -122,59 +217,360 @@ class LiveActionLoop:
         self.perception = perception
         self.max_ticks = max(1, int(max_ticks))
         self.max_retries = max(0, int(max_retries))
+        self.max_actions_per_tick = max(1, min(5, int(max_actions_per_tick)))
+        if hasattr(self.context_builder, "max_actions_per_tick"):
+            self.context_builder.max_actions_per_tick = self.max_actions_per_tick
         self.deadline_sec = max(1.0, float(deadline_sec))
-        self.post_action_settle_sec = max(0.0, float(post_action_settle_sec))
+        self.post_action_settle_min_sec = max(0.0, float(post_action_settle_min_sec))
+        self.post_action_settle_sec = max(self.post_action_settle_min_sec, float(post_action_settle_sec))
+        self.settle_poll_sec = max(0.01, float(settle_poll_sec))
+        # "auto" sends compact prev_image_base64 only when a prior action actually changed the UI;
+        # True/"always" sends on every frame transition; False disables second-image delta encoding.
+        self.enable_delta_frames = enable_delta_frames
+        self.enable_accessibility_hints = bool(enable_accessibility_hints)
+        self.max_no_progress_ticks = max(2, int(max_no_progress_ticks))
         self.persist_episodic_outcomes = bool(persist_episodic_outcomes)
+        self._cancel_cb = cancel_cb
+
         self._recent_actions: Deque[str] = deque(maxlen=max(1, context_builder.max_recent_actions))
+        self._steering_queue: Deque[SteeringMessage] = deque(maxlen=16)
+        self._encoded_cache: Dict[str, Tuple[str, Optional[str]]] = {}  # frame_id -> (full_b64, delta_b64)
+        self._thumb_cache: Dict[str, Any] = {}  # frame_id -> 64x64 grayscale ndarray
+        self._image_cache: Dict[str, Any] = {}  # frame_id -> volatile PIL image (for lazy delta JPEG)
+        self._prev_snapshot: Optional[BoundFrameSnapshot] = None
+        self._runtime_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._active: bool = False
+        self._interrupt_requested: bool = False
+        self.last_settle_ms: float = 0.0
+        self.last_steering_pivots: int = 0
 
-    async def _acquire_tick_image(
-        self,
-        *,
-        tick_idx: int,
-        explicit_path: Optional[str],
-        explicit_b64: Optional[str],
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """Capture/bind a fresh desktop frame and return `(image_path, image_base64)` for this tick."""
-        if tick_idx == 1 and (explicit_path or explicit_b64):
-            return explicit_path, explicit_b64
-        if self.perception is None:
-            return None, None
-        try:
-            if tick_idx > 1:
-                if self.post_action_settle_sec > 0:
-                    await asyncio.sleep(self.post_action_settle_sec)
-                await self.perception.capture_once(force=True)
-            else:
-                env = self.runtime.state.environment
-                if not env.coordinates_valid or self.perception.buffer.latest() is None:
-                    await self.perception.capture_once(force=True)
-            buffered = self.perception.buffer.latest()
-            if buffered is not None and buffered.image is not None:
-                return None, _encode_frame_image_base64(buffered.image)
-        except Exception:
-            logger.debug("LiveActionLoop tick %d frame acquisition failed", tick_idx, exc_info=True)
-        return None, None
+    def set_cancel_callback(self, cb: Optional[Callable[[], Any]]) -> None:
+        self._cancel_cb = cb
 
-    def reset_session(self) -> None:
-        """Clear rolling motor state when entering a fresh Friday Mode session."""
-        self._recent_actions.clear()
+    @property
+    def is_active(self) -> bool:
+        return self._active
 
     @property
     def recent_actions(self) -> List[str]:
         return list(self._recent_actions)
 
-    def _bind_frame_args(self, call: ParsedToolCall) -> Dict[str, Any]:
-        """Inject active `(frame_id, window_id)` for coordinate tools if omitted."""
+    def reset_session(self) -> None:
+        """Clear rolling motor state when entering/exiting a Friday Mode session."""
+        self._recent_actions.clear()
+        self._steering_queue.clear()
+        self._encoded_cache.clear()
+        self._thumb_cache.clear()
+        self._image_cache.clear()
+        self._prev_snapshot = None
+        self._interrupt_requested = False
+
+    def steer(
+        self,
+        *,
+        text: str = "",
+        audio_16k_pcm: Optional[bytes] = None,
+        interrupt: bool = True,
+        loop: Optional[asyncio.AbstractEventLoop] = None,
+    ) -> bool:
+        """
+        Thread-safe live mid-task steering injection. Works identically whether
+        called from the service asyncio loop, the Qt main thread, or an audio thread.
+        """
+        clean = str(text or "").strip()
+        if not clean and not audio_16k_pcm:
+            return False
+        self._steering_queue.append(
+            SteeringMessage(
+                text=clean,
+                audio_16k_pcm=audio_16k_pcm,
+                interrupt=bool(interrupt),
+                monotonic_ns=time.monotonic_ns(),
+            )
+        )
+        if interrupt:
+            self._interrupt_requested = True
+            sess = self.runtime.session
+            if sess is not None and not sess.closed:
+                # Immediately trip abort flag & socket close synchronously (<1 ms) from ANY thread.
+                sess._abort_event.set()
+                if self._cancel_cb is not None:
+                    with contextlib.suppress(Exception):
+                        self._cancel_cb()
+                target_loop = loop or self._runtime_loop
+                if target_loop is None:
+                    with contextlib.suppress(RuntimeError):
+                        target_loop = asyncio.get_running_loop()
+                if target_loop is not None and not target_loop.is_closed():
+                    running_here = None
+                    with contextlib.suppress(RuntimeError):
+                        running_here = asyncio.get_running_loop()
+                    if running_here is target_loop:
+                        target_loop.create_task(self.runtime.adapter.cancel(sess))
+                    else:
+                        with contextlib.suppress(Exception):
+                            asyncio.run_coroutine_threadsafe(
+                                self.runtime.adapter.cancel(sess), target_loop
+                            )
+        return self._active
+
+    def _drain_steering(self) -> Tuple[List[str], Optional[bytes], bool]:
+        texts: List[str] = []
+        audio: Optional[bytes] = None
+        had_interrupt = False
+        while self._steering_queue:
+            msg = self._steering_queue.popleft()
+            if msg.text:
+                texts.append(msg.text)
+            if msg.audio_16k_pcm:
+                audio = msg.audio_16k_pcm
+            if msg.interrupt:
+                had_interrupt = True
+        self._interrupt_requested = False
+        return texts, audio, had_interrupt
+
+    def _should_abort_now(self) -> bool:
+        return bool(
+            self.runtime.state.emergency_stopped
+            or self.runtime.scheduler.is_stopped
+            or self.runtime.state.user.override
+        )
+
+    def _cache_encoded_frame(self, frame_id: str, full_b64: Optional[str], delta_b64: Optional[str]) -> None:
+        if not frame_id or not full_b64:
+            return
+        if len(self._encoded_cache) >= 4:
+            self._encoded_cache.pop(next(iter(self._encoded_cache)), None)
+        self._encoded_cache[frame_id] = (full_b64, delta_b64)
+
+    async def _acquire_tick_snapshot(
+        self,
+        *,
+        tick_idx: int,
+        explicit_path: Optional[str],
+        explicit_b64: Optional[str],
+        prev_dhash: Optional[int],
+    ) -> BoundFrameSnapshot:
+        """
+        Capture/bind a fresh desktop frame and return an immutable
+        `BoundFrameSnapshot` pinned **before** inference starts.
+        """
+        env = self.runtime.state.environment
+        dims = tuple(env.dimensions) if isinstance(env.dimensions, (tuple, list)) and len(env.dimensions) == 2 else (1920, 1080)
+        origin = tuple(env.origin) if isinstance(env.origin, (tuple, list)) and len(env.origin) == 2 else (0, 0)
+
+        if tick_idx == 1 and (explicit_path or explicit_b64):
+            return BoundFrameSnapshot(
+                frame_id=str(env.frame_id or ""),
+                window_id=str(env.window_id or ""),
+                app_name=str(env.app_name or ""),
+                window_title=str(env.window_title or ""),
+                dimensions=(int(dims[0]), int(dims[1])),
+                origin=(int(origin[0]), int(origin[1])),
+                coordinates_valid=bool(env.coordinates_valid),
+                dhash=self.perception.latest_dhash() if (self.perception is not None and hasattr(self.perception, "latest_dhash")) else None,
+                image_path=explicit_path,
+                image_base64=explicit_b64,
+            )
+
+        if self.perception is None:
+            return BoundFrameSnapshot(
+                frame_id=str(env.frame_id or ""),
+                window_id=str(env.window_id or ""),
+                app_name=str(env.app_name or ""),
+                window_title=str(env.window_title or ""),
+                dimensions=(int(dims[0]), int(dims[1])),
+                origin=(int(origin[0]), int(origin[1])),
+                coordinates_valid=bool(env.coordinates_valid),
+            )
+
+        try:
+            if tick_idx > 1:
+                await self._wait_for_visual_settle(prev_dhash)
+                await self.perception.capture_once(force=True)
+            else:
+                if not env.coordinates_valid or self.perception.buffer.latest() is None:
+                    await self.perception.capture_once(force=True)
+
+            buffered = self.perception.buffer.latest()
+            if buffered is not None:
+                b = buffered.binding
+                cached = self._encoded_cache.get(b.frame_id)
+                if cached is not None:
+                    full_b64 = cached[0]
+                elif buffered.image is not None:
+                    full_b64 = await asyncio.to_thread(_encode_frame_image_base64, buffered.image, 1024, 82)
+                    # Store lightweight 64x64 thumbnail + raw image ref for lazy delta encoding
+                    # instead of double-JPEG-encoding every frame unconditionally.
+                    thumb = await asyncio.to_thread(_make_diff_thumbnail, buffered.image, 64)
+                    if len(self._thumb_cache) >= 4:
+                        self._thumb_cache.pop(next(iter(self._thumb_cache)), None)
+                    if len(self._image_cache) >= 4:
+                        self._image_cache.pop(next(iter(self._image_cache)), None)
+                    if b.frame_id:
+                        if thumb is not None:
+                            self._thumb_cache[b.frame_id] = thumb
+                        self._image_cache[b.frame_id] = buffered.image
+                    self._cache_encoded_frame(b.frame_id, full_b64, None)
+                else:
+                    full_b64 = None
+                return BoundFrameSnapshot(
+                    frame_id=str(b.frame_id),
+                    window_id=str(b.window_id),
+                    app_name=str(b.app_name),
+                    window_title=str(b.window_title),
+                    dimensions=(int(b.dimensions[0]), int(b.dimensions[1])),
+                    origin=(int(b.origin[0]), int(b.origin[1])),
+                    coordinates_valid=True,
+                    dhash=b.dhash,
+                    image_base64=full_b64,
+                )
+        except Exception:
+            logger.debug("LiveActionLoop tick %d frame acquisition failed", tick_idx, exc_info=True)
+
+        env = self.runtime.state.environment
+        dims = tuple(env.dimensions) if isinstance(env.dimensions, (tuple, list)) and len(env.dimensions) == 2 else (1920, 1080)
+        origin = tuple(env.origin) if isinstance(env.origin, (tuple, list)) and len(env.origin) == 2 else (0, 0)
+        return BoundFrameSnapshot(
+            frame_id=str(env.frame_id or ""),
+            window_id=str(env.window_id or ""),
+            app_name=str(env.app_name or ""),
+            window_title=str(env.window_title or ""),
+            dimensions=(int(dims[0]), int(dims[1])),
+            origin=(int(origin[0]), int(origin[1])),
+            coordinates_valid=bool(env.coordinates_valid),
+        )
+
+    async def _wait_for_visual_settle(self, prev_dhash: Optional[int]) -> None:
+        """
+        Adaptive settle after an action: sleeps at least `post_action_settle_min_sec`,
+        then wakes as soon as a visual dHash change appears or `post_action_settle_sec`
+        elapses (or immediately on stop/override/steering).
+        """
+        start_ns = time.monotonic_ns()
+        max_ns = int(self.post_action_settle_sec * 1_000_000_000)
+        min_ns = int(self.post_action_settle_min_sec * 1_000_000_000)
+        if max_ns <= 0:
+            self.last_settle_ms = 0.0
+            return
+
+        while True:
+            if self._should_abort_now() or self._interrupt_requested:
+                break
+            elapsed_ns = time.monotonic_ns() - start_ns
+            if elapsed_ns >= max_ns:
+                break
+            if (
+                elapsed_ns >= min_ns
+                and prev_dhash is not None
+                and self.perception is not None
+                and hasattr(self.perception, "has_frame_changed")
+            ):
+                if self.perception.has_frame_changed(prev_dhash):
+                    break
+            remaining = (max_ns - elapsed_ns) / 1_000_000_000.0
+            await asyncio.sleep(min(self.settle_poll_sec, max(0.005, remaining)))
+
+        self.last_settle_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
+
+    async def _interruptible_sleep(self, seconds: float) -> bool:
+        """Sleep up to `seconds`, waking early on stop/override/steering. Returns True if interrupted."""
+        remaining = max(0.0, float(seconds))
+        while remaining > 0.0:
+            if self._should_abort_now() or self._interrupt_requested or self._steering_queue:
+                return True
+            step = min(0.025, remaining)
+            await asyncio.sleep(step)
+            remaining -= step
+        return False
+
+    async def _query_accessibility_hint(self) -> str:
+        """Time-bounded (<= 25 ms) focused element hint from AccessibilityProvider."""
+        if not self.enable_accessibility_hints or self.perception is None:
+            return ""
+        acc = getattr(self.perception, "accessibility", None)
+        if acc is None or not hasattr(acc, "query_elements"):
+            return ""
+        # Skip expensive external queries when default provider has no custom hook in headless mode.
+        try:
+            nodes, _backend = await asyncio.wait_for(
+                asyncio.to_thread(acc.query_elements),
+                timeout=0.025,
+            )
+            if not nodes:
+                return ""
+            focused = next((n for n in nodes if getattr(n, "focused", False)), None)
+            if focused is not None:
+                return f"{focused.role}: {focused.name}"[:120]
+            return f"{len(nodes)} elements visible"
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _bind_frame_args(call: ParsedToolCall, snapshot: BoundFrameSnapshot) -> Dict[str, Any]:
+        """
+        Inject the **pinned** pre-inference `(frame_id, window_id)` for coordinate
+        tools so `PolicyBroker` / `CoordinateBinder` genuinely catch stale frames.
+        """
         args = dict(call.args)
         if call.tool not in COORDINATE_GUI_TOOLS:
             return args
-        env = self.runtime.state.environment
-        env_dict = asdict(env) if is_dataclass(env) else (dict(env) if isinstance(env, dict) else {})
-        if "frame_id" not in args and env_dict.get("frame_id"):
-            args["frame_id"] = str(env_dict["frame_id"])
-        if "window_id" not in args and env_dict.get("window_id"):
-            args["window_id"] = str(env_dict["window_id"])
+        if "frame_id" not in args and snapshot.frame_id:
+            args["frame_id"] = snapshot.frame_id
+        if "window_id" not in args and snapshot.window_id:
+            args["window_id"] = snapshot.window_id
         return args
+
+    async def _compute_delta_info(
+        self,
+        snapshot: BoundFrameSnapshot,
+        *,
+        prior_action_was_mutating: bool = False,
+    ) -> Tuple[Optional[bool], str, Optional[str]]:
+        prev = self._prev_snapshot
+        if prev is None:
+            return None, "", None
+        ui_changed: Optional[bool] = None
+        delta_summary = ""
+        if prev.dhash is not None and snapshot.dhash is not None:
+            dist = hamming_distance(prev.dhash, snapshot.dhash)
+            ui_changed = dist >= 4
+            delta_summary = f"dhash_diff={dist}"
+            bbox = _compute_diff_bbox_norm(
+                self._thumb_cache.get(prev.frame_id),
+                self._thumb_cache.get(snapshot.frame_id),
+            )
+            if bbox is not None:
+                delta_summary += f" region={bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]}"
+            if prev.window_title and snapshot.window_title and prev.window_title != snapshot.window_title:
+                delta_summary += " window_switched"
+
+        prev_b64: Optional[str] = None
+        mode = self.enable_delta_frames
+        want_second_image = False
+        if mode is True or str(mode).lower() == "always":
+            want_second_image = True
+        elif str(mode).lower() == "auto":
+            # On iGPU, only pay second-image vision prefill when an actual action changed the UI!
+            want_second_image = bool(prior_action_was_mutating and ui_changed)
+
+        if want_second_image and prev.frame_id and prev.frame_id != snapshot.frame_id:
+            cached = self._encoded_cache.get(prev.frame_id)
+            if cached is not None and cached[1]:
+                prev_b64 = cached[1]
+            else:
+                prev_img = self._image_cache.get(prev.frame_id)
+                if prev_img is not None:
+                    prev_b64 = await asyncio.to_thread(
+                        _encode_frame_image_base64, prev_img, self.DEFAULT_DELTA_MAX_DIM, 70
+                    )
+                    if cached is not None and prev_b64:
+                        self._encoded_cache[prev.frame_id] = (cached[0], prev_b64)
+                elif cached is not None:
+                    prev_b64 = cached[0]
+                elif prev.image_base64:
+                    prev_b64 = prev.image_base64
+        return ui_changed, delta_summary, prev_b64
 
     async def run(
         self,
@@ -206,148 +602,76 @@ class LiveActionLoop:
         all_tool_results: List[ToolExecutionResult] = []
         last_meta: Dict[str, Any] = dict(metadata or {})
 
+        active_text = str(text or "").strip()
+        pending_updates: List[str] = []
+        pending_audio: Optional[bytes] = audio_16k_pcm
+        pending_interrupted = False
+
         retries_used = 0
+        no_progress_streak = 0
+        last_action_sig = ""
         final_text = ""
         status = "completed"
         error_message = ""
         cancelled = False
 
-        for tick_idx in range(1, self.max_ticks + 1):
-            if time.monotonic_ns() > deadline_ns:
-                status = "failed"
-                error_message = f"Friday Mode tick loop exceeded deadline ({self.deadline_sec:.0f}s)."
-                break
+        self._active = True
+        self._interrupt_requested = False
+        with contextlib.suppress(RuntimeError):
+            self._runtime_loop = asyncio.get_running_loop()
+        try:
+            for tick_idx in range(1, self.max_ticks + 1):
+                if time.monotonic_ns() > deadline_ns:
+                    status = "failed"
+                    error_message = f"Friday Mode tick loop exceeded deadline ({self.deadline_sec:.0f}s)."
+                    break
 
-            if (
-                self.runtime.state.emergency_stopped
-                or self.runtime.scheduler.is_stopped
-                or self.runtime.state.user.override
-            ):
-                cancelled = True
-                status = "cancelled"
-                break
+                if self._should_abort_now():
+                    cancelled = True
+                    status = "cancelled"
+                    break
 
-            tick_img_path, tick_img_b64 = await self._acquire_tick_image(
-                tick_idx=tick_idx,
-                explicit_path=image_path,
-                explicit_b64=image_base64,
-            )
-            frame = self.runtime.state.environment
-            user_speaking = bool(self.runtime.state.user.speaking)
-            logger.info(
-                "FridayMode tick=%d task=%s frame=%s coords_valid=%s has_image=%s",
-                tick_idx,
-                task_id,
-                frame.frame_id or "none",
-                frame.coordinates_valid,
-                bool(tick_img_b64 or tick_img_path),
-            )
-            inputs = self.context_builder.build(
-                text=text,
-                recent_actions=list(self._recent_actions),
-                frame=frame,
-                user_speaking=user_speaking,
-                audio_16k_pcm=audio_16k_pcm if tick_idx == 1 else None,
-                audio_path=audio_path if tick_idx == 1 else None,
-                image_path=tick_img_path,
-                image_base64=tick_img_b64,
-                max_new_tokens=min(max(32, int(max_new_tokens)), 256),
-                request_speech_out=effective_speech_out,
-                metadata={**last_meta, "tick": tick_idx, "ui_mode": "friday_mode"},
-            )
-            last_meta = dict(inputs.metadata or {})
+                # Drain any mid-task steering messages before capturing/thinking.
+                upd_texts, upd_audio, upd_int = self._drain_steering()
+                if upd_texts:
+                    pending_updates.extend(upd_texts)
+                    self.last_steering_pivots += 1
+                    no_progress_streak = 0
+                if upd_audio is not None:
+                    pending_audio = upd_audio
+                if upd_int:
+                    pending_interrupted = True
 
-            step_tokens: List[str] = []
-            step_done_text = ""
-            step_error = ""
-            step_cancelled = False
-            intent_emitted = False
-
-            async def _on_chunk(chunk: OmniChunk) -> None:
-                nonlocal step_done_text, step_error, step_cancelled, intent_emitted
-                if chunk.kind == "text":
-                    if chunk.text:
-                        step_tokens.append(chunk.text)
-                        if not intent_emitted:
-                            joined = "".join(step_tokens)
-                            m = _MIDSTREAM_FUNC_RE.search(joined)
-                            if m:
-                                intent_emitted = True
-                                tool_name = m.group(1).strip()
-                                if on_tool_intent is not None:
-                                    with contextlib.suppress(Exception):
-                                        on_tool_intent(tool_name)
-                                with contextlib.suppress(Exception):
-                                    await self.runtime.emit(
-                                        "tool.intent_started",
-                                        {"task_id": task_id, "tool": tool_name, "tick": tick_idx},
-                                        source="live_loop",
-                                        priority=EventPriority.LIVE_CONVERSATION,
-                                        task_id=task_id,
-                                    )
-                        if on_token is not None:
-                            on_token(chunk.text)
-                elif chunk.kind == "done":
-                    step_done_text = chunk.text or step_done_text
-                elif chunk.kind == "audio_24k":
-                    if chunk.audio_24k_pcm:
-                        all_audio.append(chunk.audio_24k_pcm)
-                        if on_audio is not None:
-                            on_audio(chunk.audio_24k_pcm, dict(chunk.metadata or {}))
-                elif chunk.kind == "cancelled":
-                    step_cancelled = True
-                elif chunk.kind == "error":
-                    step_error = chunk.text or "Generation failed."
-
-            try:
-                step_chunks = await self.runtime.run_turn(inputs, on_chunk=_on_chunk)
-                all_chunks.extend(step_chunks)
-            except asyncio.CancelledError:
-                cancelled = True
-                status = "cancelled"
-                raise
-            except Exception as exc:
-                error_message = str(exc)
-                status = "failed"
-                logger.exception("LiveActionLoop tick %d failed", tick_idx)
-                break
-
-            if step_cancelled or self.runtime.state.emergency_stopped or self.runtime.state.user.override:
-                cancelled = True
-                status = "cancelled"
-                break
-
-            if step_error:
-                error_message = step_error
-                status = "failed"
-                break
-
-            raw_output = "".join(step_tokens) if step_tokens else step_done_text
-            parsed_calls = parse_tool_calls(raw_output)
-            step_rec = TurnStepRecord(
-                step_index=tick_idx,
-                raw_model_text=raw_output,
-                tool_calls=parsed_calls,
-            )
-            steps.append(step_rec)
-
-            # Direct plain-text reply (non-tool branch of `root ::= tool-call | plain-text`):
-            # In Voice Mode this pairs with native 24 kHz LiquidCodec audio;
-            # in Text Mode it renders straight into stacked dark OLED bubbles.
-            if not parsed_calls:
-                final_text = raw_output.strip()
-                logger.info(
-                    "FridayMode tick=%d task=%s reply=%r",
-                    tick_idx,
-                    task_id,
-                    final_text[:160],
+                prev_dhash = self._prev_snapshot.dhash if self._prev_snapshot is not None else None
+                snapshot = await self._acquire_tick_snapshot(
+                    tick_idx=tick_idx,
+                    explicit_path=image_path,
+                    explicit_b64=image_base64,
+                    prev_dhash=prev_dhash,
                 )
-                if final_text:
+                prior_mutating = bool(
+                    last_action_sig
+                    and not last_action_sig.startswith(("wait(", "highlight("))
+                )
+                ui_changed, delta_summary, prev_delta_b64 = await self._compute_delta_info(
+                    snapshot, prior_action_was_mutating=prior_mutating
+                )
+                acc_hint = await self._query_accessibility_hint()
+
+                # Track no-progress only when a non-wait action ran on the prior tick.
+                if tick_idx > 1 and ui_changed is False and last_action_sig and not last_action_sig.startswith("wait("):
+                    no_progress_streak += 1
+                elif ui_changed is True:
+                    no_progress_streak = 0
+
+                if no_progress_streak >= self.max_no_progress_ticks and not pending_updates:
+                    final_text = "I tried a few times, but the screen did not change. Should I try a different spot?"
                     resp_payload = {
                         "task_id": task_id,
                         "text": final_text,
                         "bubbles": _split_response_bubbles(final_text),
                         "output_mode": resolved_output_mode,
+                        "no_progress": True,
                     }
                     if on_response is not None:
                         with contextlib.suppress(Exception):
@@ -360,137 +684,334 @@ class LiveActionLoop:
                             priority=EventPriority.LIVE_CONVERSATION,
                             task_id=task_id,
                         )
-                break
+                    break
 
-            # Execute strictly one motor/flow tool per tick
-            call = parsed_calls[0]
-            if call.tool == "wait":
-                seconds = call.args.get("seconds", 0.25)
-                try:
-                    delay = min(max(0.0, float(seconds)), 1.0)
-                except (TypeError, ValueError):
-                    delay = 0.25
-                logger.info("FridayMode tick=%d task=%s tool=wait seconds=%.2f", tick_idx, task_id, delay)
-                self._recent_actions.append(_format_action_brief(call, True))
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                final_text = ""
-                break
-
-            if call.tool == "highlight":
-                raw_x = call.args.get("x")
-                raw_y = call.args.get("y")
-                env = self.runtime.state.environment
-                if env.coordinates_valid:
-                    scaled_hl = scale_coordinate_args(
-                        "highlight",
-                        {"x": raw_x, "y": raw_y},
-                        env.dimensions,
-                        env.origin,
-                    )
-                    hl_x, hl_y = scaled_hl.get("x"), scaled_hl.get("y")
-                else:
-                    hl_x, hl_y = raw_x, raw_y
-                payload = {
-                    "task_id": task_id,
-                    "x": hl_x,
-                    "y": hl_y,
-                    "label": str(call.args.get("label") or ""),
-                }
-                if env.coordinates_valid:
-                    payload["x_norm"] = raw_x
-                    payload["y_norm"] = raw_y
-                if on_highlight is not None:
-                    with contextlib.suppress(Exception):
-                        on_highlight(payload)
-                with contextlib.suppress(Exception):
-                    await self.runtime.emit(
-                        "hud.highlight",
-                        payload,
-                        source="live_loop",
-                        priority=EventPriority.LIVE_CONVERSATION,
-                        task_id=task_id,
-                    )
-                proposal = self.tool_executor.build_proposal(
-                    task_id=task_id,
-                    tool="highlight",
-                    args=dict(call.args),
-                    expected_effect=f"Highlight ({payload['x']}, {payload['y']}) on HUD overlay.",
-                )
-                decision = PolicyDecision(
-                    allowed=True,
-                    risk_class=RiskClass.READ_ONLY,
-                    reason="Read-only HUD highlight.",
-                )
-                hl_res = ToolExecutionResult(
-                    proposal=proposal,
-                    decision=decision,
-                    executed=True,
-                    success=True,
-                    verified=True,
-                    output=payload,
-                    untrusted_summary=f"Highlighted ({payload['x']}, {payload['y']}).",
-                )
-                step_rec.tool_results.append(hl_res)
-                all_tool_results.append(hl_res)
-                self._recent_actions.append(_format_action_brief(call, True))
-                final_text = payload["label"] or f"Highlighted ({payload['x']}, {payload['y']})."
+                user_speaking = bool(self.runtime.state.user.speaking)
                 logger.info(
-                    "FridayMode tick=%d task=%s tool=highlight x=%s y=%s label=%r",
+                    "FridayMode tick=%d task=%s frame=%s win=%s coords_valid=%s has_image=%s has_delta=%s",
                     tick_idx,
                     task_id,
-                    payload["x"],
-                    payload["y"],
-                    payload["label"],
+                    snapshot.frame_id or "none",
+                    snapshot.window_id or "none",
+                    snapshot.coordinates_valid,
+                    bool(snapshot.image_base64 or snapshot.image_path),
+                    bool(prev_delta_b64),
                 )
-                break
+                inputs = self.context_builder.build(
+                    text=active_text,
+                    recent_actions=list(self._recent_actions),
+                    frame=snapshot.to_state_dict(),
+                    user_speaking=user_speaking,
+                    interrupted=pending_interrupted,
+                    user_updates=pending_updates,
+                    ui_changed=ui_changed,
+                    delta_summary=delta_summary,
+                    accessibility_hint=acc_hint,
+                    audio_16k_pcm=pending_audio,
+                    audio_path=audio_path if tick_idx == 1 else None,
+                    image_path=snapshot.image_path,
+                    image_base64=snapshot.image_base64,
+                    prev_image_base64=prev_delta_b64,
+                    max_new_tokens=min(max(32, int(max_new_tokens)), 384),
+                    request_speech_out=effective_speech_out,
+                    metadata={**last_meta, "tick": tick_idx, "ui_mode": "friday_mode"},
+                )
+                last_meta = dict(inputs.metadata or {})
+                # Clear one-shot audio & interrupt flags after attaching to this tick.
+                pending_audio = None
+                pending_interrupted = False
 
-            # Execute motor tool through shared PolicyBroker + ToolExecutor
-            bound_args = self._bind_frame_args(call)
-            proposal = self.tool_executor.build_proposal(
-                task_id=task_id,
-                tool=call.tool,
-                args=bound_args,
-            )
-            exec_res = await self.tool_executor.execute(proposal)
-            logger.info(
-                "FridayMode tick=%d tool=%s args=%s ok=%s err=%s",
-                tick_idx,
-                call.tool,
-                call.args,
-                exec_res.success,
-                exec_res.error or ("" if exec_res.decision.allowed else exec_res.decision.reason),
-            )
-            step_rec.tool_results.append(exec_res)
-            all_tool_results.append(exec_res)
-            self._recent_actions.append(
-                _format_action_brief(call, exec_res.success, exec_res.error or exec_res.decision.reason)
-            )
+                step_tokens: List[str] = []
+                step_done_text = ""
+                step_error = ""
+                step_cancelled = False
+                intent_emitted = False
 
-            if (
-                self.runtime.state.emergency_stopped
-                or self.runtime.scheduler.is_stopped
-                or self.runtime.state.user.override
-            ):
-                cancelled = True
-                status = "cancelled"
-                break
+                async def _on_chunk(chunk: OmniChunk) -> None:
+                    nonlocal step_done_text, step_error, step_cancelled, intent_emitted
+                    if chunk.kind == "text":
+                        if chunk.text:
+                            step_tokens.append(chunk.text)
+                            if not intent_emitted:
+                                joined = "".join(step_tokens)
+                                m = _MIDSTREAM_FUNC_RE.search(joined)
+                                if m:
+                                    intent_emitted = True
+                                    tool_name = m.group(1).strip()
+                                    if on_tool_intent is not None:
+                                        with contextlib.suppress(Exception):
+                                            on_tool_intent(tool_name)
+                                    with contextlib.suppress(Exception):
+                                        await self.runtime.emit(
+                                            "tool.intent_started",
+                                            {"task_id": task_id, "tool": tool_name, "tick": tick_idx},
+                                            source="live_loop",
+                                            priority=EventPriority.LIVE_CONVERSATION,
+                                            task_id=task_id,
+                                        )
+                            if on_token is not None:
+                                on_token(chunk.text)
+                    elif chunk.kind == "done":
+                        step_done_text = chunk.text or step_done_text
+                        cache_n = (chunk.metadata or {}).get("cache_n")
+                        if cache_n is not None:
+                            last_meta["cache_n"] = cache_n
+                    elif chunk.kind == "audio_24k":
+                        if chunk.audio_24k_pcm:
+                            all_audio.append(chunk.audio_24k_pcm)
+                            if on_audio is not None:
+                                on_audio(chunk.audio_24k_pcm, dict(chunk.metadata or {}))
+                    elif chunk.kind == "cancelled":
+                        step_cancelled = True
+                    elif chunk.kind == "error":
+                        step_error = chunk.text or "Generation failed."
 
-            if not exec_res.success:
-                retries_used += 1
-                error_message = exec_res.error or exec_res.decision.reason
-                if retries_used > self.max_retries:
+                try:
+                    step_chunks = await self.runtime.run_turn(inputs, on_chunk=_on_chunk)
+                    all_chunks.extend(step_chunks)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    status = "cancelled"
+                    raise
+                except Exception as exc:
+                    error_message = str(exc)
+                    status = "failed"
+                    logger.exception("LiveActionLoop tick %d failed", tick_idx)
+                    break
+
+                # Steering interrupt during generation pivots cleanly to next tick (does not cancel session).
+                if self._steering_queue and not self._should_abort_now():
+                    pending_interrupted = True
+                    self._prev_snapshot = snapshot
+                    continue
+
+                if step_cancelled or self._should_abort_now():
+                    cancelled = True
+                    status = "cancelled"
+                    break
+
+                if step_error:
+                    error_message = step_error
                     status = "failed"
                     break
 
-            if tick_idx >= self.max_ticks:
-                final_text = f"Completed {tick_idx} live actions."
-                break
+                raw_output = "".join(step_tokens) if step_tokens else step_done_text
+                parsed_calls = parse_tool_calls(raw_output)
+                step_rec = TurnStepRecord(
+                    step_index=tick_idx,
+                    raw_model_text=raw_output,
+                    tool_calls=parsed_calls,
+                )
+                steps.append(step_rec)
+                self._prev_snapshot = snapshot
+
+                # Direct plain-text reply (non-tool branch of `root ::= (tool-call | plain-text)`):
+                if not parsed_calls:
+                    final_text = raw_output.strip()
+                    logger.info(
+                        "FridayMode tick=%d task=%s reply=%r",
+                        tick_idx,
+                        task_id,
+                        final_text[:160],
+                    )
+                    if final_text:
+                        resp_payload = {
+                            "task_id": task_id,
+                            "text": final_text,
+                            "bubbles": _split_response_bubbles(final_text),
+                            "output_mode": resolved_output_mode,
+                        }
+                        if on_response is not None:
+                            with contextlib.suppress(Exception):
+                                on_response(resp_payload)
+                        with contextlib.suppress(Exception):
+                            await self.runtime.emit(
+                                "friday.response",
+                                resp_payload,
+                                source="live_loop",
+                                priority=EventPriority.LIVE_CONVERSATION,
+                                task_id=task_id,
+                            )
+                    break
+
+                # Execute safe micro-batch (up to `max_actions_per_tick`) with strict
+                # pre-step cancellation, override, steering, and coordinate freshness checks.
+                batch = parsed_calls[: self.max_actions_per_tick]
+                coord_action_executed = False
+                should_break_turn = False
+                pivoted_mid_batch = False
+
+                for batch_idx, call in enumerate(batch):
+                    if self._should_abort_now():
+                        cancelled = True
+                        status = "cancelled"
+                        should_break_turn = True
+                        break
+                    if self._steering_queue:
+                        pending_interrupted = True
+                        pivoted_mid_batch = True
+                        break
+
+                    if call.tool == "wait":
+                        seconds = call.args.get("seconds", 0.25)
+                        try:
+                            delay = min(max(0.0, float(seconds)), 2.0)
+                        except (TypeError, ValueError):
+                            delay = 0.25
+                        logger.info("FridayMode tick=%d task=%s tool=wait seconds=%.2f", tick_idx, task_id, delay)
+                        last_action_sig = _format_action_brief(call, True)
+                        self._recent_actions.append(last_action_sig)
+                        waited_interrupted = await self._interruptible_sleep(delay)
+                        if waited_interrupted and self._should_abort_now():
+                            cancelled = True
+                            status = "cancelled"
+                            should_break_turn = True
+                        elif waited_interrupted and self._steering_queue:
+                            pending_interrupted = True
+                            pivoted_mid_batch = True
+                        # `wait` continues to the next tick to re-observe instead of exiting!
+                        break
+
+                    if call.tool == "highlight":
+                        raw_x = call.args.get("x")
+                        raw_y = call.args.get("y")
+                        if snapshot.coordinates_valid:
+                            scaled_hl = scale_coordinate_args(
+                                "highlight",
+                                {"x": raw_x, "y": raw_y},
+                                snapshot.dimensions,
+                                snapshot.origin,
+                            )
+                            hl_x, hl_y = scaled_hl.get("x"), scaled_hl.get("y")
+                        else:
+                            hl_x, hl_y = raw_x, raw_y
+                        payload = {
+                            "task_id": task_id,
+                            "x": hl_x,
+                            "y": hl_y,
+                            "label": str(call.args.get("label") or ""),
+                        }
+                        if snapshot.coordinates_valid:
+                            payload["x_norm"] = raw_x
+                            payload["y_norm"] = raw_y
+                        if on_highlight is not None:
+                            with contextlib.suppress(Exception):
+                                on_highlight(payload)
+                        with contextlib.suppress(Exception):
+                            await self.runtime.emit(
+                                "hud.highlight",
+                                payload,
+                                source="live_loop",
+                                priority=EventPriority.LIVE_CONVERSATION,
+                                task_id=task_id,
+                            )
+                        proposal = self.tool_executor.build_proposal(
+                            task_id=task_id,
+                            tool="highlight",
+                            args=dict(call.args),
+                            expected_effect=f"Highlight ({payload['x']}, {payload['y']}) on HUD overlay.",
+                        )
+                        decision = PolicyDecision(
+                            allowed=True,
+                            risk_class=RiskClass.READ_ONLY,
+                            reason="Read-only HUD highlight.",
+                        )
+                        hl_res = ToolExecutionResult(
+                            proposal=proposal,
+                            decision=decision,
+                            executed=True,
+                            success=True,
+                            verified=True,
+                            output=payload,
+                            untrusted_summary=f"Highlighted ({payload['x']}, {payload['y']}).",
+                        )
+                        step_rec.tool_results.append(hl_res)
+                        all_tool_results.append(hl_res)
+                        last_action_sig = _format_action_brief(call, True)
+                        self._recent_actions.append(last_action_sig)
+                        final_text = payload["label"] or f"Highlighted ({payload['x']}, {payload['y']})."
+                        logger.info(
+                            "FridayMode tick=%d task=%s tool=highlight x=%s y=%s label=%r",
+                            tick_idx,
+                            task_id,
+                            payload["x"],
+                            payload["y"],
+                            payload["label"],
+                        )
+                        # Only exit cleanly if `highlight` was the sole/final action in this batch;
+                        # if more actions follow, keep going!
+                        if batch_idx == len(batch) - 1 and not self._steering_queue:
+                            should_break_turn = True
+                        continue
+
+                    # Never run a second coordinate-targeted action blindly on a stale pre-batch frame
+                    # after a prior coordinate action already mutated the UI (re-observe first!).
+                    if call.tool in COORDINATE_GUI_TOOLS and coord_action_executed:
+                        logger.info(
+                            "FridayMode tick=%d splitting micro-batch before second coordinate tool=%s to re-observe.",
+                            tick_idx,
+                            call.tool,
+                        )
+                        break
+
+                    # Execute motor tool through shared PolicyBroker + ToolExecutor using **pinned** frame_id
+                    bound_args = self._bind_frame_args(call, snapshot)
+                    proposal = self.tool_executor.build_proposal(
+                        task_id=task_id,
+                        tool=call.tool,
+                        args=bound_args,
+                    )
+                    exec_res = await self.tool_executor.execute(proposal)
+                    logger.info(
+                        "FridayMode tick=%d batch=%d/%d tool=%s args=%s ok=%s err=%s",
+                        tick_idx,
+                        batch_idx + 1,
+                        len(batch),
+                        call.tool,
+                        call.args,
+                        exec_res.success,
+                        exec_res.error or ("" if exec_res.decision.allowed else exec_res.decision.reason),
+                    )
+                    step_rec.tool_results.append(exec_res)
+                    all_tool_results.append(exec_res)
+                    last_action_sig = _format_action_brief(
+                        call, exec_res.success, exec_res.error or exec_res.decision.reason
+                    )
+                    self._recent_actions.append(last_action_sig)
+                    if call.tool in COORDINATE_GUI_TOOLS and exec_res.success:
+                        coord_action_executed = True
+
+                    if self._should_abort_now():
+                        cancelled = True
+                        status = "cancelled"
+                        should_break_turn = True
+                        break
+
+                    if not exec_res.success:
+                        retries_used += 1
+                        error_message = exec_res.error or exec_res.decision.reason
+                        if retries_used > self.max_retries:
+                            status = "failed"
+                            should_break_turn = True
+                        # Re-observe after any failure rather than running remaining micro-batch blindly.
+                        break
+
+                if pivoted_mid_batch:
+                    continue
+                if should_break_turn:
+                    break
+
+                if tick_idx >= self.max_ticks:
+                    final_text = f"Completed {tick_idx} live actions."
+                    break
+        finally:
+            self._active = False
+            self._interrupt_requested = False
+            self._runtime_loop = None
 
         if cancelled or self.runtime.state.emergency_stopped:
             status = "cancelled"
         elif status == "completed" and not final_text and not all_tool_results and not error_message:
-            # `wait` tick with no spoken output is still a clean completion
             if not any(s.tool_calls and s.tool_calls[0].tool == "wait" for s in steps):
                 status = "failed"
                 error_message = "Model returned an empty response."
@@ -500,7 +1021,7 @@ class LiveActionLoop:
         if self.persist_episodic_outcomes and status == "completed" and (final_text or all_tool_results):
             self._persist_episodic_summary(
                 task_id=task_id,
-                goal=text or "[live_voice]",
+                goal=active_text or "[live_voice]",
                 answer=final_text or "live action completed",
                 tool_results=all_tool_results,
             )

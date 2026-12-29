@@ -104,13 +104,25 @@ def _gbnf_escape_literal(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _build_tool_batch_rule(max_tool_calls: int) -> str:
+    """Build portable GBNF allowing 1..`max_tool_calls` sequential tool-call blocks."""
+    n = max(1, int(max_tool_calls))
+    if n <= 1:
+        return "tool-call"
+    expr = "tool-call"
+    for _ in range(n - 1):
+        expr = f"tool-call (ws {expr})?"
+    return expr
+
+
 def build_xml_tool_grammar(
     allowed_tools: Sequence[str],
     *,
     allow_thinking: bool = True,
     require_tool: bool = False,
+    max_tool_calls: int = 1,
 ) -> str:
-    """Generate a llama.cpp GBNF grammar for plain text or an allowed XML tool call.
+    """Generate a llama.cpp GBNF grammar for plain text or 1..N allowed XML tool calls.
 
     Parameters
     ----------
@@ -122,20 +134,24 @@ def build_xml_tool_grammar(
         strips ``thought-prefix`` so the model emits immediately with zero reasoning
         preamble.
     require_tool:
-        When True (Friday Mode default when tools are present), constrains the
-        root production to ``tool-call`` only so the very first generated tokens
-        are always a structured ``<tool_call>`` block.
+        When True, constrains the root production to tool-call block(s) only so
+        the very first generated tokens are always structured ``<tool_call>`` XML.
+    max_tool_calls:
+        Maximum number of sequential ``<tool_call>`` blocks permitted per turn
+        (default ``1``; set to ``3`` for Friday Mode micro-batching).
 
     If ``allowed_tools`` is empty (or contains no valid tool identifiers), the
     returned grammar cleanly constrains output to plain text only.
     """
     tools = _sanitize_tool_names(allowed_tools)
+    safe_max_calls = max(1, min(8, int(max_tool_calls)))
 
+    ws_rule = r"ws ::= [ \t\r\n]*"
     thinking_rules = [
         'thought-prefix ::= ("<think>" thought-body "</think>" ws '
         '| thought-body "</think>" ws)',
         "thought-body ::= [^<]*",
-        r"ws ::= [ \t\r\n]*",
+        ws_rule,
     ]
     plain_text_rule = "plain-text ::= [^<]+"
 
@@ -145,14 +161,19 @@ def build_xml_tool_grammar(
         return "\n".join(["root ::= plain-text", plain_text_rule]) + "\n"
 
     tool_alts = " | ".join(f'"{_gbnf_escape_literal(t)}"' for t in tools)
-    body_expr = "tool-call" if require_tool else "(tool-call | plain-text)"
+    tool_entry = "tool-batch" if safe_max_calls > 1 else "tool-call"
+    body_expr = tool_entry if require_tool else f"({tool_entry} | plain-text)"
     root_rule = f"root ::= thought-prefix? {body_expr}" if allow_thinking else f"root ::= {body_expr}"
 
     rules = [root_rule]
     if allow_thinking:
         rules.extend(thinking_rules)
+    elif safe_max_calls > 1:
+        rules.append(ws_rule)
     if not require_tool:
         rules.append(plain_text_rule)
+    if safe_max_calls > 1:
+        rules.append(f"tool-batch ::= {_build_tool_batch_rule(safe_max_calls)}")
     rules.extend(
         [
             'tool-call ::= "<tool_call>\\n<function=" allowed-tool ">\\n" param-list "</function>\\n</tool_call>"',

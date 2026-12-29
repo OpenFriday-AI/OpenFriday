@@ -25,6 +25,8 @@ import logging
 import argparse
 import subprocess
 import threading
+import http.client
+import urllib.parse
 import urllib.request
 import urllib.error
 from typing import Dict, Any, List, Optional, Callable, Generator
@@ -282,8 +284,93 @@ class LlamaCppInferenceEngine:
         self.ctx_size: int = 4096
         self.mmproj_path: Optional[str] = None
         self._inference_lock = threading.RLock()
+        self._active_resp: Any = None
+        self._active_resp_lock = threading.Lock()
+        self._active_proc: Any = None
+        self._http_conn: Optional[http.client.HTTPConnection] = None
 
         self._initialize_backend()
+
+    def _reset_http_conn(self) -> None:
+        conn = self._http_conn
+        self._http_conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _open_sse_post(self, path: str, body_bytes: bytes, timeout: float = 45.0) -> Any:
+        """POST JSON over a persistent keep-alive HTTP/1.1 connection to llama-server.
+
+        Transparently reconnects once if the previous keep-alive socket was closed
+        by the server or aborted by barge-in.
+        """
+        parsed = urllib.parse.urlparse(self.server_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or DEFAULT_SERVER_PORT
+        headers = {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body_bytes)),
+            "Connection": "keep-alive",
+        }
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                if self._http_conn is None or self._http_conn.host != host or self._http_conn.port != port:
+                    self._reset_http_conn()
+                    self._http_conn = http.client.HTTPConnection(host, port, timeout=timeout)
+                self._http_conn.request("POST", path, body=body_bytes, headers=headers)
+                resp = self._http_conn.getresponse()
+                if resp.status >= 400:
+                    err_body = resp.read().decode("utf-8", errors="replace")[:300]
+                    raise RuntimeError(f"llama-server HTTP {resp.status}: {err_body}")
+                return resp
+            except (http.client.HTTPException, OSError) as exc:
+                last_exc = exc
+                self._reset_http_conn()
+                if attempt == 1:
+                    raise
+        raise last_exc or RuntimeError("Failed to connect to llama-server.")
+
+    def abort_active_request(self) -> None:
+        """Immediately close any live llama-server SSE stream or kill active CLI subprocess."""
+        with self._active_resp_lock:
+            resp = self._active_resp
+            self._active_resp = None
+            conn = self._http_conn
+            self._http_conn = None
+            proc = self._active_proc
+            self._active_proc = None
+        if conn is not None:
+            sock = getattr(conn, "sock", None)
+            if sock is not None:
+                try:
+                    sock.shutdown(2)
+                except OSError:
+                    pass
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if resp is not None:
+            try:
+                # Close underlying socket first so blocked readline() wakes immediately.
+                raw_sock = getattr(getattr(resp, "fp", None), "raw", None)
+                if raw_sock is not None and hasattr(raw_sock, "_sock") and raw_sock._sock is not None:
+                    try:
+                        raw_sock._sock.shutdown(2)
+                    except OSError:
+                        pass
+                resp.close()
+            except Exception:
+                pass
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except Exception:
+                pass
 
     def _initialize_backend(self):
         """Determine and initialize the execution backend."""
@@ -355,6 +442,7 @@ class LlamaCppInferenceEngine:
             "-t", str(self.n_threads),
             "--port", str(DEFAULT_SERVER_PORT),
             "--host", "127.0.0.1",
+            "--cache-reuse", "256",
         ]
         if self.mmproj_path and os.path.isfile(self.mmproj_path):
             cmd.extend(["--mmproj", str(self.mmproj_path), "--mmproj-offload"])
@@ -729,13 +817,7 @@ class LlamaCppInferenceEngine:
                 reasoning_budget=kwargs.get("reasoning_budget"),
                 chat_template_kwargs=kwargs.get("chat_template_kwargs"),
             )
-            req = urllib.request.Request(
-                f"{self.server_url}/v1/chat/completions",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-
+            body_bytes = json.dumps(payload).encode("utf-8")
             t_start = time.perf_counter()
             first_token_time: Optional[float] = None
             chunks: List[str] = []
@@ -744,36 +826,63 @@ class LlamaCppInferenceEngine:
             abort_event = kwargs.get("abort_event")
             aborted = False
 
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                for raw_line in resp:
-                    if abort_event is not None and abort_event.is_set():
-                        aborted = True
-                        break
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str:
-                        continue
-                    if data_str == "[DONE]":
-                        break
-                    chunk = json.loads(data_str)
-                    if chunk.get("timings"):
-                        timings = chunk["timings"]
-                    if chunk.get("usage"):
-                        usage = chunk["usage"]
-                    choices = chunk.get("choices") or []
-                    if choices:
-                        delta = choices[0].get("delta") or {}
-                        tok = delta.get("content") or ""
-                        if tok:
-                            if first_token_time is None:
-                                first_token_time = time.perf_counter()
-                            chunks.append(tok)
-                            if on_token:
-                                on_token(tok)
-                        if choices[0].get("finish_reason") is not None:
+            resp = self._open_sse_post("/v1/chat/completions", body_bytes, timeout=45.0)
+            with self._active_resp_lock:
+                self._active_resp = resp
+            try:
+                if abort_event is not None and abort_event.is_set():
+                    aborted = True
+                else:
+                    for raw_line in resp:
+                        if abort_event is not None and abort_event.is_set():
+                            aborted = True
                             break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str:
+                            continue
+                        if data_str == "[DONE]":
+                            break
+                        chunk = json.loads(data_str)
+                        if chunk.get("timings"):
+                            timings = chunk["timings"]
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        if choices:
+                            delta = choices[0].get("delta") or {}
+                            tok = delta.get("content") or ""
+                            if tok:
+                                if first_token_time is None:
+                                    first_token_time = time.perf_counter()
+                                chunks.append(tok)
+                                if on_token:
+                                    on_token(tok)
+                            if choices[0].get("finish_reason") is not None:
+                                break
+            except (OSError, ValueError):
+                if abort_event is not None and abort_event.is_set():
+                    aborted = True
+                else:
+                    raise
+            finally:
+                with self._active_resp_lock:
+                    if self._active_resp is resp:
+                        self._active_resp = None
+                try:
+                    # Drain trailing bytes only when not aborted so keep-alive stays reusable.
+                    if not aborted and not resp.isclosed():
+                        resp.read()
+                except Exception:
+                    self._reset_http_conn()
+                try:
+                    resp.close()
+                except Exception:
+                    self._reset_http_conn()
+                if aborted:
+                    self._reset_http_conn()
 
             t_end = time.perf_counter()
             wall_latency = max(t_end - t_start, 1e-6)
@@ -878,13 +987,7 @@ class LlamaCppInferenceEngine:
                 json_schema=json_schema,
                 grammar=grammar,
             )
-            req = urllib.request.Request(
-                f"{self.server_url}/completion",
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-
+            body_bytes = json.dumps(payload).encode("utf-8")
             t_start = time.perf_counter()
             first_token_time: Optional[float] = None
             chunks: List[str] = []
@@ -893,33 +996,60 @@ class LlamaCppInferenceEngine:
             abort_event = kwargs.get("abort_event")
             aborted = False
 
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                for raw_line in resp:
-                    if abort_event is not None and abort_event.is_set():
-                        aborted = True
-                        break
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if not data_str:
-                        continue
-                    chunk = json.loads(data_str)
-                    tok = chunk.get("content", "")
-                    if tok:
-                        if first_token_time is None:
-                            first_token_time = time.perf_counter()
-                        chunks.append(tok)
-                        if on_token:
-                            on_token(tok)
-                    if chunk.get("stop"):
-                        timings = chunk.get("timings", {}) or {}
-                        raw_cache = chunk.get("cache_n")
-                        if raw_cache is None and isinstance(timings, dict):
-                            raw_cache = timings.get("cache_n")
-                        if raw_cache is not None:
-                            cache_n = int(raw_cache)
-                        break
+            resp = self._open_sse_post("/completion", body_bytes, timeout=45.0)
+            with self._active_resp_lock:
+                self._active_resp = resp
+            try:
+                if abort_event is not None and abort_event.is_set():
+                    aborted = True
+                else:
+                    for raw_line in resp:
+                        if abort_event is not None and abort_event.is_set():
+                            aborted = True
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str:
+                            continue
+                        chunk = json.loads(data_str)
+                        tok = chunk.get("content", "")
+                        if tok:
+                            if first_token_time is None:
+                                first_token_time = time.perf_counter()
+                            chunks.append(tok)
+                            if on_token:
+                                on_token(tok)
+                        if chunk.get("stop"):
+                            timings = chunk.get("timings", {}) or {}
+                            raw_cache = chunk.get("cache_n")
+                            if raw_cache is None and isinstance(timings, dict):
+                                raw_cache = timings.get("cache_n")
+                            if raw_cache is not None:
+                                cache_n = int(raw_cache)
+                            break
+            except (OSError, ValueError):
+                if abort_event is not None and abort_event.is_set():
+                    aborted = True
+                else:
+                    raise
+            finally:
+                with self._active_resp_lock:
+                    if self._active_resp is resp:
+                        self._active_resp = None
+                try:
+                    # Drain trailing bytes only when not aborted so keep-alive stays reusable.
+                    if not aborted and not resp.isclosed():
+                        resp.read()
+                except Exception:
+                    self._reset_http_conn()
+                try:
+                    resp.close()
+                except Exception:
+                    self._reset_http_conn()
+                if aborted:
+                    self._reset_http_conn()
 
             t_end = time.perf_counter()
             wall_latency = max(t_end - t_start, 1e-6)
@@ -1105,31 +1235,38 @@ class LlamaCppInferenceEngine:
             bufsize=1,
             env=_get_llama_env()
         )
+        with self._active_resp_lock:
+            self._active_proc = proc
 
         abort_event = kwargs.get("abort_event")
         collected_stdout: List[str] = []
         is_streamed = False
 
-        if on_token:
-            is_streamed = True
-            for line in proc.stdout:
-                if abort_event and abort_event.is_set():
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=0.2)
-                    except Exception:
-                        proc.kill()
-                    break
-                collected_stdout.append(line)
-                clean_chunk = re.sub(r"<think>[\s\S]*?</think>", "", line)
-                clean_chunk = re.sub(r"<\|[a-zA-Z0-9_]+(?:_start|_end)?\|>:?", "", clean_chunk)
-                if clean_chunk.strip():
-                    on_token(clean_chunk)
-            proc.wait()
-            stdout = "".join(collected_stdout)
-            stderr = proc.stderr.read() if proc.stderr else ""
-        else:
-            stdout, stderr = proc.communicate()
+        try:
+            if on_token:
+                is_streamed = True
+                for line in proc.stdout:
+                    if abort_event and abort_event.is_set():
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=0.2)
+                        except Exception:
+                            proc.kill()
+                        break
+                    collected_stdout.append(line)
+                    clean_chunk = re.sub(r"<think>[\s\S]*?</think>", "", line)
+                    clean_chunk = re.sub(r"<\|[a-zA-Z0-9_]+(?:_start|_end)?\|>:?", "", clean_chunk)
+                    if clean_chunk.strip():
+                        on_token(clean_chunk)
+                proc.wait()
+                stdout = "".join(collected_stdout)
+                stderr = proc.stderr.read() if proc.stderr else ""
+            else:
+                stdout, stderr = proc.communicate()
+        finally:
+            with self._active_resp_lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
 
         t_end = time.perf_counter()
         wall_latency = max(t_end - t_start, 1e-6)

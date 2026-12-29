@@ -13,16 +13,18 @@ friday_harness/
 ├── runtime/
 │   ├── service.py            # FridayRuntimeService: dedicated asyncio loop, scheduler pump, approvals, diagnostics
 │   ├── runtime.py            # FridayRuntime: EventBus, WorldStateReducer, AttentionEngine, PriorityScheduler
-│   ├── context.py            # ContextBuilder & LiveMotorContextBuilder: 32K / rolling contexts & frame binding
-│   ├── live_loop.py          # LiveActionLoop: Friday Mode per-tick live vision, 7 desktop tools & HUD highlights
-│   ├── tools.py              # ToolExecutor: XML/JSON tool parser, 0-1000 scaling, PolicyBroker & outcome verification
+│   ├── context.py            # ContextBuilder & LiveMotorContextBuilder: static Friday prefix & dynamic user-turn state
+│   ├── live_loop.py          # LiveActionLoop: pinned frame snapshots, 1-3 action micro-batches, delta bbox, live steering
+│   ├── tools.py              # ToolExecutor: XML/JSON tool parser, 0-1000 scaling, synthetic-input hooks & PolicyBroker
 │   ├── turns.py              # TurnRunner: bounded multi-step tool loop (max 20 steps, 2 retries) & episodic summaries
-│   ├── perception_service.py # PerceptionService: physical desktop frame capture, <=2 FPS buffer, exclusions & accessibility
+│   ├── perception_service.py # PerceptionService: cached capture, HUD self-mute, window_id, <=2 FPS buffer & exclusions
 │   ├── policy.py             # 5-tier fail-closed PolicyBroker, state-bound ApprovalGrants & exclusive GuiLease
 │   ├── memory.py             # MemoryCore (SQLite WAL + FTS5) + volatile RAM SensoryRingBuffer
 │   ├── scheduler.py          # Deterministic AttentionEngine & PriorityScheduler (<100 ms emergency stop)
 │   ├── state.py              # Immutable WorldState & single-writer WorldStateReducer
 │   └── events.py             # Priority-queued RuntimeEventBus with coalescing and never-drop safety events
+├── input_monitor.py          # Cross-platform UserInputOverrideMonitor (Wayland /dev/input evdev + synthetic suppression)
+├── grammars.py               # GBNF & JSON Schema builders (single-call default, optional 1-N micro-batch)
 ├── tool_registry.py          # Unified Core Toolset (24 local/GUI primitives) + dynamic MCP tool registration
 ├── knowledge_tools.py        # Structured read-only retrieval (memory_search, web_search, fetch_page, local_doc_search)
 ├── mcp_client.py             # Stdio & Streamable HTTP MCP clients + MCPManager & JSON config persistence
@@ -61,3 +63,14 @@ async def main():
 
 asyncio.run(main())
 ```
+
+---
+
+## 3. Friday Mode (`friday_mode`) Skydive Runtime Notes (`v0.4.3`)
+
+- **Cache-stable prefix:** `LiveMotorContextBuilder` keeps `FRIDAY_MODE_SYSTEM_PROMPT` + 7 tool schemas static in `system_prompt`; dynamic state (`app`, `title`, `frame`, `ui_changed`, `region=`, `accessibility_hint`, `[INTERRUPTED]`, `[USER_UPDATE]`) lives in the user turn so KV/`ShortConv` prefix caching hits across ticks (`llama-server` launched with `--cache-reuse 256` and persistent keep-alive HTTP/1.1).
+- **Safe micro-batching:** `build_xml_tool_grammar(..., max_tool_calls=3)` permits 1–3 sequential `<tool_call>` blocks (`click` → `type_text` → `press_key`). `LiveActionLoop` checks stop/override/steering before each step and automatically splits before any second coordinate-targeted action to re-observe fresh pixels.
+- **Frame integrity & HUD self-mute:** `BoundFrameSnapshot` pins `(frame_id, window_id)` before inference so background captures cannot spoof stale coordinates. `PerceptionService` caches `DisplayController`/`OsController` and mutes `ActionHUD` with a bounded Qt ack handshake around desktop captures.
+- **Live steering & human takeover:** `steer_friday_mode()` bypasses `_turn_lock`, trips `_abort_event` + synchronous socket shutdown across threads, and pivots on the next tick. `UserInputOverrideMonitor` watches physical input (Linux Wayland `/dev/input/event*` with per-device `EVIOCGABS`-scaled delta thresholds and synthetic-input suppression; polling fallback on macOS/Windows).
+- **Full-phase barge-in & audio DSP:** `speech.started` interrupts across `generating`, `settling`, `executing_tool`, and `speaking`. `AudioService` runs DSP off-loop on `FridayAudioDSP` and time-aligns AEC references to DAC `pop_chunk()`.
+- **Deferred outside `OpenFriday/`:** Native 80 ms incremental audio prefill, `LiquidCodec` 24 kHz `speech_out_24k`, atomic KV/`ShortConv` rollback, and native WebRTC AEC / Silero VAD switchover are tracked in `friday-inference/docs/skydive_streaming_roadmap.md`; Stage 3 SFT matching this exact contract is tracked in `friday-loop-train/docs/friday_mode_v4_sft_handoff.md`.
