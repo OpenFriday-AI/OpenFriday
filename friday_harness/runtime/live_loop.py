@@ -377,22 +377,6 @@ class LiveActionLoop:
             return True
         return False
 
-    @staticmethod
-    def _canonical_action_key(call: ParsedToolCall) -> str:
-        """Bucket repeated actions so minor screen jitter can't mask identical loops."""
-        if call.tool in COORDINATE_GUI_TOOLS:
-            try:
-                gx = int(round(float(call.args.get("x", 0)) / 20.0) * 20)
-                gy = int(round(float(call.args.get("y", 0)) / 20.0) * 20)
-                return f"{call.tool}:{gx},{gy}"
-            except (TypeError, ValueError):
-                return f"{call.tool}:{call.args}"
-        if call.tool == "type_text":
-            return f"type_text:{str(call.args.get('text') or '')[:80]}"
-        if call.tool == "press_key":
-            return f"press_key:{str(call.args.get('key') or call.args.get('keys') or '').lower()}"
-        return f"{call.tool}:{sorted(call.args.items())}"
-
     def _cache_encoded_frame(self, frame_id: str, full_b64: Optional[str], delta_b64: Optional[str]) -> None:
         if not frame_id or not full_b64:
             return
@@ -666,8 +650,6 @@ class LiveActionLoop:
 
         retries_used = 0
         no_progress_streak = 0
-        same_action_key = ""
-        same_action_streak = 0
         last_action_sig = ""
         final_text = ""
         status = "completed"
@@ -697,8 +679,6 @@ class LiveActionLoop:
                     pending_updates.extend(upd_texts)
                     self.last_steering_pivots += 1
                     no_progress_streak = 0
-                    same_action_key = ""
-                    same_action_streak = 0
                 if upd_audio is not None:
                     pending_audio = upd_audio
                 if upd_int:
@@ -1080,48 +1060,6 @@ class LiveActionLoop:
                     self._recent_actions.append(last_action_sig)
                     if call.tool in COORDINATE_GUI_TOOLS and exec_res.success:
                         coord_action_executed = True
-
-                    # Guard against repeating the exact same action even when orb/HUD/animation changes dhash.
-                    if call.tool != "wait" and exec_res.success:
-                        act_key = self._canonical_action_key(call)
-                        if act_key == same_action_key:
-                            same_action_streak += 1
-                        else:
-                            same_action_key = act_key
-                            same_action_streak = 1
-                        if same_action_streak == 2:
-                            self._recent_actions.append(
-                                f"HINT: {act_key} was already repeated twice with no task completion; try a different target, action, or reply to the user."
-                            )
-                        elif same_action_streak >= 3 and not self._steering_queue:
-                            logger.info(
-                                "FridayMode tick=%d task=%s stopping repeated-action loop key=%s streak=%d",
-                                tick_idx,
-                                task_id,
-                                act_key,
-                                same_action_streak,
-                            )
-                            final_text = "I tried that same spot 3 times — tell me where else to look."
-                            resp_payload = {
-                                "task_id": task_id,
-                                "text": final_text,
-                                "bubbles": _split_response_bubbles(final_text),
-                                "output_mode": resolved_output_mode,
-                                "repeated_action_stopped": True,
-                            }
-                            if on_response is not None:
-                                with contextlib.suppress(Exception):
-                                    on_response(resp_payload)
-                            with contextlib.suppress(Exception):
-                                await self.runtime.emit(
-                                    "friday.response",
-                                    resp_payload,
-                                    source="live_loop",
-                                    priority=EventPriority.LIVE_CONVERSATION,
-                                    task_id=task_id,
-                                )
-                            should_break_turn = True
-                            break
 
                     if self._should_abort_now():
                         cancelled = True

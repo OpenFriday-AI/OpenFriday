@@ -1388,7 +1388,7 @@ def test_llamacpp_chat_completions_payload_defaults_cache_prompt_and_slot() -> N
     assert explicit_off["cache_prompt"] is False
 
 
-def test_live_loop_stops_repeated_identical_clicks_even_when_dhash_changes(tmp_path: Path) -> None:
+def test_live_loop_allows_repeated_clicks_when_ui_changes_and_stops_when_stuck(tmp_path: Path) -> None:
     from friday_harness.runtime.context import LiveMotorContextBuilder
     from friday_harness.runtime.live_loop import LiveActionLoop
     from friday_harness.runtime.perception_service import PerceptionService
@@ -1398,53 +1398,81 @@ def test_live_loop_stops_repeated_identical_clicks_even_when_dhash_changes(tmp_p
 
     async def _run() -> None:
         click_xml = "<tool_call><function=click><parameter=x>120</parameter><parameter=y>500</parameter></function></tool_call>"
-        adapter = FakeOmniAdapter(responses=[click_xml] * 6, token_delay_sec=0.0)
-        rt = FridayRuntime(adapter=adapter, memory_db_path=tmp_path / "mem.db")
-        await rt.start()
+        done_text = "All 4 pages advanced."
+        reg = ToolRegistry(profile="friday_mode")
+
+        class _FakeComp:
+            def policy_context(self, **_kwargs):
+                import contextlib
+
+                return contextlib.nullcontext()
+
+            def dispatch_tool(self, name, **kwargs):
+                return {"success": True, "summary": "clicked"}
+
+        # 1. Valid repeated clicks (e.g. pagination / stepper) where UI genuinely changes must NOT be killed at 3.
+        tick_num = {"n": 0}
+
+        def _cap_changing():
+            from PIL import Image, ImageDraw
+
+            tick_num["n"] += 1
+            img = Image.new("RGB", (64, 64), (20, 20, 20))
+            d = ImageDraw.Draw(img)
+            d.rectangle([tick_num["n"] * 11, tick_num["n"] * 6, tick_num["n"] * 11 + 14, 60], fill=(240, 240, 240))
+            return {"image": img, "window_id": "w1", "dimensions": (1920, 1080), "origin": (0, 0)}
+
+        rt1 = FridayRuntime(
+            adapter=FakeOmniAdapter(responses=[click_xml] * 4 + [done_text], token_delay_sec=0.0),
+            memory_db_path=tmp_path / "mem1.db",
+        )
+        await rt1.start()
         try:
-            reg = ToolRegistry(profile="friday_mode")
-
-            class _FakeComp:
-                def policy_context(self, **_kwargs):
-                    import contextlib
-
-                    return contextlib.nullcontext()
-
-                def dispatch_tool(self, name, **kwargs):
-                    return {"success": True, "summary": "clicked"}
-
-            # Simulate screen dhash changing every tick (e.g. orb/HUD animation).
-            tick_num = {"n": 0}
-
-            def _cap():
-                from PIL import Image, ImageDraw
-
-                tick_num["n"] += 1
-                img = Image.new("RGB", (64, 64), (20, 20, 20))
-                d = ImageDraw.Draw(img)
-                d.rectangle([0, tick_num["n"] * 5, 63, tick_num["n"] * 5 + 10], fill=(240, 240, 240))
-                return {"image": img, "window_id": "w1", "dimensions": (1920, 1080), "origin": (0, 0)}
-
-            ps = PerceptionService(runtime=rt, frame_capture_fn=_cap)
-            ex = ToolExecutor(
-                runtime=rt,
-                registry=reg,
-                computer=_FakeComp(),
-                coordinate_binder=ps.binder,
-            )
-            rt.policy.grant_local_task_scope("t-repeat")
-            loop = LiveActionLoop(
-                runtime=rt,
+            ps1 = PerceptionService(runtime=rt1, frame_capture_fn=_cap_changing)
+            ex1 = ToolExecutor(runtime=rt1, registry=reg, computer=_FakeComp(), coordinate_binder=ps1.binder)
+            rt1.policy.grant_local_task_scope("t-progress")
+            loop1 = LiveActionLoop(
+                runtime=rt1,
                 context_builder=LiveMotorContextBuilder(registry=reg),
-                tool_executor=ex,
-                perception=ps,
+                tool_executor=ex1,
+                perception=ps1,
                 max_ticks=8,
             )
-            res = await loop.run(task_id="t-repeat", text="Find cats")
-            assert res.status == "completed"
-            assert len(res.tool_results) == 3
-            assert "3 times" in res.text
+            res1 = await loop1.run(task_id="t-progress", text="Click Next 4 times")
+            assert res1.status == "completed"
+            assert len(res1.tool_results) == 4
+            assert res1.text == done_text
         finally:
-            await rt.shutdown()
+            await rt1.shutdown()
+
+        # 2. Repeated clicks with NO visual change MUST still stop cleanly via no_progress_streak.
+        def _cap_static():
+            from PIL import Image
+
+            img = Image.new("RGB", (64, 64), (20, 20, 20))
+            return {"image": img, "window_id": "w1", "dimensions": (1920, 1080), "origin": (0, 0)}
+
+        rt2 = FridayRuntime(
+            adapter=FakeOmniAdapter(responses=[click_xml] * 6, token_delay_sec=0.0),
+            memory_db_path=tmp_path / "mem2.db",
+        )
+        await rt2.start()
+        try:
+            ps2 = PerceptionService(runtime=rt2, frame_capture_fn=_cap_static)
+            ex2 = ToolExecutor(runtime=rt2, registry=reg, computer=_FakeComp(), coordinate_binder=ps2.binder)
+            rt2.policy.grant_local_task_scope("t-stuck")
+            loop2 = LiveActionLoop(
+                runtime=rt2,
+                context_builder=LiveMotorContextBuilder(registry=reg),
+                tool_executor=ex2,
+                perception=ps2,
+                max_ticks=8,
+            )
+            res2 = await loop2.run(task_id="t-stuck", text="Find cats")
+            assert res2.status == "completed"
+            assert len(res2.tool_results) == loop2.max_no_progress_ticks
+            assert "did not change" in res2.text
+        finally:
+            await rt2.shutdown()
 
     asyncio.run(_run())
