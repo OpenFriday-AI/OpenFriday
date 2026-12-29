@@ -2,11 +2,11 @@
 ; OpenFriday AI Assistant — Windows Inno Setup 6 Installer Script
 ; ==============================================================================
 ; Build via:
-;   iscc /DMyAppVersion=0.4.3 packaging\windows\openfriday.iss
+;   iscc /DMyAppVersion=0.4.4 packaging\windows\openfriday.iss
 ; ==============================================================================
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.3"
+  #define MyAppVersion "0.4.4"
 #endif
 
 #define MyAppName "OpenFriday"

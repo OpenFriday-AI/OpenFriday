@@ -15,7 +15,7 @@
 
 OpenFriday runs on **Linux**, **macOS**, and **Windows** using a ~1.3 GB local model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). No cloud AI, no API keys, no subscriptions. Update checks and telemetry are **off by default**.
 
-> **Preview (`v0.4.3`):** Runs on the stock `LFM3-Omni-2B` base checkpoint. Custom computer-use and voice adapters are in training.
+> **Preview (`v0.4.4`):** Runs on the stock `LFM3-Omni-2B` base checkpoint. Custom computer-use and voice adapters are in training.
 
 ## Install
 
