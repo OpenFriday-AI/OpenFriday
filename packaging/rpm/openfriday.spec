@@ -14,6 +14,8 @@ Requires:       portaudio
 Requires:       alsa-lib
 Requires:       dbus-libs
 Requires:       mesa-vulkan-drivers
+Recommends:     xdg-desktop-portal
+Recommends:     bubblewrap
 
 %description
 OpenFriday is an offline-first multimodal desktop AI assistant featuring a
@@ -23,6 +25,8 @@ live voice mode, and multi-agent desktop automation.
 %install
 mkdir -p %{buildroot}/opt/openfriday
 mkdir -p %{buildroot}%{_bindir}
+mkdir -p %{buildroot}/usr/lib/udev/rules.d
+mkdir -p %{buildroot}/usr/lib/modules-load.d
 mkdir -p %{buildroot}%{_datadir}/applications
 mkdir -p %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 mkdir -p %{buildroot}%{_datadir}/dbus-1/services
@@ -31,6 +35,11 @@ mkdir -p %{buildroot}%{_datadir}/metainfo
 install -m 0755 %{_sourcedir}/Friday %{buildroot}/opt/openfriday/Friday
 install -m 0755 %{_sourcedir}/download_models.py %{buildroot}/opt/openfriday/download_models.py
 install -m 0755 %{_sourcedir}/install_llama_cpp.py %{buildroot}/opt/openfriday/install_llama_cpp.py
+install -m 0755 %{_sourcedir}/check_permissions.py %{buildroot}/opt/openfriday/check_permissions.py
+install -m 0644 %{_sourcedir}/os_permissions.py %{buildroot}/opt/openfriday/os_permissions.py
+install -m 0755 %{_sourcedir}/setup_uinput.sh %{buildroot}/opt/openfriday/setup_uinput.sh
+install -m 0644 %{_sourcedir}/80-openfriday-uinput.rules %{buildroot}/usr/lib/udev/rules.d/80-openfriday-uinput.rules
+install -m 0644 %{_sourcedir}/openfriday-uinput.conf %{buildroot}/usr/lib/modules-load.d/openfriday-uinput.conf
 
 cat > %{buildroot}%{_bindir}/openfriday <<'EOF'
 #!/usr/bin/env bash
@@ -53,11 +62,23 @@ fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t %{_datadir}/icons/hicolor >/dev/null 2>&1 || true
 fi
+if command -v modprobe >/dev/null 2>&1; then
+    modprobe uinput >/dev/null 2>&1 || true
+fi
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || true
+fi
 
 %files
 /opt/openfriday/Friday
 /opt/openfriday/download_models.py
 /opt/openfriday/install_llama_cpp.py
+/opt/openfriday/check_permissions.py
+/opt/openfriday/os_permissions.py
+/opt/openfriday/setup_uinput.sh
+/usr/lib/udev/rules.d/80-openfriday-uinput.rules
+/usr/lib/modules-load.d/openfriday-uinput.conf
 %{_bindir}/openfriday
 %{_bindir}/friday-ui
 %{_datadir}/applications/io.friday.assistant.desktop

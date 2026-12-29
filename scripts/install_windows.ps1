@@ -16,6 +16,10 @@
     Installs all optional extras (faster-whisper, openpyxl).
 .PARAMETER NoShortcuts
     Skips creating Start Menu and Desktop shortcuts.
+.PARAMETER OpenPermissions
+    Opens Windows Privacy Settings panes for any blocked or missing permissions.
+.PARAMETER SkipPermissions
+    Skips running the permission doctor at the end of installation.
 .PARAMETER PythonPath
     Explicit path to python.exe if not registered in system PATH.
 .PARAMETER Help
@@ -28,6 +32,8 @@ param(
     [switch]$WithVoice,
     [switch]$WithExtras,
     [switch]$NoShortcuts,
+    [switch]$OpenPermissions,
+    [switch]$SkipPermissions,
     [switch]$Help,
     [string]$PythonPath
 )
@@ -36,13 +42,15 @@ if ($Help) {
     Write-Host "Usage: powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1 [options]" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Options:"
-    Write-Host "  -WithVoice     Install optional offline Whisper STT (faster-whisper)"
-    Write-Host "  -WithExtras    Install all optional extras (faster-whisper, openpyxl)"
-    Write-Host "  -SkipLlama     Skip automatic llama.cpp (llama-server) provisioning"
-    Write-Host "  -SkipModels    Skip the automatic foundation model download"
-    Write-Host "  -NoShortcuts   Skip creating Start Menu and Desktop shortcuts"
-    Write-Host "  -PythonPath    Specify custom path to python.exe"
-    Write-Host "  -Help          Show this help message"
+    Write-Host "  -WithVoice       Install optional offline Whisper STT (faster-whisper)"
+    Write-Host "  -WithExtras      Install all optional extras (faster-whisper, openpyxl)"
+    Write-Host "  -SkipLlama       Skip automatic llama.cpp (llama-server) provisioning"
+    Write-Host "  -SkipModels      Skip the automatic foundation model download"
+    Write-Host "  -NoShortcuts     Skip creating Start Menu and Desktop shortcuts"
+    Write-Host "  -OpenPermissions Open Windows Privacy Settings panes if microphone is blocked"
+    Write-Host "  -SkipPermissions Skip running check_permissions.py after install"
+    Write-Host "  -PythonPath      Specify custom path to python.exe"
+    Write-Host "  -Help            Show this help message"
     exit 0
 }
 
@@ -61,6 +69,27 @@ Write-Host "====================================================================
 Write-Host "                  OpenFriday AI Assistant — Windows Installer                   " -ForegroundColor Cyan
 Write-Host "================================================================================" -ForegroundColor Cyan
 Write-Host ""
+
+# Warn if running elevated (creates admin-owned .venv/shortcuts & triggers UIPI mismatch)
+try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Host "[WARNING] Running installer as Administrator." -ForegroundColor Yellow
+        Write-Host "  OpenFriday is designed for standard-user (least-privilege) installation." -ForegroundColor Yellow
+        Write-Host "  Elevated installs can leave admin-owned .venv/cache files that block normal launches." -ForegroundColor Yellow
+        Write-Host ""
+    }
+} catch {}
+
+# Check Microsoft Visual C++ 2015-2022 Runtime DLLs (required by PyQt6 and llama-server.exe)
+$Sys32 = Join-Path $env:SystemRoot "System32"
+if (-not ((Test-Path (Join-Path $Sys32 "vcruntime140.dll")) -and (Test-Path (Join-Path $Sys32 "msvcp140.dll")))) {
+    Write-Host "[WARNING] Microsoft Visual C++ 2015-2022 Redistributable DLLs were not found." -ForegroundColor Yellow
+    Write-Host "  If OpenFriday or llama-server fails to start, install it with:" -ForegroundColor Yellow
+    Write-Host "    winget install Microsoft.VCRedist.2015+.x64" -ForegroundColor Yellow
+    Write-Host ""
+}
 
 # ------------------------------------------------------------------------------
 # 1. Python >= 3.10 Detection & Probing
@@ -254,9 +283,13 @@ if (-not $NoShortcuts) {
 # 7. Permission Doctor & Completion Summary
 # ------------------------------------------------------------------------------
 $PermScript = Join-Path $RootDir "scripts\check_permissions.py"
-if (Test-Path $PermScript) {
+if (-not $SkipPermissions -and (Test-Path $PermScript)) {
     try {
-        & $VenvPy $PermScript
+        if ($OpenPermissions) {
+            & $VenvPy $PermScript --open-settings
+        } else {
+            & $VenvPy $PermScript
+        }
     } catch {}
 }
 

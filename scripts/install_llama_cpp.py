@@ -40,7 +40,39 @@ GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 USER_AGENT = "OpenFriday-Installer/0.2.0"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_TARGET_DIR = ROOT_DIR / "lfm3_inference_engines" / "bin"
+
+
+def _resolve_default_target_dir() -> Path:
+    """Resolve writable llama-server target dir (stdlib-only)."""
+    override = (os.environ.get("OPENFRIDAY_LLAMA_DIR") or "").strip()
+    if override:
+        return Path(override)
+    local_dir = ROOT_DIR / "lfm3_inference_engines" / "bin"
+    try:
+        import importlib.util
+
+        paths_file = ROOT_DIR / "friday_harness" / "paths.py"
+        if paths_file.is_file():
+            spec = importlib.util.spec_from_file_location("openfriday_paths", paths_file)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return Path(mod.resolve_llama_bin_dir(ROOT_DIR))
+    except Exception:
+        pass
+    if os.access(ROOT_DIR, os.W_OK | os.X_OK):
+        return local_dir
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        return (Path(base) if base else Path.home() / "AppData" / "Local") / "OpenFriday" / "bin"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "OpenFriday" / "bin"
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base_data = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    return base_data / "friday" / "bin"
+
+
+DEFAULT_TARGET_DIR = _resolve_default_target_dir()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -574,6 +606,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not args.json:
         print(f"  Release:     {release_tag}")
         print(f"  Asset:       {asset_name}")
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError as exc:
+        summary["status"] = "error"
+        summary["error"] = (
+            f"Permission denied creating target directory '{target_dir}': {exc}. "
+            "Pass --target-dir or set OPENFRIDAY_LLAMA_DIR to a user-writable folder."
+        )
+        if args.json:
+            print(json.dumps(summary, indent=2))
+        else:
+            print(f"  [ERROR] {summary['error']}")
+        return 1
 
     try:
         with tempfile.TemporaryDirectory(prefix="openfriday_dl_") as dl_tmp:

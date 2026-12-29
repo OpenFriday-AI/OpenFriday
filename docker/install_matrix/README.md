@@ -1,6 +1,6 @@
-# OpenFriday v0.2 — Multi-OS Container Install & GUI Verification Matrix
+# OpenFriday — Multi-OS Container Install & GUI Verification Matrix
 
-Clean-room containerized environments to test OpenFriday's installation scripts and visually verify the PyQt6 desktop GUI (no crashes, crisp rendering) across **Debian**, **Ubuntu**, **Fedora**, **Arch Linux**, **macOS (`dockurr/macos`)**, and **Windows (`dockurr/windows`)**.
+Clean-room containerized environments to test OpenFriday's installation scripts, `check_permissions.py --json`, and visually verify the PyQt6 desktop GUI (no crashes, crisp rendering) across **Debian**, **Ubuntu**, **Fedora**, **Arch Linux**, **macOS (`dockurr/macos`)**, and **Windows (`dockurr/windows`)**.
 
 ---
 

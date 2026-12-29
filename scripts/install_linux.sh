@@ -32,6 +32,8 @@ WITH_VOICE=false
 WITH_EXTRAS=false
 SETUP_PERMISSIONS=false
 SKIP_PERMISSIONS=false
+LEGACY_INPUT_GROUP=false
+ALLOW_ROOT=false
 ASSUME_YES=false
 
 # Parse CLI arguments
@@ -59,6 +61,13 @@ for arg in "$@"; do
         --skip-permissions)
             SKIP_PERMISSIONS=true
             ;;
+        --legacy-input-group)
+            SETUP_PERMISSIONS=true
+            LEGACY_INPUT_GROUP=true
+            ;;
+        --allow-root)
+            ALLOW_ROOT=true
+            ;;
         -y|--yes)
             ASSUME_YES=true
             ;;
@@ -66,15 +75,17 @@ for arg in "$@"; do
             echo "Usage: bash scripts/install_linux.sh [options]"
             echo ""
             echo "Options:"
-            echo "  --with-voice         Install optional offline Whisper STT (faster-whisper)"
-            echo "  --with-extras        Install all optional extras (faster-whisper, openpyxl, evdev)"
-            echo "  --setup-permissions  Configure Wayland /dev/uinput udev rule & input/render groups"
-            echo "  --skip-permissions   Skip optional Linux input/GPU permission setup prompt"
-            echo "  --skip-llama         Skip automatic llama.cpp (llama-server) provisioning"
-            echo "  --skip-models        Do not automatically run model downloader"
-            echo "  --skip-system-deps   Skip installing system packages via apt/dnf/pacman/zypper"
-            echo "  -y, --yes            Automatically answer yes to package manager prompts"
-            echo "  -h, --help           Show this help message and exit"
+            echo "  --with-voice          Install optional offline Whisper STT (faster-whisper)"
+            echo "  --with-extras         Install all optional extras (faster-whisper, openpyxl, evdev)"
+            echo "  --setup-permissions   Configure Wayland /dev/uinput uaccess udev rule & modules-load.d"
+            echo "  --legacy-input-group  Use legacy GROUP='input' udev rule (non-systemd fallback only)"
+            echo "  --skip-permissions    Skip optional Linux input/GPU permission setup prompt"
+            echo "  --allow-root          Allow running installer directly as root (not recommended)"
+            echo "  --skip-llama          Skip automatic llama.cpp (llama-server) provisioning"
+            echo "  --skip-models         Do not automatically run model downloader"
+            echo "  --skip-system-deps    Skip installing system packages via apt/dnf/pacman/zypper"
+            echo "  -y, --yes             Automatically answer yes to package manager prompts"
+            echo "  -h, --help            Show this help message and exit"
             exit 0
             ;;
         *)
@@ -82,6 +93,15 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+# Guard against accidental `sudo bash scripts/install_linux.sh` creating root-owned .venv/config
+if [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$ALLOW_ROOT" = false ]; then
+    echo -e "${RED}${BOLD}Error: Do not run install_linux.sh with sudo.${RESET}"
+    echo -e "Running as root creates a root-owned .venv, desktop launcher, and model cache that break your normal desktop user."
+    echo -e "Run normally instead (it will prompt for sudo only where needed):"
+    echo -e "  ${BOLD}bash scripts/install_linux.sh $*${RESET}"
+    exit 1
+fi
 
 echo -e "${CYAN}${BOLD}"
 echo "================================================================================"
@@ -140,6 +160,8 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
             libdbus-1-dev
             vulkan-tools
             mesa-vulkan-drivers
+            xdg-desktop-portal
+            bubblewrap
         )
         PKG_INSTALL_CMD=(apt-get install -y "${DEBIAN_PACKAGES[@]}")
     elif command -v dnf &>/dev/null && ([[ "$DISTRO_ID" =~ (fedora|rhel|centos|almalinux|rocky) ]] || [[ "$DISTRO_LIKE" =~ (fedora|rhel) ]]); then
@@ -167,6 +189,8 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
             dbus-devel
             vulkan-tools
             mesa-vulkan-drivers
+            xdg-desktop-portal
+            bubblewrap
         )
         PKG_INSTALL_CMD=(dnf install -y "${FEDORA_PACKAGES[@]}")
     elif command -v pacman &>/dev/null && ([[ "$DISTRO_ID" =~ (arch|manjaro|endeavouros|cachyos|garuda) ]] || [[ "$DISTRO_LIKE" =~ arch ]]); then
@@ -192,6 +216,8 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
             dbus
             vulkan-tools
             vulkan-icd-loader
+            xdg-desktop-portal
+            bubblewrap
         )
         PKG_INSTALL_CMD=(pacman -S --needed --noconfirm "${ARCH_PACKAGES[@]}")
     elif command -v zypper &>/dev/null && ([[ "$DISTRO_ID" =~ (opensuse|sles) ]] || [[ "$DISTRO_LIKE" =~ suse ]]); then
@@ -209,6 +235,8 @@ if [ "$SKIP_SYSTEM_DEPS" = false ]; then
             portaudio-devel
             dbus-1-devel
             vulkan-tools
+            xdg-desktop-portal
+            bubblewrap
         )
         PKG_INSTALL_CMD=(zypper --non-interactive install "${SUSE_PACKAGES[@]}")
     fi
@@ -433,7 +461,7 @@ else
 fi
 
 # ------------------------------------------------------------------------------
-# 7. Optional Wayland Input (/dev/uinput) & GPU Group Setup + Permission Doctor
+# 7. Optional Wayland Input (/dev/uinput uaccess) & Permission Doctor
 # ------------------------------------------------------------------------------
 if [ "$SKIP_PERMISSIONS" = false ]; then
     DO_PERM_SETUP=false
@@ -441,42 +469,55 @@ if [ "$SKIP_PERMISSIONS" = false ]; then
         DO_PERM_SETUP=true
     elif [ "$ASSUME_YES" = false ] && [ -t 0 ]; then
         echo ""
-        echo -ne "${CYAN}Optional:${RESET} Configure Wayland /dev/uinput udev rule & add '${USER:-$(id -un)}' to 'input' group for global hotkeys? [y/N]: "
+        echo -ne "${CYAN}Optional:${RESET} Configure scoped /dev/uinput uaccess rule for Wayland mouse/keyboard automation (no 'input' group needed)? [y/N]: "
         read -r perm_reply || perm_reply="n"
         if [[ "$perm_reply" =~ ^[Yy] ]]; then
             DO_PERM_SETUP=true
         fi
+    elif [ ! -t 0 ] && [ "$ASSUME_YES" = false ]; then
+        echo -e "\n${YELLOW}Note: Non-interactive stdin detected; skipped Wayland /dev/uinput setup prompt.${RESET}"
+        echo -e "  To enable Wayland mouse/keyboard injection later, run:"
+        echo -e "    ${BOLD}sudo bash packaging/linux/setup_uinput.sh${RESET}"
     fi
 
     if [ "$DO_PERM_SETUP" = true ]; then
-        echo -e "\n${CYAN}Step 7: Configuring Linux udev rule and group memberships...${RESET}"
-        PERM_SUDO=""
-        if [ "$EUID" -ne 0 ] && command -v sudo &>/dev/null; then
-            PERM_SUDO="sudo"
-        fi
+        echo -e "\n${CYAN}Step 7: Configuring Linux /dev/uinput uaccess rule and modules-load.d...${RESET}"
+        SETUP_HELPER="$ROOT_DIR/packaging/linux/setup_uinput.sh"
         TARGET_USER="${SUDO_USER:-${USER:-$(id -un)}}"
-        UDEV_RULE_PATH="/etc/udev/rules.d/80-openfriday-uinput.rules"
-        UDEV_RULE_LINE='KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"'
-        if [ -d /etc/udev/rules.d ]; then
-            echo "$UDEV_RULE_LINE" | $PERM_SUDO tee "$UDEV_RULE_PATH" >/dev/null 2>&1 \
-                && echo -e "${GREEN}[OK] Installed $UDEV_RULE_PATH.${RESET}" \
-                || echo -e "${YELLOW}  Warning: Could not write $UDEV_RULE_PATH.${RESET}"
-            if command -v udevadm &>/dev/null; then
-                $PERM_SUDO udevadm control --reload-rules 2>/dev/null || true
-                $PERM_SUDO udevadm trigger /dev/uinput 2>/dev/null || true
+        HELPER_ARGS=()
+        if [ "$LEGACY_INPUT_GROUP" = true ]; then
+            HELPER_ARGS+=(--legacy-input-group "$TARGET_USER")
+        fi
+        if [ -f "$SETUP_HELPER" ]; then
+            chmod +x "$SETUP_HELPER" 2>/dev/null || true
+            if [ "$EUID" -eq 0 ]; then
+                bash "$SETUP_HELPER" "${HELPER_ARGS[@]}" || echo -e "${YELLOW}  Warning: setup_uinput.sh returned non-zero.${RESET}"
+            elif command -v sudo &>/dev/null; then
+                sudo bash "$SETUP_HELPER" "${HELPER_ARGS[@]}" || echo -e "${YELLOW}  Warning: setup_uinput.sh returned non-zero.${RESET}"
+            elif command -v pkexec &>/dev/null; then
+                pkexec bash "$SETUP_HELPER" "${HELPER_ARGS[@]}" || echo -e "${YELLOW}  Warning: setup_uinput.sh returned non-zero.${RESET}"
+            else
+                echo -e "${YELLOW}  Warning: Neither sudo nor pkexec available. Run as root: bash $SETUP_HELPER${RESET}"
+            fi
+        else
+            echo -e "${YELLOW}  Warning: Missing helper $SETUP_HELPER.${RESET}"
+        fi
+        # Ensure render group hint only if /dev/dri/renderD* is not already accessible
+        if compgen -G "/dev/dri/renderD*" >/dev/null; then
+            RENDER_NODE="$(ls /dev/dri/renderD* 2>/dev/null | head -n1)"
+            if [ -n "$RENDER_NODE" ] && [ ! -r "$RENDER_NODE" ] && getent group render &>/dev/null; then
+                if [ "$EUID" -eq 0 ]; then
+                    usermod -aG render "$TARGET_USER" 2>/dev/null && echo -e "${GREEN}[OK] Added '$TARGET_USER' to group 'render'.${RESET}" || true
+                elif command -v sudo &>/dev/null; then
+                    sudo usermod -aG render "$TARGET_USER" 2>/dev/null && echo -e "${GREEN}[OK] Added '$TARGET_USER' to group 'render'.${RESET}" || true
+                fi
+                echo -e "${YELLOW}  Note: Log out and back in for 'render' group membership to take effect.${RESET}"
             fi
         fi
-        for grp_name in input render; do
-            if getent group "$grp_name" &>/dev/null; then
-                $PERM_SUDO usermod -aG "$grp_name" "$TARGET_USER" 2>/dev/null \
-                    && echo -e "${GREEN}[OK] Added '$TARGET_USER' to group '$grp_name'.${RESET}" || true
-            fi
-        done
-        echo -e "${YELLOW}  Note: Log out and back in for new group memberships to take effect.${RESET}"
     fi
 fi
 
-chmod +x "$ROOT_DIR/scripts/"*.sh "$ROOT_DIR/scripts/"*.py 2>/dev/null || true
+chmod +x "$ROOT_DIR/scripts/"*.sh "$ROOT_DIR/scripts/"*.py "$ROOT_DIR/packaging/linux/"*.sh 2>/dev/null || true
 
 if [ -f "$ROOT_DIR/scripts/check_permissions.py" ]; then
     "$VENV_PY" "$ROOT_DIR/scripts/check_permissions.py" || true

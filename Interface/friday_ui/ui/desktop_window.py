@@ -123,6 +123,8 @@ class DesktopAssistantWindow(AssistantWindow):
     SIDEBAR_WIDTH = DesktopView.SIDEBAR_WIDTH
     LEFT_SEAM_WIDTH = 0
     _screen_probe_done = pyqtSignal(bool, str, bool)
+    _permissions_report_done = pyqtSignal(object)
+    _permissions_fix_done = pyqtSignal(bool, str)
 
     def __init__(
         self,
@@ -260,10 +262,13 @@ class DesktopAssistantWindow(AssistantWindow):
         self._sync_resize_grip()
         self._connect_desktop()
         self._screen_probe_done.connect(self._on_screen_probe_done)
+        self._permissions_report_done.connect(self._on_permissions_report_done)
+        self._permissions_fix_done.connect(self._on_permissions_fix_done)
         self._sync_desktop_preferences()
         if self.config.screen_context_always_on and self._screen_context_available:
             self._set_screen_sharing(True)
             self._probe_timer.start()
+        self._refresh_permissions_async()
         self._render_conversation()
         self._update_pill_animation()
 
@@ -286,6 +291,9 @@ class DesktopAssistantWindow(AssistantWindow):
         view.screen_permission_check_requested.connect(
             lambda: self._verify_screen_permission_async(silent_on_ok=False)
         )
+        view.permissions_refresh_requested.connect(self._refresh_permissions_async)
+        view.permission_action_requested.connect(self._handle_permission_action)
+        view.permissions_banner_dismissed.connect(self._dismiss_permissions_banner)
         view.open_logs_folder_requested.connect(self._open_logs_folder)
         view.submitted.connect(self._submit)
         view.stop_requested.connect(self.cancel_active_task)
@@ -1189,6 +1197,63 @@ class DesktopAssistantWindow(AssistantWindow):
                 self.desktop.show_notice(self.tr("Screen context permission verified."))
         else:
             self.desktop.show_notice(message)
+
+    def _dismiss_permissions_banner(self) -> None:
+        self.config_manager.update(permissions_onboarding_dismissed=True)
+
+    def _refresh_permissions_async(self) -> None:
+        if self._shutting_down:
+            return
+
+        def _collect() -> None:
+            try:
+                from friday_harness.os_permissions import run_permission_checks
+
+                checks = run_permission_checks()
+            except Exception:
+                checks = []
+            if not self._shutting_down:
+                self._permissions_report_done.emit(checks)
+
+        self._history_writer.submit(_collect)
+
+    @pyqtSlot(object)
+    def _on_permissions_report_done(self, checks: object) -> None:
+        if self.desktop is None or self._shutting_down:
+            return
+        dismissed = bool(getattr(self.config, "permissions_onboarding_dismissed", False))
+        self.desktop.set_permission_checks(
+            list(checks) if isinstance(checks, (list, tuple)) else [],
+            banner_dismissed=dismissed,
+        )
+
+    def _handle_permission_action(self, kind: str, target: str) -> None:
+        if self._shutting_down:
+            return
+        if kind == "open_uri":
+            from friday_harness.os_permissions import open_settings_uri
+
+            ok = open_settings_uri(target)
+            if not ok and self.desktop is not None:
+                self.desktop.show_notice(self.tr("Open manually: {0}").format(target))
+        elif kind == "fix" and target == "wayland_input":
+            def _run_fix() -> None:
+                from friday_harness.os_permissions import fix_linux_uinput
+
+                ok, msg = fix_linux_uinput()
+                if not self._shutting_down:
+                    self._permissions_fix_done.emit(ok, msg)
+
+            self._history_writer.submit(_run_fix)
+
+    @pyqtSlot(bool, str)
+    def _on_permissions_fix_done(self, ok: bool, message: str) -> None:
+        if self.desktop is None or self._shutting_down:
+            return
+        self.desktop.show_notice(
+            self.tr("Wayland input configured.") if ok else message
+        )
+        self._refresh_permissions_async()
 
     def _set_screen_sharing(self, enabled: bool) -> None:
         self._share_screen = enabled and self._screen_context_available

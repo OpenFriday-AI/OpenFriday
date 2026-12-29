@@ -6,6 +6,7 @@ native Wayland Linux uinput keystroke injection, and cross-OS modifier normaliza
 """
 
 import atexit
+import logging
 import os
 import struct
 import time
@@ -131,24 +132,40 @@ class KeyboardController:
             )
         )
         self._uinput_kbd: Optional[Any] = None
+        self.last_permission_error: Optional[str] = None
+        self._warned_uinput: bool = False
 
     def _init_uinput_kbd(self) -> Optional[Any]:
         """Lazy-initializes a virtual Wayland keyboard via /dev/uinput (stdlib-first, evdev fallback)."""
         if not os.path.exists("/dev/uinput") or not os.access("/dev/uinput", os.W_OK):
+            self.last_permission_error = (
+                "Wayland keyboard injection unavailable: /dev/uinput is missing or not writable. "
+                "Run: pkexec bash packaging/linux/setup_uinput.sh"
+            )
+            if not self._warned_uinput:
+                self._warned_uinput = True
+                logging.getLogger("FridayKeyboard").warning(self.last_permission_error)
             return None
         if self._uinput_kbd is None:
             try:
                 self._uinput_kbd = _NativeUInputKeyboard(name="Friday-Keyboard")
+                self.last_permission_error = None
                 return self._uinput_kbd
-            except Exception:
+            except Exception as exc:
                 self._uinput_kbd = None
+                self.last_permission_error = f"Failed to open /dev/uinput keyboard: {exc}"
             if HAS_EVDEV and UInput is not None and ecodes is not None:
                 try:
                     keys = [c for c in range(1, 250) if hasattr(ecodes, "KEY") and c in ecodes.KEY]
                     self._uinput_kbd = UInput({ecodes.EV_KEY: keys}, name="Friday-Keyboard", version=0x3)
+                    self.last_permission_error = None
                     time.sleep(0.15)
-                except Exception:
+                except Exception as exc:
                     self._uinput_kbd = None
+                    self.last_permission_error = f"Failed to initialize evdev UInput keyboard: {exc}"
+            if self._uinput_kbd is None and self.last_permission_error and not self._warned_uinput:
+                self._warned_uinput = True
+                logging.getLogger("FridayKeyboard").warning(self.last_permission_error)
         return self._uinput_kbd
 
     def _evdev_key_code(self, key: str) -> Optional[int]:

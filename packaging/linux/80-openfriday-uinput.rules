@@ -1,0 +1,4 @@
+# Grant /dev/uinput access only to the active local console user via systemd-logind uaccess.
+# This avoids adding the user to the overly broad 'input' group (which grants read access
+# to all /dev/input/event* keystroke devices).
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

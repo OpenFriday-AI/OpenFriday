@@ -88,6 +88,8 @@ hidden_imports = [
     'friday_harness.metrics',
     'friday_harness.mouse',
     'friday_harness.os_control',
+    'friday_harness.os_permissions',
+    'friday_harness.paths',
     'friday_harness.perception',
     'friday_harness.runtime',
     'friday_harness.runtime.context',
@@ -144,18 +146,29 @@ datas = [
     (os.path.join(SPEC_DIR, 'data'), 'data'),
 ]
 
-# Platform-specific icon resolution (optional when .ico / .icns are generated in CI)
+# Platform-specific icon, manifest, and signing resolution
 exe_icon = None
 bundle_icon = None
+win_manifest = None
+win_uiaccess = False
+mac_codesign_identity = os.environ.get('OPENFRIDAY_CODESIGN_IDENTITY') or None
+mac_entitlements = None
 if sys.platform == 'win32':
     win_ico = os.path.join(SPEC_DIR, 'data', 'icons', 'io.friday.assistant.ico')
     if os.path.isfile(win_ico):
         exe_icon = win_ico
+    cand_manifest = os.path.join(REPO_ROOT, 'packaging', 'windows', 'openfriday.manifest')
+    if os.path.isfile(cand_manifest):
+        win_manifest = cand_manifest
+    win_uiaccess = os.environ.get('OPENFRIDAY_WINDOWS_UIACCESS', '').strip() == '1'
 elif sys.platform == 'darwin':
     mac_icns = os.path.join(SPEC_DIR, 'data', 'icons', 'io.friday.assistant.icns')
     if os.path.isfile(mac_icns):
         exe_icon = mac_icns
         bundle_icon = mac_icns
+    cand_entitlements = os.path.join(REPO_ROOT, 'packaging', 'macos', 'entitlements.plist')
+    if os.path.isfile(cand_entitlements):
+        mac_entitlements = cand_entitlements
 
 a = Analysis(
     [os.path.join(SPEC_DIR, 'interface.py')],
@@ -194,8 +207,11 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
+    codesign_identity=mac_codesign_identity,
+    entitlements_file=mac_entitlements,
+    manifest=win_manifest,
+    uac_admin=False,
+    uac_uiaccess=win_uiaccess,
 )
 
 if sys.platform == 'darwin':
@@ -222,6 +238,9 @@ if sys.platform == 'darwin':
             ),
             'NSAppleEventsUsageDescription': (
                 'OpenFriday sends Apple Events to automate desktop applications on your behalf.'
+            ),
+            'NSInputMonitoringUsageDescription': (
+                'OpenFriday monitors global keyboard shortcuts so you can summon or stop the assistant.'
             ),
         },
     )

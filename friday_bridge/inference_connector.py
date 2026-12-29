@@ -69,8 +69,13 @@ class InferenceConnector:
             self._is_loaded = True
             return True
 
-        models_dir = self.project_root / "models"
-        gguf_dir = models_dir / "LFM3-Omni-2B-GGUF"
+        from friday_harness.paths import candidate_models_dirs
+
+        gguf_dir = self.project_root / "models" / "LFM3-Omni-2B-GGUF"
+        for cand_dir in candidate_models_dirs(self.project_root):
+            if (cand_dir / "LFM3-Omni-2B-Q4_K_M.gguf").is_file() or (cand_dir / "LFM3-Omni-2B-BF16.gguf").is_file():
+                gguf_dir = cand_dir
+                break
 
         # 1. Try llama.cpp GGUF Engine first if preferred='auto' or 'llamacpp'
         if self.preferred_engine in ("auto", "llamacpp"):

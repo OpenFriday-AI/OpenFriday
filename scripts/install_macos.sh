@@ -26,6 +26,8 @@ SKIP_LLAMA=false
 WITH_VOICE=false
 WITH_EXTRAS=false
 CREATE_APP_LAUNCHER=true
+OPEN_PERMISSIONS=false
+SKIP_PERMISSIONS=false
 
 for arg in "$@"; do
     case "$arg" in
@@ -48,17 +50,25 @@ for arg in "$@"; do
         --no-app-bundle)
             CREATE_APP_LAUNCHER=false
             ;;
+        --open-permissions)
+            OPEN_PERMISSIONS=true
+            ;;
+        --skip-permissions)
+            SKIP_PERMISSIONS=true
+            ;;
         -h|--help)
             echo "Usage: bash scripts/install_macos.sh [options]"
             echo ""
             echo "Options:"
-            echo "  --with-voice      Install optional offline Whisper STT (faster-whisper)"
-            echo "  --with-extras     Install all optional extras (faster-whisper, openpyxl)"
-            echo "  --skip-llama      Skip automatic llama.cpp (llama-server) provisioning"
-            echo "  --skip-models     Do not automatically run model downloader"
-            echo "  --skip-brew       Skip Homebrew system dependencies installation"
-            echo "  --no-app-bundle   Skip creating ~/Applications/OpenFriday.app launcher"
-            echo "  -h, --help        Show this help message and exit"
+            echo "  --with-voice        Install optional offline Whisper STT (faster-whisper)"
+            echo "  --with-extras       Install all optional extras (faster-whisper, openpyxl)"
+            echo "  --skip-llama        Skip automatic llama.cpp (llama-server) provisioning"
+            echo "  --skip-models       Do not automatically run model downloader"
+            echo "  --skip-brew         Skip Homebrew system dependencies installation"
+            echo "  --no-app-bundle     Skip creating ~/Applications/OpenFriday.app launcher"
+            echo "  --open-permissions  Open macOS Privacy & Security panes for missing permissions"
+            echo "  --skip-permissions  Skip running the permission doctor at the end"
+            echo "  -h, --help          Show this help message and exit"
             exit 0
             ;;
         *)
@@ -66,6 +76,15 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+# Guard against running with sudo (breaks Homebrew, .venv ownership, and TCC attribution)
+if [ "$EUID" -eq 0 ]; then
+    echo -e "${RED}${BOLD}Error: Do not run install_macos.sh with sudo.${RESET}"
+    echo -e "Running as root breaks Homebrew and creates root-owned .venv / OpenFriday.app files."
+    echo -e "Run normally as your macOS user instead:"
+    echo -e "  ${BOLD}bash scripts/install_macos.sh $*${RESET}"
+    exit 1
+fi
 
 echo -e "${CYAN}${BOLD}"
 echo "================================================================================"
@@ -264,9 +283,13 @@ if [ "$CREATE_APP_LAUNCHER" = true ]; then
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>OpenFriday uses the microphone for live voice mode and voice queries.</string>
+    <string>OpenFriday uses the microphone for live voice mode and voice commands.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>OpenFriday inspects the active screen to assist with visual desktop tasks.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OpenFriday sends Apple Events to automate desktop applications on your behalf.</string>
+    <key>NSInputMonitoringUsageDescription</key>
+    <string>OpenFriday monitors global keyboard shortcuts so you can summon or stop the assistant.</string>
 </dict>
 </plist>
 PLIST
@@ -276,7 +299,18 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:\$PATH"
 exec bash "$ROOT_DIR/scripts/run_macos.sh" "\$@"
 LAUNCHER
         chmod +x "$APP_DIR/Contents/MacOS/OpenFriday" || true
+        if command -v codesign &>/dev/null; then
+            ENTITLEMENTS_FILE="$ROOT_DIR/packaging/macos/entitlements.plist"
+            if [ -f "$ENTITLEMENTS_FILE" ]; then
+                codesign --force --deep --sign - --entitlements "$ENTITLEMENTS_FILE" "$APP_DIR" 2>/dev/null || true
+            else
+                codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
+            fi
+        fi
         echo -e "${GREEN}[OK] Created clickable launcher: $APP_DIR${RESET}"
+        echo -e "${YELLOW}  Note: Because this launcher invokes .venv/bin/python3 via a shell wrapper,${RESET}"
+        echo -e "${YELLOW}  macOS may attribute TCC permissions to your terminal or python3 binary.${RESET}"
+        echo -e "${YELLOW}  For standalone app attribution, use the packaged OpenFriday.dmg release.${RESET}"
     else
         echo -e "${YELLOW}  Warning: Could not create $APP_DIR (non-fatal).${RESET}"
     fi
@@ -302,14 +336,22 @@ echo -e "To allow OpenFriday to perform desktop automation, voice listening, and
 echo -e "  1. Open ${BOLD}System Settings -> Privacy & Security${RESET}"
 echo -e "  2. Select ${BOLD}Accessibility${RESET} and enable OpenFriday / Terminal / iTerm2"
 echo -e "  3. Select ${BOLD}Screen Recording${RESET} and enable OpenFriday / Terminal / iTerm2"
-echo -e "  4. Select ${BOLD}Microphone${RESET} and grant access when prompted on initial launch"
+echo -e "  4. Select ${BOLD}Input Monitoring${RESET} if using global keyboard shortcuts"
+echo -e "  5. Select ${BOLD}Microphone${RESET} and grant access when prompted on initial launch"
+echo -e "  6. Unsigned/ad-hoc note: after updating OpenFriday, macOS may ask you to re-toggle these permissions."
+echo -e "     If Gatekeeper blocks a downloaded .dmg app, run:"
+echo -e "       ${BOLD}xattr -dr com.apple.quarantine /Applications/OpenFriday.app${RESET}"
 
 # ------------------------------------------------------------------------------
 # 9. Finalize Executable Permissions
 # ------------------------------------------------------------------------------
 chmod +x "$ROOT_DIR/scripts/"*.sh "$ROOT_DIR/scripts/"*.py 2>/dev/null || true
-if [ -f "$ROOT_DIR/scripts/check_permissions.py" ]; then
-    "$VENV_PY" "$ROOT_DIR/scripts/check_permissions.py" || true
+if [ "$SKIP_PERMISSIONS" = false ] && [ -f "$ROOT_DIR/scripts/check_permissions.py" ]; then
+    PERM_ARGS=()
+    if [ "$OPEN_PERMISSIONS" = true ]; then
+        PERM_ARGS+=(--open-settings)
+    fi
+    "$VENV_PY" "$ROOT_DIR/scripts/check_permissions.py" "${PERM_ARGS[@]}" || true
 fi
 
 echo -e "\n${GREEN}${BOLD}================================================================================"

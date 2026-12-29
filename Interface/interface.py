@@ -47,6 +47,22 @@ def parse_args():
     parser.add_argument("--toggle", action="store_true", help="Toggle visibility of existing running instance")
     parser.add_argument("--dbus-activated", action="store_true", help="Activated via D-Bus session bus")
     parser.add_argument(
+        "--check-permissions",
+        action="store_true",
+        help="Run cross-platform OS permission diagnostics and exit without launching the UI",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit JSON output (with --check-permissions)")
+    parser.add_argument(
+        "--open-settings",
+        action="store_true",
+        help="Open OS Privacy & Security panes for actionable checks (with --check-permissions)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if any permission check is warn/missing (with --check-permissions)",
+    )
+    parser.add_argument(
         "--wave",
         "--wave-style",
         type=int,
@@ -131,6 +147,17 @@ def _configure_logging() -> None:
 
 def main():
     args = parse_args()
+    if args.check_permissions:
+        from friday_harness.os_permissions import main as perm_main
+
+        perm_argv = []
+        if args.json:
+            perm_argv.append("--json")
+        if args.open_settings:
+            perm_argv.append("--open-settings")
+        if args.strict:
+            perm_argv.append("--strict")
+        sys.exit(perm_main(perm_argv))
     _configure_logging()
 
     if QT_BINDING is None:

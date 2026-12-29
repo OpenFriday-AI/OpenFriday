@@ -90,7 +90,10 @@ jobs:
           VER="${{ needs.resolve-version.outputs.version }}"
           mkdir -p dist/packages "dist/tarball/openfriday-${VER}-linux-x86_64"
           cp Interface/dist/Friday "dist/tarball/openfriday-${VER}-linux-x86_64/"
-          cp scripts/download_models.py scripts/install_llama_cpp.py LICENSE README.md \
+          cp scripts/download_models.py scripts/install_llama_cpp.py scripts/check_permissions.py \
+            friday_harness/os_permissions.py packaging/linux/setup_uinput.sh \
+            packaging/linux/80-openfriday-uinput.rules packaging/linux/openfriday-uinput.conf \
+            LICENSE README.md \
             "dist/tarball/openfriday-${VER}-linux-x86_64/"
           tar -C dist/tarball -czf "dist/packages/openfriday-${VER}-linux-x86_64.tar.gz" \
             "openfriday-${VER}-linux-x86_64"

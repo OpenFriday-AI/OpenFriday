@@ -37,24 +37,45 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 UninstallDisplayIcon={app}\{#MyAppExeName}
+#ifdef SignToolCommand
+SignTool=openfriday_signtool
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "checkperms"; Description: "Check Windows Microphone & runtime permissions after setup"; GroupDescription: "Permissions:"
 
 [Files]
 Source: "..\..\Interface\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\scripts\download_models.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\..\scripts\install_llama_cpp.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\..\scripts\check_permissions.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
+Source: "..\..\friday_harness\os_permissions.py"; DestDir: "{app}\scripts"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName} Permission Check"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--check-permissions"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--check-permissions --open-settings"; Description: "Verify Windows Microphone & runtime permissions"; Flags: nowait postinstall skipifsilent; Tasks: checkperms
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssDone) and IsAdminInstallMode then
+  begin
+    // Inform users that mutable model weights, llama-server, and logs stay writable
+    // in each user's %LOCALAPPDATA%\OpenFriday directory (never inside Program Files).
+    if not WizardSilent then
+      Log('All-users install completed: mutable data will be stored per-user under %LOCALAPPDATA%\OpenFriday.');
+  end;
+end;

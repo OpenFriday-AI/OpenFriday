@@ -309,17 +309,25 @@ class LlamaServerOmniAdapter(OmniAdapter):
         self._cached_capabilities: Optional[CapabilityMatrix] = None
 
     def _probe_sync(self) -> CapabilityMatrix:
-        models_dir = self.project_root / "models" / "LFM3-Omni-2B-GGUF"
-        q4_model = models_dir / "LFM3-Omni-2B-Q4_K_M.gguf"
-        bf16_model = models_dir / "LFM3-Omni-2B-BF16.gguf"
-        mmproj = models_dir / "mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+        from friday_harness.paths import candidate_llama_bin_dirs, candidate_models_dirs
 
-        bin_dir = self.project_root / "lfm3_inference_engines" / "bin"
-        llama_server = bin_dir / "llama-server"
-        llama_mtmd = bin_dir / "llama-mtmd-cli"
+        q4_model = self.project_root / "models" / "LFM3-Omni-2B-GGUF" / "LFM3-Omni-2B-Q4_K_M.gguf"
+        bf16_model = self.project_root / "models" / "LFM3-Omni-2B-GGUF" / "LFM3-Omni-2B-BF16.gguf"
+        mmproj = self.project_root / "models" / "LFM3-Omni-2B-GGUF" / "mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+        for mdir in candidate_models_dirs(self.project_root):
+            c_q4 = mdir / "LFM3-Omni-2B-Q4_K_M.gguf"
+            c_bf16 = mdir / "LFM3-Omni-2B-BF16.gguf"
+            c_mm = mdir / "mmproj-LFM3-Omni-2B-Q4_K_M.gguf"
+            if c_q4.is_file() or c_bf16.is_file():
+                q4_model, bf16_model, mmproj = c_q4, c_bf16, c_mm
+                break
 
-        has_server_bin = llama_server.is_file() or shutil.which("llama-server") is not None
-        has_mtmd_bin = llama_mtmd.is_file() or shutil.which("llama-mtmd-cli") is not None
+        server_name = "llama-server.exe" if os.name == "nt" else "llama-server"
+        mtmd_name = "llama-mtmd-cli.exe" if os.name == "nt" else "llama-mtmd-cli"
+        bin_dirs = candidate_llama_bin_dirs(self.project_root)
+
+        has_server_bin = any((d / server_name).is_file() for d in bin_dirs) or shutil.which("llama-server") is not None
+        has_mtmd_bin = any((d / mtmd_name).is_file() for d in bin_dirs) or shutil.which("llama-mtmd-cli") is not None
         has_model = q4_model.is_file() or bf16_model.is_file()
         has_mmproj = mmproj.is_file()
 

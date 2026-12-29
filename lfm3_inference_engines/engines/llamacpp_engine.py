@@ -35,13 +35,28 @@ LOCAL_BIN_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "b
 DEFAULT_SERVER_PORT = 18089
 
 
+def _candidate_bin_dirs() -> List[str]:
+    dirs = [LOCAL_BIN_DIR]
+    try:
+        from friday_harness.paths import candidate_llama_bin_dirs
+
+        for cand in candidate_llama_bin_dirs():
+            s = str(cand)
+            if s not in dirs:
+                dirs.append(s)
+    except Exception:
+        pass
+    return dirs
+
+
 def _get_llama_env() -> Dict[str, str]:
     """Return environment dictionary with local llama.cpp shared libraries on LD_LIBRARY_PATH."""
     env = os.environ.copy()
-    if os.path.isdir(LOCAL_BIN_DIR):
+    existing = [d for d in _candidate_bin_dirs() if os.path.isdir(d)]
+    if existing:
         ld_path = env.get("LD_LIBRARY_PATH", "")
-        if LOCAL_BIN_DIR not in ld_path:
-            env["LD_LIBRARY_PATH"] = f"{LOCAL_BIN_DIR}:{ld_path}" if ld_path else LOCAL_BIN_DIR
+        parts = existing + ([ld_path] if ld_path else [])
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(parts)
     return env
 
 
@@ -92,10 +107,13 @@ def check_vulkan_devices() -> List[str]:
 
 
 def find_llama_cli_binary() -> Optional[str]:
-    """Search for llama-completion / llama-cli binary in local bin/, system PATH, and common dirs."""
-    candidates = [
-        os.path.join(LOCAL_BIN_DIR, "llama-completion"),
-        os.path.join(LOCAL_BIN_DIR, "llama-cli"),
+    """Search for llama-completion / llama-cli binary in local/user bin/, system PATH, and common dirs."""
+    exe_suffix = ".exe" if os.name == "nt" else ""
+    candidates: List[str] = []
+    for bdir in _candidate_bin_dirs():
+        candidates.append(os.path.join(bdir, f"llama-completion{exe_suffix}"))
+        candidates.append(os.path.join(bdir, f"llama-cli{exe_suffix}"))
+    candidates.extend([
         "llama-completion",
         "llama-cli",
         "llama-run",
@@ -105,7 +123,7 @@ def find_llama_cli_binary() -> Optional[str]:
         "/usr/local/bin/llama-cli",
         "/opt/llama.cpp/llama-cli",
         "/opt/llama-cpp/bin/llama-cli",
-    ]
+    ])
     for cand in candidates:
         path = (cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None) or shutil.which(cand)
         if path:
@@ -114,13 +132,14 @@ def find_llama_cli_binary() -> Optional[str]:
 
 
 def find_llama_server_binary() -> Optional[str]:
-    """Search for llama-server binary in local bin/ or system PATH."""
-    candidates = [
-        os.path.join(LOCAL_BIN_DIR, "llama-server"),
+    """Search for llama-server binary in local/user bin/ or system PATH."""
+    exe_suffix = ".exe" if os.name == "nt" else ""
+    candidates: List[str] = [os.path.join(bdir, f"llama-server{exe_suffix}") for bdir in _candidate_bin_dirs()]
+    candidates.extend([
         "llama-server",
         "/usr/bin/llama-server",
         "/usr/local/bin/llama-server",
-    ]
+    ])
     for cand in candidates:
         path = (cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None) or shutil.which(cand)
         if path:

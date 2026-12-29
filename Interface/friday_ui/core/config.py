@@ -80,6 +80,7 @@ class FridayConfig:
     voice_replies: bool = False
     friday_output_mode: str = "voice"
     screen_context_always_on: bool = False
+    permissions_onboarding_dismissed: bool = False
     ui_zoom: float = 1.0
     save_local_metrics: bool = False
     save_local_logs: bool = False
@@ -131,6 +132,7 @@ class FridayConfig:
         fom = str(self.friday_output_mode).strip().lower() if self.friday_output_mode is not None else "voice"
         self.friday_output_mode = fom if fom in ("voice", "text") else "voice"
         self.screen_context_always_on = bool(self.screen_context_always_on)
+        self.permissions_onboarding_dismissed = bool(self.permissions_onboarding_dismissed)
         try:
             self.ui_zoom = round(max(0.75, min(1.75, float(self.ui_zoom))), 2)
         except (TypeError, ValueError):

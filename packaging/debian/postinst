@@ -8,6 +8,13 @@ if [ "${1:-configure}" = "configure" ]; then
     if command -v gtk-update-icon-cache &>/dev/null; then
         gtk-update-icon-cache -f -t /usr/share/icons/hicolor 2>/dev/null || true
     fi
+    if command -v modprobe &>/dev/null; then
+        modprobe uinput 2>/dev/null || true
+    fi
+    if command -v udevadm &>/dev/null; then
+        udevadm control --reload-rules 2>/dev/null || true
+        udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
+    fi
 fi
 
 exit 0

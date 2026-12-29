@@ -55,7 +55,38 @@ MODELS_MANIFEST: Dict[str, Dict[str, Any]] = {
 
 CHUNK_SIZE: int = 1024 * 1024  # 1 MB download streaming chunk
 HASH_BUFFER_SIZE: int = 4 * 1024 * 1024  # 4 MB SHA-256 calculation chunk
-DEFAULT_MODELS_DIR: Path = Path(__file__).resolve().parent.parent / "models" / "LFM3-Omni-2B-GGUF"
+def _resolve_default_models_dir() -> Path:
+    """Resolve writable models dir via friday_harness.paths when available, else standalone fallback."""
+    override = (os.environ.get("OPENFRIDAY_MODELS_DIR") or "").strip()
+    if override:
+        return Path(override)
+    repo_root = Path(__file__).resolve().parent.parent
+    local_dir = repo_root / "models" / "LFM3-Omni-2B-GGUF"
+    try:
+        import importlib.util
+
+        paths_file = repo_root / "friday_harness" / "paths.py"
+        if paths_file.is_file():
+            spec = importlib.util.spec_from_file_location("openfriday_paths", paths_file)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return Path(mod.resolve_models_dir(repo_root))
+    except Exception:
+        pass
+    if os.access(repo_root, os.W_OK | os.X_OK):
+        return local_dir
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        return (Path(base) if base else Path.home() / "AppData" / "Local") / "OpenFriday" / "models" / "LFM3-Omni-2B-GGUF"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "OpenFriday" / "models" / "LFM3-Omni-2B-GGUF"
+    xdg_data = os.environ.get("XDG_DATA_HOME")
+    base_data = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    return base_data / "friday" / "models" / "LFM3-Omni-2B-GGUF"
+
+
+DEFAULT_MODELS_DIR: Path = _resolve_default_models_dir()
 
 
 # ==============================================================================
@@ -445,8 +476,15 @@ Examples:
     if args.dry_run:
         return execute_dry_run(models_dir, selected_keys)
 
-    # 2. Check disk space before proceeding
-    models_dir.mkdir(parents=True, exist_ok=True)
+    # 2. Check directory writability & disk space before proceeding
+    try:
+        models_dir.mkdir(parents=True, exist_ok=True)
+    except PermissionError as err:
+        sys.stderr.write(
+            f"Error: Permission denied creating models directory '{models_dir}': {err}\n"
+            f"Tip: Avoid installing/downloading into system directories. Set --models-dir or OPENFRIDAY_MODELS_DIR to a user-writable folder.\n"
+        )
+        return 1
     free_bytes = shutil.disk_usage(models_dir).free
     needed_bytes = 0
     for key in selected_keys:

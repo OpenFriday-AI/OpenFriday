@@ -14,6 +14,7 @@ import base64
 import shutil
 import platform
 import subprocess
+import tempfile
 from typing import Tuple, Optional, Dict
 from dataclasses import dataclass
 try:
@@ -166,41 +167,43 @@ class DisplayController:
             # KDE Plasma 6 & 5 native capture via spectacle
             if shutil.which("spectacle"):
                 try:
-                    tmp_path = "/tmp/friday_spectacle_capture.png"
                     env = os.environ.copy()
                     if env.get("WAYLAND_DISPLAY"):
                         # Spectacle must use native Wayland (not xcb;wayland) for KWin screenshot2
                         env["QT_QPA_PLATFORM"] = "wayland"
                         if "DISPLAY" not in env:
                             env["DISPLAY"] = ":0"
-                    # Use -i (--new-instance) so background capture bypasses org.kde.Spectacle
-                    # D-Bus single-instance activation and does not interrupt an active
-                    # Spectacle screen recording.
-                    for spec_cmd in (
-                        ["spectacle", "-i", "-b", "-n", "-f", "-o", tmp_path],
-                        ["spectacle", "-i", "-b", "-n", "-o", tmp_path],
-                    ):
-                        res = subprocess.run(
-                            spec_cmd,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=5.0,
-                            env=env,
-                        )
-                        if res.returncode == 0 and os.path.exists(tmp_path):
-                            img = Image.open(tmp_path).convert("RGB")
-                            os.remove(tmp_path)
-                            break
+                    with tempfile.TemporaryDirectory(prefix="friday-screen-") as tmp_dir:
+                        tmp_path = os.path.join(tmp_dir, "spectacle.png")
+                        # Use -i (--new-instance) so background capture bypasses org.kde.Spectacle
+                        # D-Bus single-instance activation and does not interrupt an active
+                        # Spectacle screen recording.
+                        for spec_cmd in (
+                            ["spectacle", "-i", "-b", "-n", "-f", "-o", tmp_path],
+                            ["spectacle", "-i", "-b", "-n", "-o", tmp_path],
+                        ):
+                            res = subprocess.run(
+                                spec_cmd,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                timeout=5.0,
+                                env=env,
+                            )
+                            if res.returncode == 0 and os.path.exists(tmp_path):
+                                with Image.open(tmp_path) as raw_img:
+                                    img = raw_img.convert("RGB")
+                                break
                 except Exception:
                     img = None
 
             # wlroots Wayland fallback (Sway, Hyprland) via grim
             if img is None and shutil.which("grim"):
                 try:
-                    tmp_path = "/tmp/friday_grim_capture.png"
-                    subprocess.run(["grim", tmp_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    img = Image.open(tmp_path).convert("RGB")
-                    os.remove(tmp_path)
+                    with tempfile.TemporaryDirectory(prefix="friday-screen-") as tmp_dir:
+                        tmp_path = os.path.join(tmp_dir, "grim.png")
+                        subprocess.run(["grim", tmp_path], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        with Image.open(tmp_path) as raw_img:
+                            img = raw_img.convert("RGB")
                 except Exception:
                     img = None
 

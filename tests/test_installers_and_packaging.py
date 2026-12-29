@@ -381,7 +381,11 @@ def test_install_linux_has_opt_in_wayland_permission_setup():
     for token in (
         "--setup-permissions",
         "--skip-permissions",
-        "80-openfriday-uinput.rules",
+        "--legacy-input-group",
+        "setup_uinput.sh",
         "check_permissions.py",
     ):
         assert token in text, f"scripts/install_linux.sh missing '{token}'"
+    rule_text = (REPO_ROOT / "packaging" / "linux" / "80-openfriday-uinput.rules").read_text(encoding="utf-8")
+    assert 'TAG+="uaccess"' in rule_text
+    assert 'GROUP="input"' not in rule_text

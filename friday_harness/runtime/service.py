@@ -153,11 +153,12 @@ class FridayRuntimeService:
             adapter = LlamaServerOmniAdapter(project_root=self.project_root)
         self.adapter = adapter
         if memory_db_path is None:
-            base = os.environ.get("XDG_STATE_HOME") or os.environ.get("XDG_DATA_HOME")
-            if base:
-                memory_db_path = Path(base) / "friday" / "runtime_memory.db"
+            from friday_harness.paths import user_data_dir, user_state_dir
+
+            if os.environ.get("XDG_STATE_HOME"):
+                memory_db_path = user_state_dir() / "runtime_memory.db"
             else:
-                memory_db_path = Path.home() / ".local" / "share" / "friday" / "runtime_memory.db"
+                memory_db_path = user_data_dir() / "runtime_memory.db"
         self.memory_db_path = Path(memory_db_path)
         self.memory_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.policy_broker = policy_broker or PolicyBroker()

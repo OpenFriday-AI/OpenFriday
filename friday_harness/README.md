@@ -28,6 +28,8 @@ friday_harness/
 ├── mcp_client.py             # Stdio & Streamable HTTP MCP clients + MCPManager & JSON config persistence
 ├── perception.py             # AdaptiveScreenBuffer (dHash + cursor mask + exclusions), CoordinateBinder, AccessibilityProvider
 ├── sandbox.py                # OS-level command sandboxing (Linux bwrap, macOS seatbelt, honest fallback)
+├── paths.py                  # Canonical stdlib-only OS storage resolver (read-only install vs writable user dirs)
+├── os_permissions.py         # Canonical stdlib-only OS permission doctor (Linux uaccess, macOS TCC, Windows ConsentStore)
 ├── telemetry.py              # Strictly opt-in Schema v2 RuntimeTelemetryCollector & TelemetryClient
 ├── updater.py                # Passive Ed25519 + SHA-256 release verification & atomic model rollback
 ├── computer.py               # FridayComputer facade & tool dispatcher

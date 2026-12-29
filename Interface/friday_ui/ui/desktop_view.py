@@ -133,6 +133,9 @@ class DesktopView(QWidget):
     back_requested = pyqtSignal()
     setting_changed = pyqtSignal(str, object)
     screen_permission_check_requested = pyqtSignal()
+    permissions_refresh_requested = pyqtSignal()
+    permission_action_requested = pyqtSignal(str, str)  # (action_kind, target)
+    permissions_banner_dismissed = pyqtSignal()
     open_logs_folder_requested = pyqtSignal()
     task_action = pyqtSignal(str, str)
     approval_decided = pyqtSignal(str, bool)
@@ -164,6 +167,8 @@ class DesktopView(QWidget):
         layout.addWidget(self._content)
         surface.addWidget(self._build_header())
         surface.addWidget(self._build_titlebar())
+        self._permissions_banner = self._build_permissions_banner()
+        surface.addWidget(self._permissions_banner)
 
         self._pages = QStackedWidget()
         surface.addWidget(self._pages, 1)
@@ -516,6 +521,7 @@ class DesktopView(QWidget):
         settings_layout.addWidget(label(self.tr("Synth wave"), size=12, weight=500))
         settings_layout.addSpacing(6)
         self._wave_selector = WaveSelector(wave)
+        self._wave_selector.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._wave_selector.changed.connect(lambda style: self.setting_changed.emit("wave_style", style))
         settings_layout.addWidget(self._wave_selector)
         settings_layout.addSpacing(23)
@@ -600,6 +606,25 @@ class DesktopView(QWidget):
                 divider=True,
             ),
         ))
+        settings_layout.addSpacing(12)
+        self._refresh_perms_button = action_button(self.tr("Re-check"), "controlButton")
+        self._refresh_perms_button.setFixedHeight(28)
+        self._refresh_perms_button.clicked.connect(self.permissions_refresh_requested)
+        perms_header = QWidget()
+        perms_header_layout = row(perms_header, (0, 0, 0, 0), 8)
+        perms_header_layout.addWidget(label(
+            self.tr("SYSTEM PERMISSIONS"), size=10, tone="muted", weight=600
+        ), 1)
+        perms_header_layout.addWidget(self._refresh_perms_button)
+        settings_layout.addWidget(perms_header)
+        settings_layout.addSpacing(6)
+        self._system_perms_card = QFrame()
+        self._system_perms_card.setObjectName("settingsCard")
+        self._system_perms_layout = column(self._system_perms_card, (14, 12, 14, 12), 10)
+        self._system_perms_layout.addWidget(label(
+            self.tr("Checking OS permissions..."), size=11, tone="muted", wrap=True
+        ))
+        settings_layout.addWidget(self._system_perms_card)
         settings_layout.addSpacing(23)
         settings_layout.addWidget(label(
             self.tr("PRIVACY"), size=10, tone="muted", weight=600
@@ -989,6 +1014,7 @@ class DesktopView(QWidget):
         self._content.setDisabled(True)
         self._close_settings_button.setFocus(Qt.FocusReason.PopupFocusReason)
         self._sync_escape_shortcut()
+        self.permissions_refresh_requested.emit()
 
     def open_privacy_settings(self) -> None:
         if not self._settings_layer.isVisible():
@@ -1021,6 +1047,107 @@ class DesktopView(QWidget):
             self._set_screen_popover(False, restore_focus=True)
             return True
         return False
+
+    def _build_permissions_banner(self) -> QFrame:
+        banner = QFrame()
+        banner.setObjectName("settingsCard")
+        banner.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        layout = row(banner, (12, 8, 12, 8), 8)
+        self._permissions_banner_label = label(
+            self.tr("Some OS permissions need setup."),
+            size=11,
+            tone="sub",
+            wrap=True,
+        )
+        layout.addWidget(self._permissions_banner_label, 1)
+        review_btn = action_button(self.tr("Review"), "controlButton")
+        review_btn.setFixedHeight(26)
+        review_btn.clicked.connect(self.open_settings)
+        layout.addWidget(review_btn)
+        dismiss_btn = action_button(self.tr("Dismiss"), "controlButton")
+        dismiss_btn.setFixedHeight(26)
+        dismiss_btn.clicked.connect(self._on_dismiss_permissions_banner)
+        layout.addWidget(dismiss_btn)
+        banner.hide()
+        return banner
+
+    def _on_dismiss_permissions_banner(self) -> None:
+        self._permissions_banner.hide()
+        self.permissions_banner_dismissed.emit()
+
+    def set_permission_checks(self, checks: list[object], *, banner_dismissed: bool = False) -> None:
+        """Render OS permission doctor rows inside Settings -> Permissions and update banner."""
+        while self._system_perms_layout.count():
+            item = self._system_perms_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        actionable = [
+            c for c in checks
+            if getattr(c, "status", "info") in ("warn", "missing")
+        ]
+        if actionable and not banner_dismissed:
+            count = len(actionable)
+            self._permissions_banner_label.setText(
+                self.tr("{0} OS permission(s) need attention for full automation & voice.").format(count)
+            )
+            self._permissions_banner.show()
+        else:
+            self._permissions_banner.hide()
+
+        status_labels = {
+            "ok": self.tr("OK"),
+            "warn": self.tr("Setup"),
+            "missing": self.tr("Blocked"),
+            "info": self.tr("Info"),
+        }
+        if not checks:
+            self._system_perms_layout.addWidget(label(
+                self.tr("No permission checks available for this platform."),
+                size=11, tone="muted", wrap=True,
+            ))
+            return
+
+        for idx, chk in enumerate(checks):
+            name = str(getattr(chk, "name", "") or "").replace("_", " ").title()
+            status = str(getattr(chk, "status", "info") or "info")
+            detail = str(getattr(chk, "detail", "") or "")
+            remediation = str(getattr(chk, "remediation", "") or "")
+            settings_uri = str(getattr(chk, "settings_uri", "") or "")
+            auto_fixable = bool(getattr(chk, "auto_fixable", False))
+            tag = status_labels.get(status, "Info")
+
+            row_widget = QWidget()
+            row_layout = row(row_widget, (0, 0, 0, 0), 8)
+            text_col = QWidget()
+            text_layout = column(text_col, (0, 0, 0, 0), 2)
+            text_layout.addWidget(label(f"[{tag}] {name}", size=11, tone="text" if status == "ok" else "sub", weight=600, wrap=True))
+            desc = detail if status == "ok" or not remediation else f"{detail} {remediation}"
+            text_layout.addWidget(label(desc, size=10, tone="muted", wrap=True))
+            row_layout.addWidget(text_col, 1)
+
+            if status in ("warn", "missing") and settings_uri:
+                btn = action_button(self.tr("Open"), "controlButton")
+                btn.setFixedHeight(26)
+                btn.clicked.connect(
+                    lambda _c=False, uri=settings_uri: self.permission_action_requested.emit("open_uri", uri)
+                )
+                row_layout.addWidget(btn)
+            elif status in ("warn", "missing") and auto_fixable:
+                btn = action_button(self.tr("Setup"), "controlButton")
+                btn.setFixedHeight(26)
+                btn.clicked.connect(
+                    lambda _c=False, chk_name=str(getattr(chk, "name", "")): self.permission_action_requested.emit("fix", chk_name)
+                )
+                row_layout.addWidget(btn)
+
+            if idx > 0:
+                div = QFrame()
+                div.setObjectName("settingsDivider")
+                div.setFixedHeight(1)
+                self._system_perms_layout.addWidget(div)
+            self._system_perms_layout.addWidget(row_widget)
 
     def show_notice(self, text: str) -> None:
         """Display a brief in-app status message from the controller."""

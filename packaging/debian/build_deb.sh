@@ -61,6 +61,8 @@ mkdir -p \
     "$STAGE_DIR/DEBIAN" \
     "$STAGE_DIR/opt/openfriday" \
     "$STAGE_DIR/usr/bin" \
+    "$STAGE_DIR/usr/lib/udev/rules.d" \
+    "$STAGE_DIR/usr/lib/modules-load.d" \
     "$STAGE_DIR/usr/share/applications" \
     "$STAGE_DIR/usr/share/icons/hicolor/scalable/apps" \
     "$STAGE_DIR/usr/share/dbus-1/services" \
@@ -71,6 +73,13 @@ mkdir -p \
 install -m 0755 "$BINARY_PATH" "$STAGE_DIR/opt/openfriday/Friday"
 install -m 0755 "$ROOT_DIR/scripts/download_models.py" "$STAGE_DIR/opt/openfriday/download_models.py"
 install -m 0755 "$ROOT_DIR/scripts/install_llama_cpp.py" "$STAGE_DIR/opt/openfriday/install_llama_cpp.py"
+install -m 0755 "$ROOT_DIR/scripts/check_permissions.py" "$STAGE_DIR/opt/openfriday/check_permissions.py"
+install -m 0644 "$ROOT_DIR/friday_harness/os_permissions.py" "$STAGE_DIR/opt/openfriday/os_permissions.py"
+install -m 0755 "$ROOT_DIR/packaging/linux/setup_uinput.sh" "$STAGE_DIR/opt/openfriday/setup_uinput.sh"
+install -m 0644 "$ROOT_DIR/packaging/linux/80-openfriday-uinput.rules" \
+    "$STAGE_DIR/usr/lib/udev/rules.d/80-openfriday-uinput.rules"
+install -m 0644 "$ROOT_DIR/packaging/linux/openfriday-uinput.conf" \
+    "$STAGE_DIR/usr/lib/modules-load.d/openfriday-uinput.conf"
 
 # Wrapper executables in /usr/bin
 cat > "$STAGE_DIR/usr/bin/openfriday" <<'EOF'

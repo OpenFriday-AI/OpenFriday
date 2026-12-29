@@ -6,6 +6,7 @@ coordinate mapping, and fail-safe protections.
 """
 
 import atexit
+import logging
 import os
 import math
 import struct
@@ -145,6 +146,8 @@ class MouseController:
         self._kwin_script_path: Optional[Path] = None
         self._on_cursor_move: Optional[Callable[[int, int, str], None]] = on_cursor_move
         self._last_cursor_emit_ts: float = 0.0
+        self.last_permission_error: Optional[str] = None
+        self._warned_uinput: bool = False
 
     def set_cursor_callback(
         self,
@@ -176,13 +179,22 @@ class MouseController:
     def _init_uinput(self) -> Optional[Any]:
         """Initializes a virtual absolute pointer via Linux /dev/uinput (stdlib-first, evdev fallback)."""
         if not os.path.exists("/dev/uinput") or not os.access("/dev/uinput", os.W_OK):
+            self.last_permission_error = (
+                "Wayland mouse injection unavailable: /dev/uinput is missing or not writable. "
+                "Run: pkexec bash packaging/linux/setup_uinput.sh"
+            )
+            if not self._warned_uinput:
+                self._warned_uinput = True
+                logging.getLogger("FridayMouse").warning(self.last_permission_error)
             return None
         if self._uinput is None:
             try:
                 self._uinput = _NativeUInputMouse(name="Friday-Abs-Mouse")
+                self.last_permission_error = None
                 return self._uinput
-            except Exception:
+            except Exception as exc:
                 self._uinput = None
+                self.last_permission_error = f"Failed to open /dev/uinput mouse: {exc}"
             if HAS_EVDEV and UInput is not None and ecodes is not None:
                 try:
                     cap = {
@@ -200,9 +212,14 @@ class MouseController:
                         ) if input_props else UInput(cap, name="Friday-Abs-Mouse", version=0x3)
                     except TypeError:
                         self._uinput = UInput(cap, name="Friday-Abs-Mouse", version=0x3)
+                    self.last_permission_error = None
                     time.sleep(0.25)
-                except Exception:
+                except Exception as exc:
                     self._uinput = None
+                    self.last_permission_error = f"Failed to initialize evdev UInput mouse: {exc}"
+            if self._uinput is None and self.last_permission_error and not self._warned_uinput:
+                self._warned_uinput = True
+                logging.getLogger("FridayMouse").warning(self.last_permission_error)
         return self._uinput
 
     def _phys_to_uinput_abs(self, phys_x: int, phys_y: int) -> Tuple[int, int]:

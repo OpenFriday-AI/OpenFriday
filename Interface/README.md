@@ -13,7 +13,7 @@ bash Interface/run.sh
 On Linux, refresh an older application-menu entry with `bash Interface/run.sh --install-launcher`.
 Choose one of the four synth waves under Settings → Appearance or from the sidebar's right-click menu. When starting a new instance, you can also use `--wave 1` through `--wave 4`.
 
-The launcher also accepts `--query-input`, `--listen`, `--toggle`, and `--wave 1..4`. On Wayland with XWayland available, Qt uses XWayland for explicit right-edge placement. Other Wayland desktops can place the window according to their compositor rules.
+The launcher also accepts `--query-input`, `--listen`, `--toggle`, `--wave 1..4`, and `--check-permissions` (`--json`, `--open-settings`, `--strict`) to inspect OS permissions without starting the GUI. On Wayland with XWayland available, Qt uses XWayland for explicit right-edge placement. Other Wayland desktops can place the window according to their compositor rules.
 
 | Control | Action |
 | --- | --- |
@@ -22,14 +22,14 @@ The launcher also accepts `--query-input`, `--listen`, `--toggle`, and `--wave 1
 | New conversation / History | Start a thread or reopen a recent conversation |
 | Microphone / welcome orb | Record locally and place the transcription in the composer |
 | Screen | Allow a desktop snapshot and screen tools for the next submission on a supported capture backend |
-| Settings | Change the theme, target highlights, and reduced motion |
+| Settings | Theme, synth wave, visual cues, live OS **System Permissions** (`Open` / `Setup` / `Re-check`), privacy |
 | Close / tray or launcher | Hide the sidebar and restore the conversation |
 
 Right-click the sidebar for window controls, including floating mode and collapsing to a pill. Switch to **Friday Mode** from the header for a detached, hands-free floating synth-wave orb with live screen perception, anchored non-flickering OLED answer bubbles, auto-hiding HUD target highlights, and continuous listening that automatically re-arms after replies or silence until you explicitly pause. The menu also controls spoken replies and their language when a system speech engine is available. Long-running local tasks can pause at the next checkpoint, resume, or stop. When a tool requires approval, the inline card shows the proposed action and arguments.
 
 ## Local data
 
-Recent visible conversation turns and outcomes are saved locally in `$XDG_STATE_HOME/friday/conversations.json` (default `~/.local/state/friday/conversations.json`), and rotating runtime logs are written to `$XDG_STATE_HOME/friday/logs/friday.log`. The history file excludes raw tool traces, screen images, and selected attachment paths. In Docked Mode, screen sharing is enabled per submission (or via always-on screen context); in Friday Mode, live screen frames are captured per tick in volatile RAM only. Attachments are read locally in a worker. Images require a vision-capable local model. PDF text extraction requires Poppler's `pdftotext`.
+Recent visible conversation turns and outcomes are saved locally via `friday_harness/paths.py` (Linux default `~/.local/state/friday/conversations.json`, macOS `~/Library/Application Support/OpenFriday/state/conversations.json`, Windows `%LOCALAPPDATA%\OpenFriday\state\conversations.json`), and rotating runtime logs are written to the canonical logs directory (Linux default `~/.local/state/friday/logs/friday.log`, macOS `~/Library/Logs/OpenFriday/friday.log`). See [docs/INSTALL.md](../docs/INSTALL.md#canonical-storage-paths) for the full path table. The history file excludes raw tool traces, screen images, and selected attachment paths. In Docked Mode, screen sharing is enabled per submission (or via always-on screen context); in Friday Mode, live screen frames are captured per tick in volatile RAM only. Attachments are read locally in a worker. Images require a vision-capable local model. PDF text extraction requires Poppler's `pdftotext`.
 
 ## Implementation
 

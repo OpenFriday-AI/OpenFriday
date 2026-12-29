@@ -27,30 +27,19 @@ OpenFriday is committed to providing a welcoming, inclusive, and harassment-free
    - Offload audio capture, transcription, model inference, and OS tool execution to background `QThread` workers with Qt signals.
 4. **Compositor Window Movement**:
    - Floating windows cannot rely on `move(x, y)` alone under Wayland. Use native compositor handoff via `windowHandle()->startSystemMove()` with client-side drag fallback on X11, Windows, and macOS.
-5. **Respect User Customizations & XDG Standards**:
-   - Store and respect user configs under `$XDG_CONFIG_HOME/friday/` (default: `~/.config/friday/`).
-   - Use `$XDG_RUNTIME_DIR/friday/` for runtime sockets/PIDs, `$XDG_STATE_HOME/friday/` for state/logs, and `$XDG_CACHE_HOME/friday/` for caches.
+5. **Respect User Customizations & Canonical OS Paths**:
+   - Resolve all writable paths through `friday_harness/paths.py` (separates read-only install dirs from writable per-user data).
+   - Linux respects `$XDG_CONFIG_HOME/friday`, `$XDG_DATA_HOME/friday`, `$XDG_STATE_HOME/friday`, `$XDG_CACHE_HOME/friday`, and `$XDG_RUNTIME_DIR/friday`.
+   - macOS uses `~/Library/Application Support/OpenFriday`, `~/Library/Caches/OpenFriday`, and `~/Library/Logs/OpenFriday` (preserving existing legacy `~/.config/friday` / `~/.local/share/friday`).
+   - Windows uses `%APPDATA%\OpenFriday` (config) and `%LOCALAPPDATA%\OpenFriday` (data/models/bin/state/logs/cache).
 
 ---
 
-## Runtime Engine Transition Flag
+## Runtime Engine
 
-During the v0.4 wiring transition both execution paths can be selected with the
-`FRIDAY_RUNTIME_ENGINE` environment variable:
+The shared persistent `FridayRuntimeService` (`FRIDAY_RUNTIME_ENGINE=runtime`) is the sole production execution path for both Docked Mode and Friday Mode. `FRIDAY_RUNTIME_ENGINE=legacy` remains only for targeted compatibility tests.
 
-- `legacy` (default through Phase 6) — existing `HarnessExecutionWorker` path.
-- `runtime` — shared persistent `FridayRuntime` via `RuntimeBridge` (used by
-  tests and opt-in builds until Phase 7 flips the default).
-
-The environment variable overrides the persisted `runtime_engine` setting in
-`~/.config/friday/config.json`. Example:
-
-```bash
-FRIDAY_RUNTIME_ENGINE=runtime python3 Interface/interface.py
-```
-
-Run `python3 scripts/probe_omni_backend.py` to print the verified
-`LlamaServerOmniAdapter` / reference capability matrix as JSON.
+Run `python3 scripts/probe_omni_backend.py` to print the verified `LlamaServerOmniAdapter` capability matrix as JSON.
 
 ---
 
@@ -97,12 +86,13 @@ python3 scripts/download_models.py
 | :--- | :--- | :--- |
 | `Interface/` | Python 3.10+, PyQt6/PySide6 | OLED monochrome docked sidebar & pill UI, FreeDesktop/D-Bus integration. Never block the GUI thread. |
 | `friday_bridge/` | Python 3.10+ | OmniAdapter (`llama.cpp`), `AudioService` (16 kHz/24 kHz + AEC + barge-in), Whisper STT, and thin headless CLI (`cli.py`). |
-| `friday_harness/` | Python 3.10+ | MEA agent loop, `SafetyPolicy` risk classification & HITL gating, secret-redacted `RunLedger`, cross-platform tools. |
-| `lfm3_inference_engines/` | Python, `llama.cpp` | Local GGUF inference via `llama-server`, CLI binaries, or `llama-cpp-python`. |
-| `models/` | GGUF | Local model storage with read-only (`0444`) protection; excluded from Git. |
-| `scripts/` | Bash, PowerShell, Batch, Python | Cross-platform installers/runners, model downloader, and 20-task benchmark harness. |
-| `docs/` | Markdown | Benchmark notes and calibration reference (`docs/BENCHMARKS.md`). |
-| `tests/` | Pytest / unittest | Deterministic headless test suite (`FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen`). |
+| `friday_harness/` | Python 3.10+ | Persistent runtime (`FridayRuntimeService`), fail-closed `PolicyBroker`, `paths.py`, `os_permissions.py`, sandbox, and cross-platform tools. |
+| `lfm3_inference_engines/` | Python, `llama.cpp` | Local GGUF inference via `llama-server`, CLI binaries, or `llama-cpp-python` (searches repo + user bin dirs). |
+| `models/` | GGUF | Source-checkout model storage (excluded from Git; packaged builds use per-user OS data dirs). |
+| `packaging/` | udev, plist, ISS, deb/rpm/PKGBUILD | Linux `uaccess` udev/modules-load rules, macOS `Info.plist`/`entitlements.plist`/`.dmg`, Windows `openfriday.manifest`/Inno Setup. |
+| `scripts/` | Bash, PowerShell, Batch, Python | Cross-platform installers/runners, `check_permissions.py`, model & `llama.cpp` downloaders, and benchmark harness. |
+| `docs/` | Markdown | Installation/permissions guide (`docs/INSTALL.md`), benchmarks (`docs/BENCHMARKS.md`), and harness guides. |
+| `tests/` & `Interface/tests/` | Pytest / unittest | Deterministic headless test suite (`FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen`). |
 
 ---
 
@@ -127,13 +117,14 @@ CI runs on Ubuntu, macOS, and Windows (Python 3.10 & 3.11) with `FRIDAY_HEADLESS
   ```
 - [ ] **Unit & Integration Tests (CI Headless Mode):**
   ```bash
-  FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen pytest -v tests/
+  FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen pytest -v tests/ Interface/tests/
   ```
   > **Note (Linux Qt & OCR tests):** On Ubuntu/Debian, install `libegl1`, `libxcb-cursor0`, `tesseract-ocr`, and `fonts-dejavu-core` (plus `pip install pytesseract`) so Qt offscreen and OCR grounding tests run instead of skipping.
-- [ ] **Model Downloader Validation:**
+- [ ] **Downloader & Permission Doctor Validation:**
   ```bash
   python3 scripts/download_models.py --help
   python3 scripts/download_models.py --dry-run
+  python3 scripts/check_permissions.py --json
   ```
 - [ ] **Cross-Platform Test Hygiene:**
   - Compare paths with `Path(...).resolve()` (handles macOS `/var` → `/private/var` symlinks).
