@@ -967,3 +967,101 @@ def test_assistant_copy_button_reveals_on_hover_and_copied_feedback(desktop_qapp
     assert turn.copy.property("copied") is False
     assert turn.copy.property("revealed") is False
     assert turn.copy.text() == ""
+
+
+def test_history_hides_new_button_and_mouse_clicks_avoid_focus_ring(desktop_qapp, window):
+    from Interface.friday_ui.core.conversation_history import Conversation, Exchange
+    from Interface.friday_ui.ui.desktop_components import Toggle, action_button
+
+    view = window.desktop
+    assert view._new_button.isHidden()
+
+    # Clicking History from Welcome keeps "+" hidden and leaves focus off the button
+    QTest.mouseClick(view._history_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert view._pages.currentWidget() is view._history_page
+    assert view._history_button.isChecked()
+    assert view._new_button.isHidden()
+    assert not view._history_button.hasFocus()
+
+    # Close History back to Welcome
+    QTest.mouseClick(view._history_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert view._pages.currentWidget() is view._welcome
+    assert view._new_button.isHidden()
+
+    # With an active conversation: "+" shows on timeline, hides on History, returns on timeline
+    conv = Conversation(id="conv-1", title="Hi", turns=[Exchange(user="Hi", assistant="Hello", status="done")])
+    window._conversations[conv.id] = conv
+    window._conversation_id = conv.id
+    window._render_conversation()
+    assert view._pages.currentWidget() is view._timeline
+    assert not view._new_button.isHidden()
+
+    QTest.mouseClick(view._history_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert view._pages.currentWidget() is view._history_page
+    assert view._new_button.isHidden()
+    assert not view._history_button.hasFocus()
+
+    QTest.mouseClick(view._history_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert view._pages.currentWidget() is view._timeline
+    assert not view._new_button.isHidden()
+
+    # Shared button factories use TabFocus so clicks never stick a focus border
+    assert view._history_button.focusPolicy() == Qt.FocusPolicy.TabFocus
+    assert view._settings_button.focusPolicy() == Qt.FocusPolicy.TabFocus
+    assert action_button("Ok", "controlButton").focusPolicy() == Qt.FocusPolicy.TabFocus
+    assert Toggle("Test toggle").focusPolicy() == Qt.FocusPolicy.TabFocus
+
+    # Opening Settings by mouse click focuses X for keyboard access without a visible ring
+    window.activateWindow()
+    desktop_qapp.processEvents()
+    QTest.mouseClick(view._settings_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert view._settings_layer.isVisible()
+    assert view._close_settings_button.hasFocus()
+    assert not view._close_settings_button.property("focusVisible")
+
+    # Keyboard Tab focus enables focusVisible, and losing focus clears it
+    view._close_settings_button.clearFocus()
+    desktop_qapp.processEvents()
+    view._close_settings_button.setFocus(Qt.FocusReason.TabFocusReason)
+    desktop_qapp.processEvents()
+    assert view._close_settings_button.property("focusVisible") is True
+    view._close_settings_button.clearFocus()
+    desktop_qapp.processEvents()
+    assert not view._close_settings_button.property("focusVisible")
+
+    # Clicking Privacy keeps focusVisible off on Back; closing and opening Screen popover keeps it off on Toggle
+    QTest.mouseClick(view._open_privacy_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert not view._privacy_back_button.property("focusVisible")
+    QTest.mouseClick(view._close_privacy_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    QTest.mouseClick(view._screen_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert view._screen_popover.isVisible()
+    assert view._screen_control.hasFocus()
+    assert not view._screen_control.property("focusVisible")
+
+    # Tab focus on Toggle sets focusVisible True; mouse-opening Settings after Space still keeps it off
+    view._screen_control.clearFocus()
+    view._screen_control.setFocus(Qt.FocusReason.TabFocusReason)
+    desktop_qapp.processEvents()
+    assert view._screen_control.property("focusVisible") is True
+    QTest.keyClick(view._screen_control, Qt.Key.Key_Space)
+    desktop_qapp.processEvents()
+    QTest.mouseClick(view._settings_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    assert not view._close_settings_button.property("focusVisible")
+
+    # Keyboard-activated Settings open DOES show the focus ring on Close X
+    QTest.mouseClick(view._close_settings_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
+    view._settings_button.setFocus(Qt.FocusReason.TabFocusReason)
+    QTest.keyClick(view._settings_button, Qt.Key.Key_Space)
+    desktop_qapp.processEvents()
+    assert view._settings_layer.isVisible()
+    assert view._close_settings_button.property("focusVisible") is True

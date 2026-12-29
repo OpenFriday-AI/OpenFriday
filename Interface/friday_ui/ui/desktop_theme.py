@@ -141,7 +141,8 @@ _STYLE = Template("""
         border-radius: 7px;
     }
     QPushButton:hover, QToolButton:hover { background: $hover; color: $text; }
-    QPushButton:focus, QToolButton:focus, QCheckBox:focus, QComboBox:focus {
+    QPushButton[focusVisible="true"], QToolButton[focusVisible="true"],
+    QCheckBox[focusVisible="true"], QComboBox[focusVisible="true"] {
         border: 1px solid $accent;
     }
     QPushButton:checked { background: $raised; color: $text; }
@@ -197,7 +198,7 @@ _STYLE = Template("""
         border-color: $line;
         color: $text;
     }
-    QPushButton#suggestion:focus { border-color: $accent; }
+    QPushButton#suggestion[focusVisible="true"] { border-color: $accent; }
     QFrame#historyRow {
         background: transparent;
         border-radius: 9px;
@@ -210,7 +211,7 @@ _STYLE = Template("""
         text-align: left;
     }
     QPushButton#historyItem:hover { background: transparent; }
-    QPushButton#historyItem:focus { border: 1px solid $accent; }
+    QPushButton#historyItem[focusVisible="true"] { border: 1px solid $accent; }
     QPushButton#historyDeleteButton {
         background: transparent;
         border: 1px solid transparent;
@@ -221,7 +222,7 @@ _STYLE = Template("""
         background: $danger_bg;
         color: $danger;
     }
-    QPushButton#historyDeleteButton:focus { border: 1px solid $accent; }
+    QPushButton#historyDeleteButton[focusVisible="true"] { border: 1px solid $accent; }
     QPushButton#copyButton {
         background: transparent;
         border: 1px solid transparent;
@@ -240,7 +241,7 @@ _STYLE = Template("""
     QPushButton#copyButton[copied="true"] {
         color: $success;
     }
-    QPushButton#copyButton:focus { border: 1px solid $accent; }
+    QPushButton#copyButton[focusVisible="true"] { border: 1px solid $accent; }
 
     QScrollArea { background: transparent; border: 0; }
     QScrollBar:vertical {
@@ -281,7 +282,9 @@ _STYLE = Template("""
     }
     QPushButton#controlButton:hover, QPushButton#dangerButton:hover { background: $hover; }
     QPushButton#dangerButton:hover { color: $danger; }
-    QPushButton#controlButton:focus, QPushButton#dangerButton:focus { border-color: $accent; }
+    QPushButton#controlButton[focusVisible="true"], QPushButton#dangerButton[focusVisible="true"] {
+        border-color: $accent;
+    }
     QPushButton#primaryAction {
         background: $text;
         color: $panel;
@@ -289,7 +292,7 @@ _STYLE = Template("""
         padding: 0 11px;
     }
     QPushButton#primaryAction:hover { background: $sub; }
-    QPushButton#primaryAction:focus { border-color: $accent; }
+    QPushButton#primaryAction[focusVisible="true"] { border-color: $accent; }
 
     QFrame#composer {
         background: $input;

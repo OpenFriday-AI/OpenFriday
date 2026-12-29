@@ -14,8 +14,8 @@ try:
         QColor, QFont, QIcon, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextCursor, QTextOption,
     )
     from PyQt6.QtWidgets import (
-        QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-        QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
+        QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+        QScrollArea, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget,
     )
 except ImportError:
     from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPoint, QRectF, QSize, QSizeF, Qt, QTimer, Signal as pyqtSignal
@@ -23,8 +23,8 @@ except ImportError:
         QColor, QFont, QIcon, QKeyEvent, QKeySequence, QPainter, QPen, QResizeEvent, QShortcut, QTextCursor, QTextOption,
     )
     from PySide6.QtWidgets import (
-        QApplication, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-        QScrollArea, QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
+        QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+        QScrollArea, QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget,
     )
 
 from .acoustic_wave import AcousticWave, WAVE_STYLE_NAMES, WAVE_STYLE_SUBTITLES
@@ -113,6 +113,85 @@ def refresh_style(widget: QWidget) -> None:
     style.unpolish(widget)
     style.polish(widget)
     widget.update()
+
+
+_FOCUS_VISIBLE_TYPES = (QPushButton, QToolButton, QCheckBox, QComboBox)
+_FOCUS_VISIBLE_REASONS = (
+    Qt.FocusReason.TabFocusReason,
+    Qt.FocusReason.BacktabFocusReason,
+    Qt.FocusReason.ShortcutFocusReason,
+)
+_FOCUS_VISIBLE_KEYS = (
+    Qt.Key.Key_Tab,
+    Qt.Key.Key_Backtab,
+    Qt.Key.Key_Return,
+    Qt.Key.Key_Enter,
+    Qt.Key.Key_Space,
+    Qt.Key.Key_Up,
+    Qt.Key.Key_Down,
+    Qt.Key.Key_Left,
+    Qt.Key.Key_Right,
+)
+
+
+def _set_focus_visible(widget: QWidget, visible: bool) -> None:
+    if bool(widget.property("focusVisible")) == visible:
+        return
+    widget.setProperty("focusVisible", visible)
+    if isinstance(widget, Toggle):
+        widget.update()
+    else:
+        refresh_style(widget)
+
+
+class FocusVisibleTracker(QObject):
+    """Mirrors CSS :focus-visible so rings appear for keyboard navigation, not mouse clicks."""
+
+    def __init__(self, root: QWidget) -> None:
+        super().__init__(root)
+        self._root = root
+        self._last_input_was_keyboard = False
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        etype = event.type()
+        if etype == QEvent.Type.MouseButtonPress:
+            if isinstance(obj, QWidget) and (obj is self._root or self._root.isAncestorOf(obj)):
+                self._last_input_was_keyboard = False
+                if isinstance(obj, _FOCUS_VISIBLE_TYPES) and obj.property("focusVisible"):
+                    _set_focus_visible(obj, False)
+            return False
+        if etype == QEvent.Type.KeyPress:
+            if isinstance(obj, QWidget) and (obj is self._root or self._root.isAncestorOf(obj)):
+                mods = event.modifiers()
+                if event.key() in _FOCUS_VISIBLE_KEYS or bool(
+                    mods & (
+                        Qt.KeyboardModifier.ControlModifier
+                        | Qt.KeyboardModifier.AltModifier
+                        | Qt.KeyboardModifier.MetaModifier
+                    )
+                ):
+                    self._last_input_was_keyboard = True
+            return False
+        if etype == QEvent.Type.FocusIn:
+            if (
+                isinstance(obj, _FOCUS_VISIBLE_TYPES)
+                and obj.objectName() != "voiceOrb"
+                and self._root.isAncestorOf(obj)
+            ):
+                reason = event.reason()
+                show_ring = reason in _FOCUS_VISIBLE_REASONS or (
+                    reason == Qt.FocusReason.PopupFocusReason and self._last_input_was_keyboard
+                )
+                _set_focus_visible(obj, show_ring)
+            return False
+        if etype == QEvent.Type.FocusOut:
+            if isinstance(obj, _FOCUS_VISIBLE_TYPES) and obj.property("focusVisible"):
+                _set_focus_visible(obj, False)
+            return False
+        return False
 
 
 def set_tone(label: QLabel, tone: str) -> None:
@@ -239,6 +318,7 @@ class IconButton(QPushButton):
         self.setAccessibleName(name)
         self.setToolTip(name)
         self.setIconSize(QSize(glyph_size, glyph_size))
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setProperty("_base_font_pt", 11.0)
         self.setFont(make_ui_font(11))
@@ -334,6 +414,7 @@ def action_button(text: str, role: str, minimum_height: int = 31) -> QPushButton
     button.setProperty("_base_min_h", int(minimum_height))
     button.setFont(make_ui_font(11))
     button.setMinimumHeight(minimum_height)
+    button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
 
@@ -696,12 +777,13 @@ class Toggle(QPushButton):
         self.setToolTip(name)
         self.setCheckable(True)
         self.setFixedSize(40, 24)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        outline = "#92b1fd" if self.hasFocus() else "#636363"
+        outline = "#92b1fd" if self.property("focusVisible") else "#636363"
         track = "#6482be" if self.isChecked() else "#4b4b4b"
         painter.setPen(QPen(QColor(outline), 1))
         painter.setBrush(QColor(track))

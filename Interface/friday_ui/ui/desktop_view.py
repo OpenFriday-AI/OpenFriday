@@ -31,6 +31,7 @@ from .desktop_components import (
     AssistantTurn,
     DraftEdit,
     ElidedLabel,
+    FocusVisibleTracker,
     Glyph,
     HistoryEntry as HistoryEntry,
     HistoryRow,
@@ -147,6 +148,7 @@ class DesktopView(QWidget):
         self.setAccessibleName("Friday")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._focus_visible_tracker = FocusVisibleTracker(self)
         self._theme = "dark"
         self._zoom_factor = 1.0
         self._reduced_motion = False
@@ -1304,7 +1306,7 @@ class DesktopView(QWidget):
         if self._pages.currentWidget() is not page:
             self._pages.setCurrentWidget(page)
         self._history_button.setChecked(page is self._history_page)
-        self._new_button.setVisible(page is not self._welcome)
+        self._new_button.setVisible(page is self._timeline)
 
     def _sync_turns(self, messages: Sequence[MessageView]) -> None:
         for index, (role, widget) in enumerate(self._turns):
