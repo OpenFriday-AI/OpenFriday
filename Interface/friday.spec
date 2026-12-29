@@ -34,7 +34,7 @@ if REPO_ROOT not in sys.path:
 if SPEC_DIR not in sys.path:
     sys.path.insert(0, SPEC_DIR)
 
-APP_VERSION = os.environ.get('OPENFRIDAY_VERSION', '0.4.1').lstrip('v')
+APP_VERSION = os.environ.get('OPENFRIDAY_VERSION', '0.4.2').lstrip('v')
 
 hidden_imports = [
     'PyQt6',

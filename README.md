@@ -17,7 +17,7 @@
 
 OpenFriday runs entirely on your machine using a compact **~1.3 GB** local multimodal model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). Summon it with a keyboard shortcut (`Meta+Space` on Linux, tray/custom hotkey on macOS/Windows) or switch into **Friday Mode** to talk or type, and watch it plan, execute, and verify desktop tasks — with **zero cloud AI APIs** and **zero telemetry by default** (100% strictly opt-in, client-side PII-redacted).
 
-> **Preview (`v0.4.1`):** OpenFriday currently runs on the stock ~1.3 GB `LFM3-Omni-2B` base checkpoint with live per-tick desktop vision in Friday Mode. Custom desktop computer-use SFT, recurrent-depth reasoning adapters, and native 24 kHz full-duplex voice output are actively training for upcoming releases.
+> **Preview (`v0.4.2`):** OpenFriday currently runs on the stock ~1.3 GB `LFM3-Omni-2B` base checkpoint with live per-tick desktop vision in Friday Mode. Custom desktop computer-use SFT, recurrent-depth reasoning adapters, and native 24 kHz full-duplex voice output are actively training for upcoming releases.
 
 ---
 

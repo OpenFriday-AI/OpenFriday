@@ -1221,7 +1221,7 @@ class FridayRuntimeService:
         self,
         manifest: Any,
         *,
-        current_app_version: str = "0.4.1",
+        current_app_version: str = "0.4.2",
         installed_model_versions: Optional[Dict[str, str]] = None,
         public_key_bytes: Optional[bytes] = None,
         verifier: Optional[Callable[[bytes, bytes, bytes], bool]] = None,

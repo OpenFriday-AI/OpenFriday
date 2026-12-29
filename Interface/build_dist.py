@@ -71,8 +71,8 @@ def build(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Build standalone OpenFriday binary via PyInstaller.")
     parser.add_argument(
         "--version",
-        default=os.environ.get("OPENFRIDAY_VERSION", "0.4.1"),
-        help="Version string embedded in bundle metadata (default: 0.4.1).",
+        default=os.environ.get("OPENFRIDAY_VERSION", "0.4.2"),
+        help="Version string embedded in bundle metadata (default: 0.4.2).",
     )
     parser.add_argument(
         "--check-only",

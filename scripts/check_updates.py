@@ -18,7 +18,7 @@ from friday_harness.updater import ReleaseManifest, check_for_updates, verify_ma
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OpenFriday passive update checker")
     parser.add_argument("--manifest", required=True, help="Path to release manifest JSON file")
-    parser.add_argument("--app-version", default="0.4.1", help="Current installed OpenFriday version")
+    parser.add_argument("--app-version", default="0.4.2", help="Current installed OpenFriday version")
     parser.add_argument("--pubkey-hex", default="", help="Optional Ed25519 public key (hex) for signature check")
     args = parser.parse_args(argv)
 
