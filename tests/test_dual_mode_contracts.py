@@ -187,3 +187,181 @@ def test_service_routes_docked_and_friday_mode_with_direct_plain_text_replies(tm
             svc.shutdown()
 
     asyncio.run(_run())
+
+
+def test_friday_mode_captures_live_frames_and_executes_multi_step_gui_actions_without_approval(tmp_path: Path) -> None:
+    """Friday Mode must capture live frames per tick, preserve the goal, and execute motor tools seamlessly."""
+    import contextlib
+    from PIL import Image
+
+    frame_counter = {"n": 0}
+
+    def _fake_capture() -> dict:
+        frame_counter["n"] += 1
+        img = Image.new("RGB", (640, 360), (frame_counter["n"] * 40 % 255, 80, 120))
+        return {
+            "image": img,
+            "display_id": "primary",
+            "window_id": "win-browser",
+            "app_name": "Firefox",
+            "window_title": "New Tab — Firefox",
+            "dimensions": (1920, 1080),
+            "scale": 1.0,
+            "origin": (0, 0),
+        }
+
+    class _FakeDesktopComputer:
+        def __init__(self) -> None:
+            self.calls: List[dict] = []
+            self.last_policy_ctx: dict = {}
+
+        @contextlib.contextmanager
+        def policy_context(self, **kwargs):
+            self.last_policy_ctx = dict(kwargs.get("context") or {})
+            yield
+
+        def dispatch_tool(self, tool_name: str, **kwargs):
+            self.calls.append({"tool": tool_name, "args": dict(kwargs), "ctx": dict(self.last_policy_ctx)})
+            return {"success": True, "action": tool_name}
+
+    async def _run() -> None:
+        adapter = _RecordingAdapter(
+            responses=[
+                "<tool_call>\n<function=click>\n<parameter=x>500</parameter>\n<parameter=y>250</parameter>\n</function>\n</tool_call>",
+                "<tool_call>\n<function=type_text>\n<parameter=text>cats</parameter>\n</function>\n</tool_call>",
+                "Looking up cats now.",
+            ]
+        )
+        comp = _FakeDesktopComputer()
+        svc = FridayRuntimeService(
+            adapter=adapter,
+            memory_db_path=tmp_path / "mem.db",
+            enable_knowledge_tools=False,
+            enable_mcp=False,
+            computer=comp,
+            frame_capture_fn=_fake_capture,
+        )
+        svc.live_action_loop.post_action_settle_sec = 0.0
+        svc.start()
+        try:
+            await svc.set_ui_mode("friday_mode")
+            res = await svc.submit_text("Can you look for cats?")
+            assert res["status"] == "completed"
+            assert res["text"] == "Looking up cats now."
+            assert len(comp.calls) == 2
+
+            # Tick 1 click was scaled from 0-1000 to physical 1920x1080 and marked already-scaled
+            assert comp.calls[0]["tool"] == "click"
+            assert comp.calls[0]["args"]["x"] == 960
+            assert comp.calls[0]["args"]["y"] == 270
+            assert comp.calls[0]["ctx"].get("coordinates_already_scaled") is True
+
+            # Tick 2 executed type_text cleanly without stalling on an approval card
+            assert comp.calls[1]["tool"] == "type_text"
+            assert comp.calls[1]["args"]["text"] == "cats"
+
+            # Every tick received a live base64 screenshot and preserved the user's goal
+            assert len(adapter.received_inputs) == 3
+            for inp in adapter.received_inputs:
+                assert inp.image_base64 is not None and len(inp.image_base64) > 50
+                assert "Can you look for cats?" in inp.text
+            assert "click(" in adapter.received_inputs[1].text
+            assert "type_text(" in adapter.received_inputs[2].text
+
+            # Task local scope must be revoked after the turn finishes
+            assert res["task_id"] not in svc.policy_broker._task_local_grants
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_default_capture_frame_uses_display_capture_and_physical_dimensions(monkeypatch) -> None:
+    from PIL import Image
+    from friday_harness.display import DisplayController
+    from friday_harness.os_control import OsController
+    from friday_harness.runtime.perception_service import _default_capture_frame
+
+    fake_img = Image.new("RGB", (1024, 576), (10, 20, 30))
+    monkeypatch.setattr(OsController, "is_headless", staticmethod(lambda: False))
+    monkeypatch.setattr(
+        DisplayController,
+        "capture",
+        lambda self, return_format="pil": (
+            fake_img,
+            {"physical_width": 2560, "physical_height": 1440, "scaled_width": 1024, "scaled_height": 576},
+        ),
+    )
+    monkeypatch.setattr(OsController, "get_active_window", lambda self: {"title": "Cats - Firefox"})
+
+    sample = _default_capture_frame()
+    assert sample is not None
+    assert sample["image"] is fake_img
+    assert sample["dimensions"] == (2560, 1440)
+    assert sample["window_title"] == "Cats - Firefox"
+    assert sample["app_name"] == "Firefox"
+
+
+def test_inference_connector_routes_multimodal_images_to_chat_completions() -> None:
+    import base64
+    from friday_bridge.inference_connector import InferenceConnector
+
+    captured: dict = {}
+
+    class _FakeEngine:
+        def generate(self, prompt, **kwargs):
+            captured["prompt"] = prompt
+            captured.update(kwargs)
+            return {"text": "Red", "streamed": True}
+
+    conn = InferenceConnector(preferred_engine="simulation")
+    conn._engine_type = "llamacpp"
+    conn._engine = _FakeEngine()
+    conn._is_loaded = True
+
+    b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+    grammar = build_xml_tool_grammar(FRIDAY_MODE_TOOL_NAMES, allow_thinking=False, require_tool=False)
+    res = conn.generate(
+        prompt="User: Click search",
+        system_prompt=FRIDAY_MODE_SYSTEM_PROMPT,
+        image_base64=b64,
+        grammar=grammar,
+    )
+    assert res["text"] == "Red"
+    assert "messages" in captured
+    user_content = captured["messages"][-1]["content"]
+    assert isinstance(user_content, list)
+    assert user_content[0]["type"] == "image_url"
+    assert user_content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert captured["reasoning_budget"] == 0
+    assert captured["chat_template_kwargs"] == {"enable_thinking": False}
+    assert captured["grammar"] == grammar
+
+
+def test_computer_dispatch_tool_supports_drag_clicks_and_no_double_scaling() -> None:
+    import threading
+    from friday_harness.computer import FridayComputer
+
+    comp = object.__new__(FridayComputer)
+    comp.mouse = MagicMock()
+    comp.display = MagicMock()
+    comp.display.model_to_physical.return_value = (1900, 1000)
+    comp.safety_policy = None
+    comp.human_hook = None
+    comp.tool_registry = None
+    comp._policy_tls = threading.local()
+
+    with comp.policy_context(
+        context={"external_policy_checked": True, "coordinates_already_scaled": True}
+    ):
+        res_click = comp.dispatch_tool("click", x=400, y=300, button="left", clicks=2)
+        assert res_click["success"] is True
+        comp.mouse.click.assert_called_once_with(
+            x=400, y=300, button="left", clicks=2, from_model_coords=False
+        )
+
+        res_drag = comp.dispatch_tool("drag", to_x=500, to_y=400, button="left")
+        assert res_drag["success"] is True
+        comp.mouse.drag.assert_called_once_with(
+            to_x=500, to_y=400, button="left", from_model_coords=False
+        )

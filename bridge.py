@@ -2,7 +2,7 @@
 """
 Friday Bridge Root Entrypoint
 =============================
-Connects the desktop Interface with local Inference engines and wake-word detector.
+Connects the desktop Interface with local Inference engines via the shared runtime CLI.
 """
 from friday_bridge.cli import main
 

@@ -9,9 +9,9 @@
     <key>CFBundleIdentifier</key>
     <string>io.friday.assistant</string>
     <key>CFBundleVersion</key>
-    <string>0.4.0</string>
+    <string>0.4.1</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.0</string>
+    <string>0.4.1</string>
     <key>CFBundleExecutable</key>
     <string>Friday</string>
     <key>CFBundlePackageType</key>
@@ -27,7 +27,7 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>OpenFriday uses the microphone for wake-word detection and voice commands.</string>
+    <string>OpenFriday uses the microphone for live voice mode and voice commands.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>OpenFriday inspects the active screen to assist with visual desktop tasks.</string>
     <key>NSAppleEventsUsageDescription</key>

@@ -1,7 +1,7 @@
 """
 Inference Connector for Friday AI Assistant
 ===========================================
-Connects the Desktop Interface and Wake Word trigger to local Foundation Models:
+Connects the Desktop Interface to local Foundation Models:
 - LiquidAI LFM3-Omni-2B-GGUF (llama.cpp with Vulkan/Metal GPU and CPU offloading)
 - Real-time token streaming with zero memory allocations in the GUI thread
 """
@@ -112,7 +112,8 @@ class InferenceConnector:
         self,
         prompt: str,
         system_prompt: Optional[str] = None,
-        screen_metadata: Optional[Dict[str, int]] = None
+        screen_metadata: Optional[Dict[str, int]] = None,
+        allow_thinking: Optional[bool] = None,
     ) -> str:
         """Builds a compact ChatML prompt with optional screen coordinate metadata."""
         if "<|im_start|>" in prompt:
@@ -133,10 +134,11 @@ class InferenceConnector:
             else:
                 sys_text = get_compact_system_prompt(screen_ctx)
 
+        thinking = is_thinking_enabled() if allow_thinking is None else bool(allow_thinking)
         return (
             f"<|im_start|>system\n{sys_text}<|im_end|>\n"
             f"<|im_start|>user\n{prompt}<|im_end|>\n"
-            f"{assistant_prefix(is_thinking_enabled())}"
+            f"{assistant_prefix(thinking)}"
         )
 
     def warmup(self) -> None:
@@ -181,13 +183,27 @@ class InferenceConnector:
 
         # Dispatch to llama.cpp or simulated inference backend:
         if self._engine_type == "llamacpp" and self._engine:
+            grammar_forbids_thinking = bool(grammar and "thought-prefix" not in grammar)
+            allow_thinking = False if grammar_forbids_thinking else is_thinking_enabled()
             formatted_prompt = self._build_chatml_prompt(
                 prompt=effective_prompt,
                 system_prompt=system_prompt,
-                screen_metadata=screen_metadata
+                screen_metadata=screen_metadata,
+                allow_thinking=allow_thinking,
             )
             tmp_img_path = image_path
             created_tmp_img = False
+            resolved_img_b64 = image_base64
+            img_mime = "image/jpeg"
+            if not resolved_img_b64 and tmp_img_path and os.path.exists(tmp_img_path):
+                try:
+                    import base64
+                    if str(tmp_img_path).lower().endswith(".png"):
+                        img_mime = "image/png"
+                    with open(tmp_img_path, "rb") as f:
+                        resolved_img_b64 = base64.b64encode(f.read()).decode("utf-8")
+                except Exception:
+                    resolved_img_b64 = None
             if not tmp_img_path and image_base64:
                 try:
                     import base64
@@ -205,6 +221,43 @@ class InferenceConnector:
             # Only pass audio_path to llama-mtmd-cli if prompt was empty or could not be transcribed.
             effective_audio = audio_path if (not prompt or not prompt.strip()) else None
 
+            # Modern llama-server (libmtmd) consumes multimodal images via /v1/chat/completions
+            # with image_url parts (its /completion endpoint ignores legacy image_data).
+            extra_kwargs: Dict[str, Any] = {}
+            if resolved_img_b64 and not effective_audio:
+                sys_text = system_prompt or self.system_prompt
+                if screen_metadata:
+                    sw = screen_metadata.get("scaled_width", 1024)
+                    sh = screen_metadata.get("scaled_height", 576)
+                    pw = screen_metadata.get("physical_width", 1920)
+                    ph = screen_metadata.get("physical_height", 1080)
+                    screen_ctx = (
+                        f"Active Screen Canvas: {sw}x{sh} (downsampled from {pw}x{ph}). "
+                        f"Predict click(x, y) coordinates within [0..{sw}, 0..{sh}]."
+                    )
+                    sys_text = f"{sys_text}\n\n{screen_ctx}" if system_prompt else get_compact_system_prompt(screen_ctx)
+                messages = []
+                if sys_text:
+                    messages.append({"role": "system", "content": sys_text})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:{img_mime};base64,{resolved_img_b64}"}},
+                            {
+                                "type": "text",
+                                "text": effective_prompt or "Continue observing or acting on the current screen.",
+                            },
+                        ],
+                    }
+                )
+                extra_kwargs["messages"] = messages
+                extra_kwargs["cache_prompt"] = True
+                extra_kwargs["stop"] = ["<|im_end|>", "<|endoftext|>"]
+                if not allow_thinking:
+                    extra_kwargs["reasoning_budget"] = 0
+                    extra_kwargs["chat_template_kwargs"] = {"enable_thinking": False}
+
             try:
                 res = self._engine.generate(
                     prompt=formatted_prompt,
@@ -216,6 +269,7 @@ class InferenceConnector:
                     abort_event=abort_event,
                     json_schema=json_schema,
                     grammar=grammar,
+                    **extra_kwargs,
                 )
             finally:
                 if created_tmp_img and tmp_img_path and os.path.exists(tmp_img_path):

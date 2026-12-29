@@ -598,6 +598,9 @@ class LlamaCppInferenceEngine:
         stream: bool = True,
         json_schema: Optional[Dict[str, Any]] = None,
         grammar: Optional[str] = None,
+        cache_prompt: Optional[bool] = None,
+        reasoning_budget: Optional[int] = None,
+        chat_template_kwargs: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Build JSON request payload for llama-server /v1/chat/completions endpoint."""
         payload: Dict[str, Any] = {
@@ -609,6 +612,12 @@ class LlamaCppInferenceEngine:
         }
         if stop is not None:
             payload["stop"] = stop
+        if cache_prompt is not None:
+            payload["cache_prompt"] = bool(cache_prompt)
+        if reasoning_budget is not None:
+            payload["reasoning_budget"] = int(reasoning_budget)
+        if chat_template_kwargs is not None:
+            payload["chat_template_kwargs"] = dict(chat_template_kwargs)
         if json_schema is not None:
             payload["response_format"] = {
                 "type": "json_object",
@@ -697,6 +706,9 @@ class LlamaCppInferenceEngine:
                 stream=True,
                 json_schema=json_schema,
                 grammar=grammar,
+                cache_prompt=kwargs.get("cache_prompt"),
+                reasoning_budget=kwargs.get("reasoning_budget"),
+                chat_template_kwargs=kwargs.get("chat_template_kwargs"),
             )
             req = urllib.request.Request(
                 f"{self.server_url}/v1/chat/completions",

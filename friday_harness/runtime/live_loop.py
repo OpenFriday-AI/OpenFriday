@@ -18,13 +18,15 @@ Runs in a completely isolated rolling context (`LiveMotorContextBuilder`) with:
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import io
 import logging
 import re
 import time
 from collections import deque
 from dataclasses import asdict, is_dataclass
-from typing import Any, Callable, Deque, Dict, List, Optional, Sequence
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 from friday_bridge.omni_adapter import OmniChunk
 from friday_harness.safety import redact_secrets
@@ -61,6 +63,34 @@ def _format_action_brief(call: ParsedToolCall, ok: bool, detail: str = "") -> st
     return f"{call.tool}({args_str}) -> {status}"
 
 
+def _encode_frame_image_base64(image: Any, max_dimension: int = 1024) -> Optional[str]:
+    """Encode a volatile PIL Image or JPEG/PNG bytes frame to base64 JPEG for vision inference."""
+    if image is None:
+        return None
+    if isinstance(image, (bytes, bytearray)):
+        return base64.b64encode(bytes(image)).decode("ascii")
+    if hasattr(image, "save"):
+        try:
+            work = image
+            if getattr(work, "mode", None) != "RGB" and hasattr(work, "convert"):
+                work = work.convert("RGB")
+            size = getattr(work, "size", None)
+            if isinstance(size, (tuple, list)) and len(size) == 2:
+                w, h = int(size[0]), int(size[1])
+                longest = max(w, h)
+                if longest > max_dimension and longest > 0:
+                    scale = max_dimension / float(longest)
+                    nw = max(2, int(round(w * scale)) & ~1)
+                    nh = max(2, int(round(h * scale)) & ~1)
+                    work = work.resize((nw, nh))
+            buf = io.BytesIO()
+            work.save(buf, format="JPEG", quality=82)
+            return base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            logger.debug("Failed to encode live frame to base64", exc_info=True)
+    return None
+
+
 class LiveActionLoop:
     """
     Isolated sensory-motor action loop for Friday Mode (`friday_mode`).
@@ -71,7 +101,7 @@ class LiveActionLoop:
     DEFAULT_MAX_TICKS = 8
     DEFAULT_MAX_RETRIES = 2
     DEFAULT_DEADLINE_SEC = 120.0
-    DEFAULT_MAX_NEW_TOKENS = 96
+    DEFAULT_MAX_NEW_TOKENS = 192
 
     def __init__(
         self,
@@ -79,19 +109,51 @@ class LiveActionLoop:
         runtime: FridayRuntime,
         context_builder: LiveMotorContextBuilder,
         tool_executor: ToolExecutor,
+        perception: Optional[Any] = None,
         max_ticks: int = DEFAULT_MAX_TICKS,
         max_retries: int = DEFAULT_MAX_RETRIES,
         deadline_sec: float = DEFAULT_DEADLINE_SEC,
+        post_action_settle_sec: float = 0.18,
         persist_episodic_outcomes: bool = True,
     ) -> None:
         self.runtime = runtime
         self.context_builder = context_builder
         self.tool_executor = tool_executor
+        self.perception = perception
         self.max_ticks = max(1, int(max_ticks))
         self.max_retries = max(0, int(max_retries))
         self.deadline_sec = max(1.0, float(deadline_sec))
+        self.post_action_settle_sec = max(0.0, float(post_action_settle_sec))
         self.persist_episodic_outcomes = bool(persist_episodic_outcomes)
         self._recent_actions: Deque[str] = deque(maxlen=max(1, context_builder.max_recent_actions))
+
+    async def _acquire_tick_image(
+        self,
+        *,
+        tick_idx: int,
+        explicit_path: Optional[str],
+        explicit_b64: Optional[str],
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Capture/bind a fresh desktop frame and return `(image_path, image_base64)` for this tick."""
+        if tick_idx == 1 and (explicit_path or explicit_b64):
+            return explicit_path, explicit_b64
+        if self.perception is None:
+            return None, None
+        try:
+            if tick_idx > 1:
+                if self.post_action_settle_sec > 0:
+                    await asyncio.sleep(self.post_action_settle_sec)
+                await self.perception.capture_once(force=True)
+            else:
+                env = self.runtime.state.environment
+                if not env.coordinates_valid or self.perception.buffer.latest() is None:
+                    await self.perception.capture_once(force=True)
+            buffered = self.perception.buffer.latest()
+            if buffered is not None and buffered.image is not None:
+                return None, _encode_frame_image_base64(buffered.image)
+        except Exception:
+            logger.debug("LiveActionLoop tick %d frame acquisition failed", tick_idx, exc_info=True)
+        return None, None
 
     def reset_session(self) -> None:
         """Clear rolling motor state when entering a fresh Friday Mode session."""
@@ -165,17 +227,30 @@ class LiveActionLoop:
                 status = "cancelled"
                 break
 
+            tick_img_path, tick_img_b64 = await self._acquire_tick_image(
+                tick_idx=tick_idx,
+                explicit_path=image_path,
+                explicit_b64=image_base64,
+            )
             frame = self.runtime.state.environment
             user_speaking = bool(self.runtime.state.user.speaking)
+            logger.info(
+                "FridayMode tick=%d task=%s frame=%s coords_valid=%s has_image=%s",
+                tick_idx,
+                task_id,
+                frame.frame_id or "none",
+                frame.coordinates_valid,
+                bool(tick_img_b64 or tick_img_path),
+            )
             inputs = self.context_builder.build(
-                text=text if tick_idx == 1 else "",
+                text=text,
                 recent_actions=list(self._recent_actions),
                 frame=frame,
                 user_speaking=user_speaking,
                 audio_16k_pcm=audio_16k_pcm if tick_idx == 1 else None,
                 audio_path=audio_path if tick_idx == 1 else None,
-                image_path=image_path if tick_idx == 1 else None,
-                image_base64=image_base64 if tick_idx == 1 else None,
+                image_path=tick_img_path,
+                image_base64=tick_img_b64,
                 max_new_tokens=min(max(32, int(max_new_tokens)), 256),
                 request_speech_out=effective_speech_out,
                 metadata={**last_meta, "tick": tick_idx, "ui_mode": "friday_mode"},
@@ -261,6 +336,12 @@ class LiveActionLoop:
             # in Text Mode it renders straight into stacked dark OLED bubbles.
             if not parsed_calls:
                 final_text = raw_output.strip()
+                logger.info(
+                    "FridayMode tick=%d task=%s reply=%r",
+                    tick_idx,
+                    task_id,
+                    final_text[:160],
+                )
                 if final_text:
                     resp_payload = {
                         "task_id": task_id,
@@ -289,6 +370,7 @@ class LiveActionLoop:
                     delay = min(max(0.0, float(seconds)), 1.0)
                 except (TypeError, ValueError):
                     delay = 0.25
+                logger.info("FridayMode tick=%d task=%s tool=wait seconds=%.2f", tick_idx, task_id, delay)
                 self._recent_actions.append(_format_action_brief(call, True))
                 if delay > 0:
                     await asyncio.sleep(delay)
@@ -353,6 +435,14 @@ class LiveActionLoop:
                 all_tool_results.append(hl_res)
                 self._recent_actions.append(_format_action_brief(call, True))
                 final_text = payload["label"] or f"Highlighted ({payload['x']}, {payload['y']})."
+                logger.info(
+                    "FridayMode tick=%d task=%s tool=highlight x=%s y=%s label=%r",
+                    tick_idx,
+                    task_id,
+                    payload["x"],
+                    payload["y"],
+                    payload["label"],
+                )
                 break
 
             # Execute motor tool through shared PolicyBroker + ToolExecutor
@@ -363,6 +453,14 @@ class LiveActionLoop:
                 args=bound_args,
             )
             exec_res = await self.tool_executor.execute(proposal)
+            logger.info(
+                "FridayMode tick=%d tool=%s args=%s ok=%s err=%s",
+                tick_idx,
+                call.tool,
+                call.args,
+                exec_res.success,
+                exec_res.error or ("" if exec_res.decision.allowed else exec_res.decision.reason),
+            )
             step_rec.tool_results.append(exec_res)
             all_tool_results.append(exec_res)
             self._recent_actions.append(

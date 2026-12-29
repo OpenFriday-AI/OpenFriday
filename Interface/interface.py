@@ -12,6 +12,8 @@ Desktop AI assistant interface:
 """
 
 import argparse
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import sys
 from pathlib import Path
@@ -95,8 +97,41 @@ def _activate_existing(args) -> bool:
     return True
 
 
+def _configure_logging() -> None:
+    """Configure runtime logging to stderr (captured by journald) and optional rotating state log."""
+    root_logger = logging.getLogger()
+    if root_logger.handlers:
+        return
+    level_name = str(os.environ.get("FRIDAY_LOG_LEVEL") or "INFO").strip().upper()
+    level = getattr(logging, level_name, logging.INFO)
+    fmt = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    root_logger.setLevel(level)
+    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler.setFormatter(fmt)
+    root_logger.addHandler(stderr_handler)
+
+    try:
+        from friday_ui.core.xdg import XDGPaths
+
+        log_path = XDGPaths.log_file()
+        file_handler = RotatingFileHandler(
+            str(log_path),
+            maxBytes=5 * 1024 * 1024,
+            backupCount=2,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(fmt)
+        root_logger.addHandler(file_handler)
+    except Exception:
+        pass
+
+
 def main():
     args = parse_args()
+    _configure_logging()
 
     if QT_BINDING is None:
         print("\n" + "=" * 60)

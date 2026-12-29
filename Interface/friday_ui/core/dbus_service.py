@@ -170,7 +170,7 @@ if DBUS_AVAILABLE:
 def setup_local_socket_server(window, socket_name: str = "friday_assistant_ipc"):
     """
     Sets up QLocalServer on 'friday_assistant_ipc' (or custom socket_name)
-    for fast bridge, wake-word, typed AGENT_EVENT, CANCEL, and async HITL
+    for fast bridge, typed AGENT_EVENT, CANCEL, and async HITL
     CONFIRM_REQUEST control.
     """
     if not NETWORK_AVAILABLE:

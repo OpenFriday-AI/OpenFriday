@@ -2263,6 +2263,22 @@ class ActionHudOverlay(QWidget):
             )
             return True
 
+        if ev_type == "hud_highlight":
+            pt = self._extract_point_from_mapping(payload)
+            if pt is None:
+                return False
+            label = str(payload.get("label") or "").strip() or "Look here"
+            self.show_action_feedback(
+                action="highlight",
+                agent=agent or "Friday",
+                label=label,
+                point=pt,
+                show_aim=True,
+                is_model_coords=False,
+                auto_hide_ms=3200,
+            )
+            return True
+
         if ev_type == "task_finished":
             self.hide_hud()
             return True

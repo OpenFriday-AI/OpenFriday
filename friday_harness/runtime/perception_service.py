@@ -51,22 +51,46 @@ def _default_capture_frame() -> Optional[Dict[str, Any]]:
         from friday_harness.display import DisplayController
 
         dc = DisplayController()
-        img = dc.capture_screen()
+        img, meta = dc.capture(return_format="pil")
         if img is None:
             return None
-        w, h = getattr(img, "size", (1920, 1080))
+        meta_dict = meta if isinstance(meta, dict) else {}
+        phys_w = int(meta_dict.get("physical_width") or 0)
+        phys_h = int(meta_dict.get("physical_height") or 0)
+        if phys_w <= 0 or phys_h <= 0:
+            phys_w, phys_h = getattr(dc, "physical_resolution", getattr(img, "size", (1920, 1080)))
+
+        window_title = ""
+        app_name = ""
+        try:
+            win_info = OsController().get_active_window()
+            if isinstance(win_info, dict):
+                raw_title = str(win_info.get("title") or "").strip()
+                if raw_title and raw_title.lower() != "unknown" and "friday" not in raw_title.lower():
+                    window_title = raw_title
+                    # Best-effort app name from trailing " - App" / " — App" segment
+                    for sep in (" — ", " - ", " – "):
+                        if sep in raw_title:
+                            app_name = raw_title.rsplit(sep, 1)[-1].strip()
+                            break
+                    if not app_name:
+                        app_name = raw_title[:48]
+        except Exception:
+            logger.debug("Active window lookup failed during frame capture", exc_info=True)
+
         return {
             "image": img,
             "display_id": "primary",
             "window_id": "",
-            "app_name": "",
-            "window_title": "",
-            "dimensions": (int(w), int(h)),
+            "app_name": app_name,
+            "window_title": window_title,
+            "dimensions": (int(phys_w), int(phys_h)),
             "scale": float(getattr(dc, "scale_factor", 1.0) or 1.0),
             "origin": (0, 0),
             "cursor_pos": None,
         }
     except Exception:
+        logger.debug("Default frame capture failed", exc_info=True)
         return None
 
 
@@ -181,7 +205,8 @@ class PerceptionService:
         """
         # Detect active window/focus change before ingesting
         win_key = (str(window_id or ""), str(app_name or ""), str(window_title or ""))
-        if self._last_window_key != ("", "", "") and win_key != self._last_window_key:
+        window_changed = self._last_window_key != ("", "", "") and win_key != self._last_window_key
+        if window_changed:
             await self.on_window_changed(
                 window_id=win_key[0],
                 app_name=win_key[1],
@@ -200,7 +225,7 @@ class PerceptionService:
             scale=scale,
             origin=origin,
             cursor_pos=cursor_pos,
-            force=force,
+            force=bool(force or window_changed),
             monotonic_ns=monotonic_ns,
         )
         if binding is None:

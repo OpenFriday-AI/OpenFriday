@@ -25,15 +25,15 @@ The launcher also accepts `--query-input`, `--listen`, `--toggle`, and `--wave 1
 | Settings | Change the theme, target highlights, and reduced motion |
 | Close / tray or launcher | Hide the sidebar and restore the conversation |
 
-Right-click the sidebar for window controls, including floating mode and collapsing to a pill. The pill retains the four existing wave styles. The menu also controls spoken replies and their language when a system speech engine is available. Long-running local tasks can pause at the next checkpoint, resume, or stop. When a tool requires approval, the inline card shows the proposed action and arguments.
+Right-click the sidebar for window controls, including floating mode and collapsing to a pill. Switch to **Friday Mode** from the header for a detached, hands-free floating synth-wave orb with live screen perception, anchored non-flickering OLED answer bubbles, auto-hiding HUD target highlights, and continuous listening that automatically re-arms after replies or silence until you explicitly pause. The menu also controls spoken replies and their language when a system speech engine is available. Long-running local tasks can pause at the next checkpoint, resume, or stop. When a tool requires approval, the inline card shows the proposed action and arguments.
 
 ## Local data
 
-Recent visible conversation turns and outcomes are saved locally in `$XDG_STATE_HOME/friday/conversations.json` (default `~/.local/state/friday/conversations.json`). The history file excludes raw tool traces, screen images, and selected attachment paths. Screen sharing is enabled for one submission at a time. Attachments are read locally in a worker. Images require a vision-capable local model. PDF text extraction requires Poppler's `pdftotext`.
+Recent visible conversation turns and outcomes are saved locally in `$XDG_STATE_HOME/friday/conversations.json` (default `~/.local/state/friday/conversations.json`), and rotating runtime logs are written to `$XDG_STATE_HOME/friday/logs/friday.log`. The history file excludes raw tool traces, screen images, and selected attachment paths. In Docked Mode, screen sharing is enabled per submission (or via always-on screen context); in Friday Mode, live screen frames are captured per tick in volatile RAM only. Attachments are read locally in a worker. Images require a vision-capable local model. PDF text extraction requires Poppler's `pdftotext`.
 
 ## Implementation
 
-- `friday_ui/ui/desktop_view.py`, `desktop_components.py`, and `desktop_theme.py` implement the native view and visual states.
+- `friday_ui/ui/desktop_view.py`, `desktop_components.py`, `desktop_theme.py`, `friday_mode.py`, and `action_hud.py` implement the native Docked sidebar, Detached Friday Mode orb/pill, and click-through HUD overlay.
 - `friday_ui/ui/desktop_window.py` owns conversations, binds the view to the shared task controller, and manages the window lifecycle.
 - `friday_ui/core/workers.py`, `execution_control.py`, and `request_context.py` handle local inference, tools, media, and cooperative execution control.
 - `friday_ui/core/dbus_service.py` and `friday_ui/ui/tray.py` provide desktop activation and background controls.

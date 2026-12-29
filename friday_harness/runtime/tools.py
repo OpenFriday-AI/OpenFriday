@@ -386,6 +386,7 @@ class ToolExecutor:
             return await asyncio.to_thread(self.registry.execute_registered, proposal.tool, dict(proposal.args))
 
         exec_args = dict(proposal.args or {})
+        coords_scaled = False
         if proposal.tool in COORDINATE_GUI_TOOLS:
             for meta_key in _GUI_METADATA_ARGS:
                 exec_args.pop(meta_key, None)
@@ -397,11 +398,13 @@ class ToolExecutor:
                     env.dimensions,
                     env.origin,
                 )
+                coords_scaled = True
 
         comp = self.computer
         policy_ctx: Dict[str, Any] = {
             "external_policy_checked": True,
             "task_id": proposal.task_id,
+            "coordinates_already_scaled": coords_scaled,
         }
         if self.sandbox_config is not None:
             policy_ctx["sandbox_config"] = self.sandbox_config

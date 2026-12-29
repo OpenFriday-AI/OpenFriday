@@ -7,7 +7,7 @@
 [![CI](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 ![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-2f81f7)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 [Quick Start](#quick-start) · [What It Can Do](#what-can-it-do) · [CLI Usage](#cli--headless-usage) · [How It Works](#how-it-works) · [Troubleshooting](#troubleshooting) · [Contributing](#contributing--testing)
 
@@ -15,15 +15,15 @@
 
 ---
 
-OpenFriday runs entirely on your machine using a compact **~1.3 GB** local multimodal model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). Summon it by voice (*"Hey Friday"*) or keyboard shortcut to open a sleek dark sidebar, give a command by speech or text, and watch it plan, execute, and verify desktop tasks — with **zero cloud AI APIs** and **zero telemetry by default** (100% strictly opt-in, client-side PII-redacted).
+OpenFriday runs entirely on your machine using a compact **~1.3 GB** local multimodal model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). Summon it with a keyboard shortcut (`Meta+Space` on Linux, tray/custom hotkey on macOS/Windows) or switch into **Friday Mode** to talk or type, and watch it plan, execute, and verify desktop tasks — with **zero cloud AI APIs** and **zero telemetry by default** (100% strictly opt-in, client-side PII-redacted).
 
-> **Early Preview (`v0.2`):** OpenFriday currently runs on the stock ~1.3 GB `LFM3-Omni-2B` base checkpoint. Custom desktop tool-use SFT, recurrent-depth reasoning adapters, and full-duplex streaming perception are actively training for `v0.3`.
+> **Preview (`v0.4.1`):** OpenFriday currently runs on the stock ~1.3 GB `LFM3-Omni-2B` base checkpoint with live per-tick desktop vision in Friday Mode. Custom desktop computer-use SFT, recurrent-depth reasoning adapters, and native 24 kHz full-duplex voice output are actively training for upcoming releases.
 
 ---
 
 ## Why OpenFriday?
 
-- **100% Local & Private** — Inference, wake-word detection, Whisper speech-to-text, and tool execution stay on your hardware. No API keys, no subscriptions, no data leaving your machine.
+- **100% Local & Private** — Inference, live voice capture/barge-in, Whisper speech-to-text, and tool execution stay on your hardware. No API keys, no subscriptions, no data leaving your machine.
 - **Lightweight (~1.3 GB Model)** — Runs smoothly on everyday laptops and desktops using **CUDA**, **Vulkan**, **Apple Metal**, or multi-threaded **CPU** (AVX2 / NEON).
 - **Safe by Default** — Risky or destructive actions (deleting files, emptying trash, sending messages, running sensitive shell commands) pause and ask for your explicit **Approve / Deny** confirmation. A one-click **Stop** button cancels any run immediately.
 - **Transparent Execution** — Watch the live step-by-step plan, active phase, and on-screen action highlights as tasks execute and verify results.
@@ -92,11 +92,7 @@ Activate the virtual environment first (`source .venv/bin/activate` on Linux/mac
 python3 bridge.py
 
 # Check UI, audio, and local inference connectivity
-python3 bridge.py --status
-
-# Test your microphone or enroll a custom wake-word profile
-python3 bridge.py --test-mic
-python3 bridge.py --enroll "Hey Friday"
+python3 bridge.py --diagnostics
 
 # Run a single command directly from the terminal
 python3 bridge.py --prompt "Organize my Downloads folder by file type"
@@ -131,7 +127,7 @@ python3 scripts/download_models.py
 Docked Mode (Agent) / Friday Mode (Live Motor) / CLI  ──►  RuntimeBridge  ──►  FridayRuntimeService (System 0: EventBus · PolicyBroker · Perception · Audio)  ──►  TurnRunner / LiveActionLoop  ──►  Core Tools / MCP / OS Sandbox
 ```
 
-1. **Shared System-0 Runtime, Isolated Mode Contexts** — Both **Docked Mode** (`docked`, right-edge sidebar) and **Friday Mode** (`friday_mode`, detached Skydive-style floating orb/pill) share one deterministic `FridayRuntimeService` (`OmniAdapter`, `MemoryCore`, `PolicyBroker`, `PerceptionService`, `AudioService`), while running **two completely separate model contexts and toolsets**: **Docked Mode** is a persistent `<think>`-enabled agent/orchestrator (Core-24 + Knowledge + MCP), whereas **Friday Mode** opens a fresh, rolling live-stream context with zero `<think>`, 7 pure desktop tools (`click`, `drag`, `scroll`, `type_text`, `press_key`, `highlight`, `wait`), and direct plain-text replies routed by Settings to native 24 kHz Omni voice or stacked dark OLED bubbles.
+1. **Shared System-0 Runtime, Isolated Mode Contexts** — Both **Docked Mode** (`docked`, right-edge sidebar) and **Friday Mode** (`friday_mode`, detached Skydive-style floating orb/pill) share one deterministic `FridayRuntimeService` (`OmniAdapter`, `MemoryCore`, `PolicyBroker`, `PerceptionService`, `AudioService`), while running **two completely separate model contexts and toolsets**: **Docked Mode** is a persistent `<think>`-enabled agent/orchestrator (Core-24 + Knowledge + MCP), whereas **Friday Mode** opens a fresh, rolling live-stream context with zero `<think>`, per-tick live desktop screenshots via `/v1/chat/completions`, continuous hands-free voice listening, 7 pure desktop tools (`click`, `drag`, `scroll`, `type_text`, `press_key`, `highlight`, `wait`), and direct plain-text replies routed by Settings to voice or anchored dark OLED bubbles.
 2. **Execute with Guardrails** — Runs the 24 core local primitives, knowledge tools (`memory_search`, `web_search`, `fetch_page`, `local_doc_search`), and dynamically connected MCP servers under fail-closed `PolicyBroker` + OS sandboxing (`bwrap` / `sandbox-exec`), pausing for your single-authority **Approve / Deny** decision on mutating or external actions.
 3. **Verify & Remember** — Checks real outputs (files on disk, exit codes, coordinate-bound screen state) before reporting completion, and stores redacted episodic outcomes in local SQLite WAL + FTS5 memory.
 
@@ -175,7 +171,7 @@ For deep architecture notes and benchmark results, see [`friday_harness/README.m
 
 | Trigger | Action |
 | :--- | :--- |
-| **"Hey Friday"** or **`Meta+Space`** *(Linux default)* | Show / hide OpenFriday *(use tray or custom hotkey on macOS/Windows)* |
+| **`Meta+Space`** *(Linux default)* | Show / hide OpenFriday *(use tray or custom hotkey on macOS/Windows)* |
 | **`Space`** or **Mic button** | Start / stop listening |
 | **`T`** | Focus the text input bar |
 | **`Enter`** | Send typed command |
@@ -190,9 +186,10 @@ For deep architecture notes and benchmark results, see [`friday_harness/README.m
 <details>
 <summary><strong>Common Setup Issues (Mic, Permissions, Downloads)</strong></summary>
 
-- **Microphone not detected / wake word not firing:** Run `python3 bridge.py --test-mic` to verify audio input devices, or re-enroll with `python3 bridge.py --enroll "Hey Friday"`.
+- **Microphone not detected in Friday Mode:** Verify your OS audio input device is selected and `sounddevice`/PortAudio is installed, then inspect audio status with `python3 bridge.py --diagnostics`.
 - **macOS GUI automation or screen capture blocked:** Enable **Accessibility**, **Screen Recording**, and **Microphone** for OpenFriday (or your terminal) in *System Settings → Privacy & Security*.
-- **Linux Wayland input permissions:** GUI input automation on Wayland may require membership in the `input` group (or `ydotool` / `/dev/uinput` access).
+- **Linux Wayland input permissions:** Native Wayland mouse and keyboard injection uses `/dev/uinput` directly (zero extra Python packages required) and requires membership in the `input` group (or write access to `/dev/uinput`).
+- **Runtime logs:** Desktop runtime and Friday Mode tick logs are written to `$XDG_STATE_HOME/friday/logs/friday.log` (default `~/.local/state/friday/logs/friday.log`) as well as stderr/journald. Set `FRIDAY_LOG_LEVEL=DEBUG` for verbose diagnostics.
 - **Interrupted model or `llama-server` download:** Both `scripts/download_models.py` and `scripts/install_llama_cpp.py` are idempotent and resumable — run with `--dry-run` first to inspect state, then re-run to resume.
 
 </details>
@@ -211,4 +208,4 @@ flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
 
 ## License
 
-Licensed under the [MIT License](LICENSE). Model weights follow the [LiquidAI Community License](https://huggingface.co/LiquidAI/LFM3-Omni-2B).
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`). Model weights follow the [LiquidAI Community License](https://huggingface.co/LiquidAI/LFM3-Omni-2B).

@@ -13,10 +13,11 @@ friday_harness/
 ├── runtime/
 │   ├── service.py            # FridayRuntimeService: dedicated asyncio loop, scheduler pump, approvals, diagnostics
 │   ├── runtime.py            # FridayRuntime: EventBus, WorldStateReducer, AttentionEngine, PriorityScheduler
-│   ├── context.py            # ContextBuilder: 32K ContextBudget, tool schemas, untrusted memory & frame binding
-│   ├── tools.py              # ToolExecutor: XML/JSON tool parser, schema validation, PolicyBroker & outcome verification
+│   ├── context.py            # ContextBuilder & LiveMotorContextBuilder: 32K / rolling contexts & frame binding
+│   ├── live_loop.py          # LiveActionLoop: Friday Mode per-tick live vision, 7 desktop tools & HUD highlights
+│   ├── tools.py              # ToolExecutor: XML/JSON tool parser, 0-1000 scaling, PolicyBroker & outcome verification
 │   ├── turns.py              # TurnRunner: bounded multi-step tool loop (max 20 steps, 2 retries) & episodic summaries
-│   ├── perception_service.py # PerceptionService: consent-gated <=2 FPS screen buffer, exclusions & accessibility
+│   ├── perception_service.py # PerceptionService: physical desktop frame capture, <=2 FPS buffer, exclusions & accessibility
 │   ├── policy.py             # 5-tier fail-closed PolicyBroker, state-bound ApprovalGrants & exclusive GuiLease
 │   ├── memory.py             # MemoryCore (SQLite WAL + FTS5) + volatile RAM SensoryRingBuffer
 │   ├── scheduler.py          # Deterministic AttentionEngine & PriorityScheduler (<100 ms emergency stop)

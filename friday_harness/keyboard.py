@@ -5,11 +5,18 @@ Cross-platform keyboard input simulation with fast clipboard-assisted typing,
 native Wayland Linux uinput keystroke injection, and cross-OS modifier normalization.
 """
 
+import atexit
 import os
+import struct
 import time
 import platform
 import subprocess
 from typing import Optional, Dict, Tuple, List, Any
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 try:
     import pyautogui
@@ -21,10 +28,91 @@ try:
     from evdev import UInput, ecodes
     HAS_EVDEV = True
 except Exception:
+    evdev = None
+    UInput = None
+    ecodes = None
     HAS_EVDEV = False
 
 from .clipboard import ClipboardController
 from .safety import SafetyPolicy
+
+# Linux input-event-codes & uinput ioctl constants (stdlib-only Wayland keyboard fallback)
+_EV_SYN = 0x00
+_SYN_REPORT = 0x00
+_EV_KEY = 0x01
+_UINPUT_BASE = ord("U")
+_UI_DEV_CREATE = (_UINPUT_BASE << 8) | 1
+_UI_DEV_DESTROY = (_UINPUT_BASE << 8) | 2
+_UI_DEV_SETUP = (1 << 30) | (92 << 16) | (_UINPUT_BASE << 8) | 3
+_UI_SET_EVBIT = (1 << 30) | (4 << 16) | (_UINPUT_BASE << 8) | 100
+_UI_SET_KEYBIT = (1 << 30) | (4 << 16) | (_UINPUT_BASE << 8) | 101
+
+# Standard Linux input-event-codes.h KEY_* values (ABI-stable across all Linux kernels)
+_LINUX_KEY_CODES: Dict[str, int] = {
+    "ESC": 1, "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
+    "MINUS": 12, "EQUAL": 13, "BACKSPACE": 14, "TAB": 15,
+    "Q": 16, "W": 17, "E": 18, "R": 19, "T": 20, "Y": 21, "U": 22, "I": 23, "O": 24, "P": 25,
+    "LEFTBRACE": 26, "RIGHTBRACE": 27, "ENTER": 28, "LEFTCTRL": 29,
+    "A": 30, "S": 31, "D": 32, "F": 33, "G": 34, "H": 35, "J": 36, "K": 37, "L": 38,
+    "SEMICOLON": 39, "APOSTROPHE": 40, "GRAVE": 41, "LEFTSHIFT": 42, "BACKSLASH": 43,
+    "Z": 44, "X": 45, "C": 46, "V": 47, "B": 48, "N": 49, "M": 50,
+    "COMMA": 51, "DOT": 52, "SLASH": 53, "RIGHTSHIFT": 54, "LEFTALT": 56, "SPACE": 57,
+    "CAPSLOCK": 58,
+    "F1": 59, "F2": 60, "F3": 61, "F4": 62, "F5": 63, "F6": 64, "F7": 65, "F8": 66, "F9": 67, "F10": 68,
+    "F11": 87, "F12": 88,
+    "HOME": 102, "UP": 103, "PAGEUP": 104, "LEFT": 105, "RIGHT": 106,
+    "END": 107, "DOWN": 108, "PAGEDOWN": 109, "INSERT": 110, "DELETE": 111,
+    "LEFTMETA": 125, "RIGHTMETA": 126,
+}
+
+
+class _NativeUInputKeyboard:
+    """Zero-dependency Linux /dev/uinput virtual keyboard for Wayland."""
+
+    def __init__(self, name: str = "Friday-Keyboard") -> None:
+        if fcntl is None:
+            raise RuntimeError("fcntl unavailable")
+        self._fd: Optional[int] = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(self._fd, _UI_SET_EVBIT, _EV_SYN)
+            fcntl.ioctl(self._fd, _UI_SET_EVBIT, _EV_KEY)
+            for key_code in range(1, 248):
+                fcntl.ioctl(self._fd, _UI_SET_KEYBIT, key_code)
+            name_bytes = name.encode("utf-8")[:79].ljust(80, b"\x00")
+            dev_setup = struct.pack("HHHH80sI", 0x03, 0x1234, 0x5679, 1, name_bytes, 0)
+            fcntl.ioctl(self._fd, _UI_DEV_SETUP, dev_setup)
+            fcntl.ioctl(self._fd, _UI_DEV_CREATE)
+            time.sleep(0.15)
+            atexit.register(self.close)
+        except Exception:
+            self.close()
+            raise
+
+    def write(self, ev_type: int, code: int, value: int) -> None:
+        if self._fd is None:
+            return
+        now = time.time()
+        sec = int(now)
+        usec = int((now - sec) * 1_000_000)
+        pkt = struct.pack("llHHi", sec, usec, int(ev_type), int(code), int(value))
+        os.write(self._fd, pkt)
+
+    def syn(self) -> None:
+        self.write(_EV_SYN, _SYN_REPORT, 0)
+
+    def close(self) -> None:
+        if self._fd is not None:
+            fd = self._fd
+            self._fd = None
+            try:
+                if fcntl is not None:
+                    fcntl.ioctl(fd, _UI_DEV_DESTROY)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 class KeyboardController:
@@ -45,22 +133,26 @@ class KeyboardController:
         self._uinput_kbd: Optional[Any] = None
 
     def _init_uinput_kbd(self) -> Optional[Any]:
-        """Lazy-initializes a virtual Wayland keyboard via /dev/uinput."""
-        if not HAS_EVDEV or not os.path.exists("/dev/uinput") or not os.access("/dev/uinput", os.W_OK):
+        """Lazy-initializes a virtual Wayland keyboard via /dev/uinput (stdlib-first, evdev fallback)."""
+        if not os.path.exists("/dev/uinput") or not os.access("/dev/uinput", os.W_OK):
             return None
         if self._uinput_kbd is None:
             try:
-                keys = [c for c in range(1, 250) if hasattr(ecodes, "KEY") and c in ecodes.KEY]
-                self._uinput_kbd = UInput({ecodes.EV_KEY: keys}, name="Friday-Keyboard", version=0x3)
-                time.sleep(0.15)
+                self._uinput_kbd = _NativeUInputKeyboard(name="Friday-Keyboard")
+                return self._uinput_kbd
             except Exception:
                 self._uinput_kbd = None
+            if HAS_EVDEV and UInput is not None and ecodes is not None:
+                try:
+                    keys = [c for c in range(1, 250) if hasattr(ecodes, "KEY") and c in ecodes.KEY]
+                    self._uinput_kbd = UInput({ecodes.EV_KEY: keys}, name="Friday-Keyboard", version=0x3)
+                    time.sleep(0.15)
+                except Exception:
+                    self._uinput_kbd = None
         return self._uinput_kbd
 
     def _evdev_key_code(self, key: str) -> Optional[int]:
         """Resolves normalized key name to Linux evdev KEY_* integer code."""
-        if not HAS_EVDEV:
-            return None
         k = key.strip().lower().replace("-", "").replace("_", "")
         alias = {
             "ctrl": "LEFTCTRL",
@@ -89,35 +181,39 @@ class KeyboardController:
             "delete": "DELETE",
             "del": "DELETE",
         }
-        if len(k) == 1 and k.isalnum():
-            code_name = f"KEY_{k.upper()}"
-        else:
-            code_name = f"KEY_{alias.get(k, k.upper())}"
-        return getattr(ecodes, code_name, None)
+        token = k.upper() if (len(k) == 1 and k.isalnum()) else alias.get(k, k.upper())
+        if token in _LINUX_KEY_CODES:
+            return _LINUX_KEY_CODES[token]
+        if HAS_EVDEV and ecodes is not None:
+            return getattr(ecodes, f"KEY_{token}", None)
+        return None
 
     def _evdev_char(self, ch: str) -> Optional[Tuple[int, bool]]:
         """Maps an ASCII character to (evdev keycode, needs_shift)."""
-        if not HAS_EVDEV:
-            return None
         if "a" <= ch <= "z":
-            return getattr(ecodes, f"KEY_{ch.upper()}", None), False
+            return _LINUX_KEY_CODES.get(ch.upper()), False
         if "A" <= ch <= "Z":
-            return getattr(ecodes, f"KEY_{ch}", None), True
+            return _LINUX_KEY_CODES.get(ch), True
         if "0" <= ch <= "9":
-            return getattr(ecodes, f"KEY_{ch}", None), False
+            return _LINUX_KEY_CODES.get(ch), False
         sym_map: Dict[str, Tuple[str, bool]] = {
-            " ": ("KEY_SPACE", False), "\n": ("KEY_ENTER", False), "\t": ("KEY_TAB", False),
-            ".": ("KEY_DOT", False), ",": ("KEY_COMMA", False), "-": ("KEY_MINUS", False),
-            "_": ("KEY_MINUS", True), "=": ("KEY_EQUAL", False), "+": ("KEY_EQUAL", True),
-            "/": ("KEY_SLASH", False), "?": ("KEY_SLASH", True), ":": ("KEY_SEMICOLON", True),
-            ";": ("KEY_SEMICOLON", False), "'": ("KEY_APOSTROPHE", False), '"': ("KEY_APOSTROPHE", True),
-            "(": ("KEY_9", True), ")": ("KEY_0", True), "!": ("KEY_1", True),
-            "@": ("KEY_2", True), "#": ("KEY_3", True), "$": ("KEY_4", True),
-            "%": ("KEY_5", True), "&": ("KEY_7", True), "*": ("KEY_8", True),
+            " ": ("SPACE", False), "\n": ("ENTER", False), "\t": ("TAB", False),
+            ".": ("DOT", False), ",": ("COMMA", False), "-": ("MINUS", False),
+            "_": ("MINUS", True), "=": ("EQUAL", False), "+": ("EQUAL", True),
+            "/": ("SLASH", False), "?": ("SLASH", True), ":": ("SEMICOLON", True),
+            ";": ("SEMICOLON", False), "'": ("APOSTROPHE", False), '"': ("APOSTROPHE", True),
+            "(": ("9", True), ")": ("0", True), "!": ("1", True),
+            "@": ("2", True), "#": ("3", True), "$": ("4", True),
+            "%": ("5", True), "^": ("6", True), "&": ("7", True), "*": ("8", True),
+            "[": ("LEFTBRACE", False), "{": ("LEFTBRACE", True),
+            "]": ("RIGHTBRACE", False), "}": ("RIGHTBRACE", True),
+            "\\": ("BACKSLASH", False), "|": ("BACKSLASH", True),
+            "`": ("GRAVE", False), "~": ("GRAVE", True),
+            "<": ("COMMA", True), ">": ("DOT", True),
         }
         entry = sym_map.get(ch)
         if entry:
-            return getattr(ecodes, entry[0], None), entry[1]
+            return _LINUX_KEY_CODES.get(entry[0]), entry[1]
         return None
 
     def _normalize_key(self, key: str) -> str:
@@ -194,21 +290,22 @@ class KeyboardController:
         if self._is_wayland:
             uk = self._init_uinput_kbd()
             if uk:
+                shift_code = _LINUX_KEY_CODES["LEFTSHIFT"]
                 for ch in text:
                     resolved = self._evdev_char(ch)
                     if not resolved or resolved[0] is None:
                         continue
                     kc, need_shift = resolved
                     if need_shift:
-                        uk.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 1)
+                        uk.write(_EV_KEY, shift_code, 1)
                         uk.syn()
-                    uk.write(ecodes.EV_KEY, kc, 1)
+                    uk.write(_EV_KEY, kc, 1)
                     uk.syn()
                     time.sleep(max(interval, 0.005))
-                    uk.write(ecodes.EV_KEY, kc, 0)
+                    uk.write(_EV_KEY, kc, 0)
                     uk.syn()
                     if need_shift:
-                        uk.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 0)
+                        uk.write(_EV_KEY, shift_code, 0)
                         uk.syn()
                 return
 
@@ -223,10 +320,10 @@ class KeyboardController:
             uk = self._init_uinput_kbd()
             kc = self._evdev_key_code(normalized) if uk else None
             if uk and kc is not None:
-                uk.write(ecodes.EV_KEY, kc, 1)
+                uk.write(_EV_KEY, kc, 1)
                 uk.syn()
                 time.sleep(0.02)
-                uk.write(ecodes.EV_KEY, kc, 0)
+                uk.write(_EV_KEY, kc, 0)
                 uk.syn()
                 return
         if pyautogui:
@@ -262,11 +359,11 @@ class KeyboardController:
                         codes.append(kc)
             if uk and codes and len(codes) == len(norm_keys):
                 for kc in codes:
-                    uk.write(ecodes.EV_KEY, kc, 1)
+                    uk.write(_EV_KEY, kc, 1)
                     uk.syn()
                     time.sleep(0.015)
                 for kc in reversed(codes):
-                    uk.write(ecodes.EV_KEY, kc, 0)
+                    uk.write(_EV_KEY, kc, 0)
                     uk.syn()
                 return
 

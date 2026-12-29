@@ -372,3 +372,113 @@ def test_friday_mode_voice_and_text_setting_syncs_with_runtime(qapp, tmp_path: P
         win.shutdown_workers()
         win.close()
         service.shutdown()
+
+
+def test_friday_mode_stays_listening_after_turn_and_silence_timeout_until_user_pauses(qapp, tmp_path: Path):
+    from unittest.mock import MagicMock
+
+    cfg = ConfigManager(config_path=tmp_path / "config_continuous.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_continuous.json")
+    mock_audio = MagicMock()
+    win.set_audio_worker(mock_audio)
+    try:
+        assert win.enter_friday_mode() is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+        assert win.wave.state == AssistantState.LISTENING
+        assert pill.phase == "listening"
+
+        # 1. Silence timeout in Friday Mode re-arms mic instead of auto-pausing
+        mock_audio.set_listening.reset_mock()
+        win.on_listening_timeout()
+        assert win.wave.state == AssistantState.LISTENING
+        assert pill.phase == "listening"
+        mock_audio.set_listening.assert_called_with(True)
+
+        # 2. Mid-stream tool_intent_started and hud_highlight update pill & HUD
+        win.set_state(AssistantState.THINKING)
+        win.apply_agent_event(
+            {
+                "event_type": "tool_intent_started",
+                "task_id": "t-live-2",
+                "payload": {"tool": "click"},
+            }
+        )
+        assert "<b>Clicking</b>" in pill._status_label.text()
+
+        win.apply_agent_event(
+            {
+                "event_type": "hud_highlight",
+                "task_id": "t-live-2",
+                "payload": {"x": 400, "y": 300, "label": "Search box"},
+            }
+        )
+        assert "<b>Highlighting</b>" in pill._status_label.text()
+        assert "Search box" in pill._status_label.text()
+        assert win.action_hud._auto_hide_timer.isActive() is True
+
+        # 3. Task completion enters Speaking briefly (never Paused) and returns to Listening
+        win.apply_agent_event(
+            {
+                "event_type": "task_finished",
+                "task_id": "t-live-2",
+                "payload": {"status": "completed", "final_text": "Done"},
+            }
+        )
+        assert pill.phase in ("speaking", "listening")
+        assert pill.phase != "paused"
+
+        mock_audio.set_listening.reset_mock()
+        win._return_to_idle_after_reply()
+        assert win.wave.state == AssistantState.LISTENING
+        assert pill.phase == "listening"
+        mock_audio.set_listening.assert_called_with(True)
+
+        # 4. Explicit user pause DOES pause and stays paused on timeout
+        pill._stop_btn.click()
+        assert pill.phase == "paused"
+        assert win.wave.state == AssistantState.IDLE
+        mock_audio.set_listening.reset_mock()
+        win.on_listening_timeout()
+        assert pill.phase == "paused"
+        assert win.wave.state == AssistantState.IDLE
+        mock_audio.set_listening.assert_not_called()
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+
+def test_friday_mode_pill_streaming_reuses_bubbles_and_never_drifts_anchor(qapp):
+    pill = FridayModePill(autofade_ms=5000)
+    try:
+        pill.show()
+        qapp.processEvents()
+        initial_anchor = pill._anchor_bottom_center
+        assert initial_anchor is not None
+        initial_bottom = pill.y() + pill.height()
+        initial_center_x = pill.x() + pill.width() // 2
+
+        # Stream many incremental tokens: bubble widget must be updated in-place (no rebuild flicker)
+        text = ""
+        first_bubble_widget = None
+        for word in (
+            "I", "see", "the", "Firefox", "desktop", "window", "with", "several",
+            "long", "lines", "of", "status", "output", "and", "verification", "results.",
+        ):
+            text = f"{text} {word}".strip()
+            pill.set_answer_text(text, streaming=True)
+            qapp.processEvents()
+            if first_bubble_widget is None:
+                first_bubble_widget = pill.bubble_stack._bubbles[0]
+            else:
+                assert pill.bubble_stack._bubbles[0] is first_bubble_widget
+            assert pill._anchor_bottom_center == initial_anchor
+
+        # Dismissing the bubble must restore the exact original orb/capsule position with zero drift
+        pill.clear_answer()
+        qapp.processEvents()
+        assert pill._anchor_bottom_center == initial_anchor
+        assert pill.y() + pill.height() == initial_bottom
+        assert abs((pill.x() + pill.width() // 2) - initial_center_x) <= 1
+    finally:
+        pill.close()

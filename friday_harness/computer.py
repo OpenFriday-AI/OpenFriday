@@ -1613,20 +1613,32 @@ class FridayComputer:
             x = kwargs.get("x")
             y = kwargs.get("y")
             button = kwargs.get("button", "left")
-            self.click(x=x, y=y, button=button)
-            return {"success": True, "action": f"Clicked ({button}) at ({x}, {y})"}
+            clicks = max(1, int(kwargs.get("clicks", 1) or 1))
+            from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
+            self.click(x=x, y=y, button=button, clicks=clicks, from_model_coords=from_model)
+            return {"success": True, "action": f"Clicked ({button}, x{clicks}) at ({x}, {y})"}
 
         elif name == "double_click":
             x = kwargs.get("x")
             y = kwargs.get("y")
-            self.double_click(x=x, y=y)
+            from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
+            self.double_click(x=x, y=y, from_model_coords=from_model)
             return {"success": True, "action": f"Double-clicked at ({x}, {y})"}
 
         elif name == "right_click":
             x = kwargs.get("x")
             y = kwargs.get("y")
-            self.right_click(x=x, y=y)
+            from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
+            self.right_click(x=x, y=y, from_model_coords=from_model)
             return {"success": True, "action": f"Right-clicked at ({x}, {y})"}
+
+        elif name == "drag":
+            to_x = int(kwargs.get("to_x", kwargs.get("x", 0)))
+            to_y = int(kwargs.get("to_y", kwargs.get("y", 0)))
+            button = kwargs.get("button", "left")
+            from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
+            self.drag(to_x=to_x, to_y=to_y, button=button, from_model_coords=from_model)
+            return {"success": True, "action": f"Dragged ({button}) to ({to_x}, {to_y})"}
 
         elif name == "click_element":
             eid = kwargs.get("element_id") if kwargs.get("element_id") is not None else kwargs.get("id")
@@ -1905,6 +1917,7 @@ class FridayComputer:
         y: Optional[int] = None,
         button: str = "left",
         clicks: int = 1,
+        from_model_coords: bool = True,
     ) -> Dict[str, Any]:
         """Clicks at (x, y) in downscaled `display.model_resolution` coordinates.
 
@@ -1912,9 +1925,12 @@ class FridayComputer:
         upstream by System 0 (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
         """
         phys_coords = None
-        if x is not None and y is not None and self.display:
-            phys_coords = self.display.model_to_physical(x, y)
-        self.mouse.click(x=x, y=y, button=button, clicks=clicks, from_model_coords=True)
+        if x is not None and y is not None:
+            if from_model_coords and self.display:
+                phys_coords = self.display.model_to_physical(x, y)
+            else:
+                phys_coords = (x, y)
+        self.mouse.click(x=x, y=y, button=button, clicks=clicks, from_model_coords=from_model_coords)
         return {
             "success": True,
             "action": "click",
@@ -1924,16 +1940,24 @@ class FridayComputer:
             "clicks": clicks,
         }
 
-    def double_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict[str, Any]:
+    def double_click(
+        self,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        from_model_coords: bool = True,
+    ) -> Dict[str, Any]:
         """Double clicks at (x, y) in downscaled `display.model_resolution` coordinates.
 
         Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
         (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
         """
         phys_coords = None
-        if x is not None and y is not None and self.display:
-            phys_coords = self.display.model_to_physical(x, y)
-        self.mouse.double_click(x=x, y=y)
+        if x is not None and y is not None:
+            if from_model_coords and self.display:
+                phys_coords = self.display.model_to_physical(x, y)
+            else:
+                phys_coords = (x, y)
+        self.mouse.double_click(x=x, y=y, from_model_coords=from_model_coords)
         return {
             "success": True,
             "action": "double_click",
@@ -1941,16 +1965,24 @@ class FridayComputer:
             "physical_coords": phys_coords
         }
 
-    def right_click(self, x: Optional[int] = None, y: Optional[int] = None) -> Dict[str, Any]:
+    def right_click(
+        self,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        from_model_coords: bool = True,
+    ) -> Dict[str, Any]:
         """Right clicks at (x, y) in downscaled `display.model_resolution` coordinates.
 
         Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
         (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
         """
         phys_coords = None
-        if x is not None and y is not None and self.display:
-            phys_coords = self.display.model_to_physical(x, y)
-        self.mouse.right_click(x=x, y=y)
+        if x is not None and y is not None:
+            if from_model_coords and self.display:
+                phys_coords = self.display.model_to_physical(x, y)
+            else:
+                phys_coords = (x, y)
+        self.mouse.right_click(x=x, y=y, from_model_coords=from_model_coords)
         return {
             "success": True,
             "action": "right_click",
@@ -2056,14 +2088,24 @@ class FridayComputer:
             "bbox_model": list(getattr(elem, "bbox_model", ())),
         }
 
-    def drag(self, to_x: int, to_y: int, button: str = "left") -> Dict[str, Any]:
+    def drag(
+        self,
+        to_x: int,
+        to_y: int,
+        button: str = "left",
+        from_model_coords: bool = True,
+    ) -> Dict[str, Any]:
         """Drags mouse to (to_x, to_y) in downscaled `display.model_resolution` coordinates.
 
         Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
         (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
         """
-        phys_coords = self.display.model_to_physical(to_x, to_y) if self.display else (to_x, to_y)
-        self.mouse.drag(to_x=to_x, to_y=to_y, button=button, from_model_coords=True)
+        phys_coords = (
+            self.display.model_to_physical(to_x, to_y)
+            if (from_model_coords and self.display)
+            else (to_x, to_y)
+        )
+        self.mouse.drag(to_x=to_x, to_y=to_y, button=button, from_model_coords=from_model_coords)
         return {
             "success": True,
             "action": "drag",

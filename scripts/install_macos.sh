@@ -264,7 +264,7 @@ if [ "$CREATE_APP_LAUNCHER" = true ]; then
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>OpenFriday uses the microphone for wake-word detection and voice queries.</string>
+    <string>OpenFriday uses the microphone for live voice mode and voice queries.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>OpenFriday inspects the active screen to assist with visual desktop tasks.</string>
 </dict>

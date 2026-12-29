@@ -1,5 +1,5 @@
 Package: openfriday
-Version: 0.4.0
+Version: 0.4.1
 Section: utils
 Priority: optional
 Architecture: amd64
@@ -9,5 +9,5 @@ Depends: libc6 (>= 2.31), libgl1, libegl1, libxkbcommon-x11-0, libxcb-cursor0, l
 Recommends: vulkan-tools
 Description: OpenFriday — Offline-first multimodal desktop AI assistant
  OpenFriday combines a native PyQt6 OLED monochrome desktop sidebar UI
- with a local GGUF inference harness (llama.cpp), voice wake-word support,
+ with a local GGUF inference harness (llama.cpp), live voice mode,
  and safe multi-agent desktop automation.

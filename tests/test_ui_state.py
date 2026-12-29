@@ -58,7 +58,7 @@ class TestAssistantState(unittest.TestCase):
         current_state = AssistantState.IDLE
         self.assertEqual(current_state, AssistantState.IDLE)
 
-        # Wake word triggers listening
+        # User activation triggers listening
         current_state = AssistantState.LISTENING
         self.assertEqual(current_state, AssistantState.LISTENING)
 

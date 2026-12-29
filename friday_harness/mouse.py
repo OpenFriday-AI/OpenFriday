@@ -404,13 +404,13 @@ class MouseController:
         if pyautogui:
             pyautogui.click(button=button, clicks=clicks, interval=0.08)
 
-    def double_click(self, x: Optional[int] = None, y: Optional[int] = None) -> None:
+    def double_click(self, x: Optional[int] = None, y: Optional[int] = None, from_model_coords: bool = True) -> None:
         """Performs a double left-click."""
-        self.click(x, y, button="left", clicks=2)
+        self.click(x, y, button="left", clicks=2, from_model_coords=from_model_coords)
 
-    def right_click(self, x: Optional[int] = None, y: Optional[int] = None) -> None:
+    def right_click(self, x: Optional[int] = None, y: Optional[int] = None, from_model_coords: bool = True) -> None:
         """Performs a right-click."""
-        self.click(x, y, button="right", clicks=1)
+        self.click(x, y, button="right", clicks=1, from_model_coords=from_model_coords)
 
     def drag(
         self,

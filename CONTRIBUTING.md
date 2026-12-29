@@ -96,7 +96,7 @@ python3 scripts/download_models.py
 | Directory / File | Stack | Architectural Invariant |
 | :--- | :--- | :--- |
 | `Interface/` | Python 3.10+, PyQt6/PySide6 | OLED monochrome docked sidebar & pill UI, FreeDesktop/D-Bus integration. Never block the GUI thread. |
-| `friday_bridge/` | Python 3.10+ | Cross-platform IPC abstraction (`ipc_channel.py`: UNIX sockets, Windows named pipes, D-Bus), wake word, Whisper STT, orchestrator. |
+| `friday_bridge/` | Python 3.10+ | OmniAdapter (`llama.cpp`), `AudioService` (16 kHz/24 kHz + AEC + barge-in), Whisper STT, and thin headless CLI (`cli.py`). |
 | `friday_harness/` | Python 3.10+ | MEA agent loop, `SafetyPolicy` risk classification & HITL gating, secret-redacted `RunLedger`, cross-platform tools. |
 | `lfm3_inference_engines/` | Python, `llama.cpp` | Local GGUF inference via `llama-server`, CLI binaries, or `llama-cpp-python`. |
 | `models/` | GGUF | Local model storage with read-only (`0444`) protection; excluded from Git. |

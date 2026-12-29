@@ -1,9 +1,9 @@
 Name:           openfriday
-Version:        %{?_version}%{!?_version:0.4.0}
+Version:        %{?_version}%{!?_version:0.4.1}
 Release:        1%{?dist}
 Summary:        Offline-first multimodal desktop AI assistant with OLED sidebar UI
 
-License:        MIT
+License:        LicenseRef-MITNC-1.0
 URL:            https://github.com/OpenFriday-AI/OpenFriday
 
 Requires:       mesa-libGL
@@ -18,7 +18,7 @@ Requires:       mesa-vulkan-drivers
 %description
 OpenFriday is an offline-first multimodal desktop AI assistant featuring a
 native PyQt6 OLED monochrome sidebar UI, local GGUF inference via llama.cpp,
-voice wake-word detection, and multi-agent desktop automation.
+live voice mode, and multi-agent desktop automation.
 
 %install
 mkdir -p %{buildroot}/opt/openfriday

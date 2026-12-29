@@ -399,7 +399,7 @@ class LiveMotorContextBuilder:
     - Zero-thinking GBNF grammar (`allow_thinking=False, require_tool=False` -> `root ::= tool-call | plain-text`)
     """
 
-    DEFAULT_MAX_NEW_TOKENS = 96
+    DEFAULT_MAX_NEW_TOKENS = 192
     DEFAULT_MAX_RECENT_ACTIONS = 5
 
     def __init__(

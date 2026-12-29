@@ -593,7 +593,6 @@ class FridayAnswerBubbleStack(QWidget):
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 4)
         self._layout.setSpacing(6)
-        self._layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
 
         self._fade_timer = QTimer(self)
         self._fade_timer.setSingleShot(True)
@@ -617,8 +616,9 @@ class FridayAnswerBubbleStack(QWidget):
 
         self._text = text
         self._streaming = bool(streaming)
-        self._rebuild(chunks)
-        self.show()
+        self._sync_bubbles(chunks)
+        if self.isHidden():
+            self.show()
 
         if self._streaming:
             self._fade_timer.stop()
@@ -641,42 +641,63 @@ class FridayAnswerBubbleStack(QWidget):
                 w.deleteLater()
         self._bubbles.clear()
 
-    def _rebuild(self, chunks: List[str]) -> None:
-        self._clear_widgets()
-        for chunk in chunks:
-            bubble = QFrame(self)
-            bubble.setObjectName("fridayAnswerBubble")
-            bubble.setCursor(Qt.CursorShape.PointingHandCursor)
-            bubble.setToolTip("Click to dismiss")
-            bubble.setStyleSheet(
-                "QFrame#fridayAnswerBubble {"
-                "  background-color: rgba(21, 22, 27, 246);"
-                "  border: 1px solid rgba(255, 255, 255, 24);"
-                "  border-radius: 18px;"
-                "}"
-                "QFrame#fridayAnswerBubble QLabel {"
-                "  color: #F2F4F8;"
-                "  background: transparent;"
-                "  border: none;"
-                "}"
-            )
+    def _make_bubble(self, chunk: str) -> QFrame:
+        bubble = QFrame(self)
+        bubble.setObjectName("fridayAnswerBubble")
+        bubble.setCursor(Qt.CursorShape.PointingHandCursor)
+        bubble.setToolTip("Click to dismiss")
+        bubble.setStyleSheet(
+            "QFrame#fridayAnswerBubble {"
+            "  background-color: rgba(21, 22, 27, 246);"
+            "  border: 1px solid rgba(255, 255, 255, 24);"
+            "  border-radius: 18px;"
+            "}"
+            "QFrame#fridayAnswerBubble QLabel {"
+            "  color: #F2F4F8;"
+            "  background: transparent;"
+            "  border: none;"
+            "}"
+        )
 
-            bl = QVBoxLayout(bubble)
-            bl.setContentsMargins(16, 12, 16, 12)
-            bl.setSpacing(0)
+        bl = QVBoxLayout(bubble)
+        bl.setContentsMargins(16, 12, 16, 12)
+        bl.setSpacing(0)
 
-            lbl = QLabel(chunk, bubble)
-            lbl.setTextFormat(Qt.TextFormat.PlainText)
-            lbl.setWordWrap(True)
-            lbl.setFont(make_ui_font(12, QFont.Weight.Normal))
-            lbl.setMaximumWidth(316)
-            lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-            lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            bl.addWidget(lbl)
+        lbl = QLabel(chunk, bubble)
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
+        lbl.setWordWrap(True)
+        lbl.setFont(make_ui_font(12, QFont.Weight.Normal))
+        lbl.setMaximumWidth(316)
+        lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        bl.addWidget(lbl)
+        return bubble
 
-            self._layout.addWidget(bubble, 0, Qt.AlignmentFlag.AlignLeft)
-            self._bubbles.append(bubble)
-        self.adjustSize()
+    def _sync_bubbles(self, chunks: List[str]) -> None:
+        """Update existing bubble labels in-place to avoid widget flicker while streaming."""
+        # Trim excess bubbles if chunk count decreased
+        while len(self._bubbles) > len(chunks):
+            old = self._bubbles.pop()
+            self._layout.removeWidget(old)
+            old.hide()
+            old.deleteLater()
+
+        # Update existing bubbles in-place and append any new bubbles
+        for idx, chunk in enumerate(chunks):
+            if idx < len(self._bubbles):
+                bubble = self._bubbles[idx]
+                lbl = bubble.findChild(QLabel)
+                if lbl is not None and lbl.text() != chunk:
+                    lbl.setText(chunk)
+                    lbl.updateGeometry()
+                    bubble.updateGeometry()
+            else:
+                bubble = self._make_bubble(chunk)
+                self._layout.addWidget(bubble, 0, Qt.AlignmentFlag.AlignLeft)
+                self._bubbles.append(bubble)
+
+        self._layout.activate()
+        self.updateGeometry()
 
     def _on_autofade(self) -> None:
         if not self._streaming and not self._hovered:
@@ -734,11 +755,11 @@ class FridayModePill(QWidget):
         self._active_approval_id: Optional[str] = None
         self._phase: str = "listening"
         self._anchored_once: bool = False
+        self._anchor_bottom_center: Optional[QPoint] = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(6)
-        root.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         root.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
 
         # 1. Stacked floating dark OLED text answer bubbles (above the orb)
@@ -945,36 +966,57 @@ class FridayModePill(QWidget):
         if avail.isEmpty():
             return
         self._stage.sync_geometry()
-        self.adjustSize()
-        x = avail.right() - self.width() - 32
-        y = avail.bottom() - self.height() - 36
-        self.move(max(avail.left() + 12, x), max(avail.top() + 12, y))
+        if self.layout() is not None:
+            self.layout().activate()
+        sz = self.sizeHint()
+        w, h = max(1, sz.width()), max(1, sz.height())
+        x = max(avail.left() + 12, avail.right() - w - 32)
+        y = max(avail.top() + 12, avail.bottom() - h - 36)
+        self._anchor_bottom_center = QPoint(x + w // 2, y + h)
         self._anchored_once = True
+        self.setGeometry(x, y, w, h)
 
     def _relayout_preserve_bottom(self) -> None:
-        """Keep the orb + capsule anchored steadily while bubbles expand/collapse upward."""
-        old_bottom_center = QPoint(self.x() + self.width() // 2, self.y() + self.height())
+        """
+        Keep the orb + capsule pixel-locked to `_anchor_bottom_center` while
+        bubbles expand/collapse upward using a single atomic `setGeometry()`.
+        """
         self._stage.sync_geometry()
-        self.adjustSize()
-        if not self._anchored_once:
+        if self.layout() is not None:
+            self.layout().activate()
+        sz = self.sizeHint()
+        w, h = max(1, sz.width()), max(1, sz.height())
+        if not self._anchored_once or self._anchor_bottom_center is None:
+            if self.size() != QSize(w, h):
+                self.resize(w, h)
             return
-        new_x = old_bottom_center.x() - self.width() // 2
-        new_y = old_bottom_center.y() - self.height()
+
+        anchor = self._anchor_bottom_center
+        new_x = anchor.x() - w // 2
+        new_y = anchor.y() - h
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             avail: QRect = screen.availableGeometry()
             if not avail.isEmpty():
-                new_x = max(avail.left() + 8, min(avail.right() - self.width() - 8, new_x))
-                new_y = max(avail.top() + 8, min(avail.bottom() - self.height() - 8, new_y))
-        self.move(new_x, new_y)
+                new_x = max(avail.left() + 8, min(avail.right() - w - 8, new_x))
+                new_y = max(avail.top() + 8, min(avail.bottom() - h - 8, new_y))
+
+        target = QRect(new_x, new_y, w, h)
+        if target != self.geometry():
+            self.setGeometry(target)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._anchored_once:
             self._anchor_default_position()
 
+    def _sync_anchor_from_current_geometry(self) -> None:
+        self._anchor_bottom_center = QPoint(self.x() + self.width() // 2, self.y() + self.height())
+        self._anchored_once = True
+
     def _on_orb_drag(self, delta: QPoint) -> None:
         self.move(self.pos() + delta)
+        self._sync_anchor_from_current_geometry()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -986,6 +1028,7 @@ class FridayModePill(QWidget):
     def mouseMoveEvent(self, event) -> None:
         if self._drag_origin is not None and (event.buttons() & Qt.MouseButton.LeftButton):
             self.move(event.globalPosition().toPoint() - self._drag_origin)
+            self._sync_anchor_from_current_geometry()
             event.accept()
             return
         super().mouseMoveEvent(event)

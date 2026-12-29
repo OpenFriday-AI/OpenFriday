@@ -250,6 +250,7 @@ class FridayRuntimeService:
             runtime=self.runtime,
             context_builder=self.live_context_builder,
             tool_executor=self.tool_executor,
+            perception=self.perception,
         )
 
         self.capabilities: Optional[CapabilityMatrix] = None
@@ -345,17 +346,26 @@ class FridayRuntimeService:
         p = event.payload or {}
         task_id = str(p.get("task_id") or event.task_id or "")
         if kind == "tool.proposed":
+            tool_name = str(p.get("tool") or "")
+            tool_args = dict(p.get("args") or {}) if isinstance(p.get("args"), dict) else {}
+            evt_payload: Dict[str, Any] = {
+                "tool": tool_name,
+                "args": tool_args,
+                "proposal_id": str(p.get("proposal_id") or p.get("idempotency_key") or ""),
+                "target": str(p.get("target") or ""),
+            }
+            if tool_name in (
+                "click", "double_click", "right_click", "drag",
+                "gui.click", "gui.double_click", "gui.right_click", "gui.drag",
+            ):
+                evt_payload["canvas_size"] = (1000, 1000)
+                evt_payload["coordinate_space"] = "model"
             self._notify(
                 "agent_event",
                 {
                     "event_type": "tool_started",
                     "task_id": task_id,
-                    "payload": {
-                        "tool": str(p.get("tool") or ""),
-                        "args": dict(p.get("args") or {}) if isinstance(p.get("args"), dict) else {},
-                        "proposal_id": str(p.get("proposal_id") or p.get("idempotency_key") or ""),
-                        "target": str(p.get("target") or ""),
-                    },
+                    "payload": evt_payload,
                 },
             )
         elif kind == "tool.result":
@@ -1031,23 +1041,31 @@ class FridayRuntimeService:
             self._active_turn_task = current
             try:
                 if self.runtime.state.ui_mode == "friday_mode":
-                    turn_res = await self.live_action_loop.run(
-                        task_id=task_id,
-                        text=clean_text,
-                        audio_16k_pcm=audio_16k_pcm,
-                        audio_path=audio_path,
-                        image_path=image_path,
-                        image_base64=image_base64,
-                        max_new_tokens=min(max_new_tokens, LiveMotorContextBuilder.DEFAULT_MAX_NEW_TOKENS),
-                        request_speech_out=speech_out,
-                        output_mode=self.friday_output_mode,
-                        metadata=meta,
-                        on_token=_emit_token,
-                        on_audio=_emit_audio,
-                        on_tool_intent=_emit_tool_intent,
-                        on_highlight=_emit_highlight,
-                        on_response=_emit_friday_response,
-                    )
+                    # Explicit user-initiated Friday Mode turn grants local motor scope
+                    # (click/drag/scroll/type_text/press_key) for this task_id only;
+                    # GuiLease, coordinate freshness, user override, and emergency stop
+                    # remain strictly enforced by PolicyBroker.
+                    self.policy_broker.grant_local_task_scope(task_id)
+                    try:
+                        turn_res = await self.live_action_loop.run(
+                            task_id=task_id,
+                            text=clean_text,
+                            audio_16k_pcm=audio_16k_pcm,
+                            audio_path=audio_path,
+                            image_path=image_path,
+                            image_base64=image_base64,
+                            max_new_tokens=min(max_new_tokens, LiveMotorContextBuilder.DEFAULT_MAX_NEW_TOKENS),
+                            request_speech_out=speech_out,
+                            output_mode=self.friday_output_mode,
+                            metadata=meta,
+                            on_token=_emit_token,
+                            on_audio=_emit_audio,
+                            on_tool_intent=_emit_tool_intent,
+                            on_highlight=_emit_highlight,
+                            on_response=_emit_friday_response,
+                        )
+                    finally:
+                        self.policy_broker.revoke_local_task_scope(task_id)
                 else:
                     turn_res = await self.turn_runner.run(
                         task_id=task_id,
@@ -1182,7 +1200,7 @@ class FridayRuntimeService:
         self,
         manifest: Any,
         *,
-        current_app_version: str = "0.4.0",
+        current_app_version: str = "0.4.1",
         installed_model_versions: Optional[Dict[str, str]] = None,
         public_key_bytes: Optional[bytes] = None,
         verifier: Optional[Callable[[bytes, bytes, bytes], bool]] = None,
