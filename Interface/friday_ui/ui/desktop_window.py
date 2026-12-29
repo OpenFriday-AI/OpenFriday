@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -1530,6 +1531,7 @@ class DesktopAssistantWindow(AssistantWindow):
     @pyqtSlot(str)
     def on_capture_error(self, message: str) -> None:
         if self.is_friday_mode:
+            logging.getLogger("FridayUI").warning("FridayMode capture error paused listening: %s", message)
             self._friday_mode_user_paused = True
             if self.wave.state == AssistantState.LISTENING:
                 self.set_state(AssistantState.IDLE)
@@ -1739,11 +1741,13 @@ class DesktopAssistantWindow(AssistantWindow):
                 steer_text = str(payload_evt.get("text") or "").strip()
                 self._friday_mode.set_action_caption("Switching", steer_text[:24])
             elif event_type == "user_input_override":
+                # Yield desktop motor control immediately for safety, but NEVER enter user-paused
+                # unless the user explicitly clicked Pause — keep hands-free listening active.
                 self.action_hud.hide_hud()
                 if not self._friday_mode_user_paused:
-                    self._friday_mode_user_paused = True
-                    self.set_state(AssistantState.IDLE)
-                    self._friday_mode.set_action_caption("Paused", "You took control")
+                    if self.wave.state != AssistantState.LISTENING:
+                        self.set_state(AssistantState.LISTENING)
+                    self._friday_mode.set_action_caption("Listening", "Yielded control")
             elif event_type == "task_finished":
                 explicit_stop = bool(task_id and task_id == self._friday_stopped_task)
                 if self._friday_mode_user_paused or explicit_stop:

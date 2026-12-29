@@ -704,22 +704,26 @@ def test_friday_mode_user_input_override_does_not_thrash_or_get_overwritten(qapp
 
         pill._relayout_preserve_bottom = _counted_relayout  # type: ignore[method-assign]
 
-        # First override transitions to paused ONCE and keeps the "You took control" caption visible.
+        # First override yields motor control WITHOUT pausing hands-free listening.
         win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
-        assert win._friday_mode_user_paused is True
-        assert pill.phase == "paused"
-        assert "Paused" in pill._status_label.text()
-        assert "You took control" in pill._status_label.text()
-        assert relayout_calls["n"] == 2  # Once for phase->paused, once for final caption; never wiped back!
+        assert win._friday_mode_user_paused is False
+        assert pill.phase == "listening"
+        assert "Listening" in pill._status_label.text()
+        assert "Yielded control" in pill._status_label.text()
 
-        # Repeated overrides while already paused must NOT thrash layout or caption.
+        # Repeated overrides while already listening with identical caption must NOT thrash layout.
         relayout_calls["n"] = 0
         win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
         win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
         assert relayout_calls["n"] == 0
-        assert "You took control" in pill._status_label.text()
+        assert win._friday_mode_user_paused is False
+        assert "Yielded control" in pill._status_label.text()
 
-        # Stale runtime cognition.phase="listening" while user-paused must stay paused and keep caption.
+        # Explicit user pause locks paused even if stale runtime cognition.phase="listening" arrives.
+        win._on_friday_mode_emergency_stop()
+        assert win._friday_mode_user_paused is True
+        assert pill.phase == "paused"
+        relayout_calls["n"] = 0
         win._on_runtime_state_changed(
             {
                 "emergency_stopped": False,
@@ -729,7 +733,6 @@ def test_friday_mode_user_input_override_does_not_thrash_or_get_overwritten(qapp
             }
         )
         assert pill.phase == "paused"
-        assert "You took control" in pill._status_label.text()
         assert relayout_calls["n"] == 0
     finally:
         win.shutdown_workers()

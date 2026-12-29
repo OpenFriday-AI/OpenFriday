@@ -1386,3 +1386,65 @@ def test_llamacpp_chat_completions_payload_defaults_cache_prompt_and_slot() -> N
         cache_prompt=False,
     )
     assert explicit_off["cache_prompt"] is False
+
+
+def test_live_loop_stops_repeated_identical_clicks_even_when_dhash_changes(tmp_path: Path) -> None:
+    from friday_harness.runtime.context import LiveMotorContextBuilder
+    from friday_harness.runtime.live_loop import LiveActionLoop
+    from friday_harness.runtime.perception_service import PerceptionService
+    from friday_harness.runtime.runtime import FridayRuntime
+    from friday_harness.runtime.tools import ToolExecutor
+    from friday_harness.tool_registry import ToolRegistry
+
+    async def _run() -> None:
+        click_xml = "<tool_call><function=click><parameter=x>120</parameter><parameter=y>500</parameter></function></tool_call>"
+        adapter = FakeOmniAdapter(responses=[click_xml] * 6, token_delay_sec=0.0)
+        rt = FridayRuntime(adapter=adapter, memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            reg = ToolRegistry(profile="friday_mode")
+
+            class _FakeComp:
+                def policy_context(self, **_kwargs):
+                    import contextlib
+
+                    return contextlib.nullcontext()
+
+                def dispatch_tool(self, name, **kwargs):
+                    return {"success": True, "summary": "clicked"}
+
+            # Simulate screen dhash changing every tick (e.g. orb/HUD animation).
+            tick_num = {"n": 0}
+
+            def _cap():
+                from PIL import Image, ImageDraw
+
+                tick_num["n"] += 1
+                img = Image.new("RGB", (64, 64), (20, 20, 20))
+                d = ImageDraw.Draw(img)
+                d.rectangle([0, tick_num["n"] * 5, 63, tick_num["n"] * 5 + 10], fill=(240, 240, 240))
+                return {"image": img, "window_id": "w1", "dimensions": (1920, 1080), "origin": (0, 0)}
+
+            ps = PerceptionService(runtime=rt, frame_capture_fn=_cap)
+            ex = ToolExecutor(
+                runtime=rt,
+                registry=reg,
+                computer=_FakeComp(),
+                coordinate_binder=ps.binder,
+            )
+            rt.policy.grant_local_task_scope("t-repeat")
+            loop = LiveActionLoop(
+                runtime=rt,
+                context_builder=LiveMotorContextBuilder(registry=reg),
+                tool_executor=ex,
+                perception=ps,
+                max_ticks=8,
+            )
+            res = await loop.run(task_id="t-repeat", text="Find cats")
+            assert res.status == "completed"
+            assert len(res.tool_results) == 3
+            assert "3 times" in res.text
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())

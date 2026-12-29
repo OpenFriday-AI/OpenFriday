@@ -1034,6 +1034,7 @@ class FridayRuntimeService:
             )
 
     async def _stop_impl(self, reason: str) -> WorldState:
+        logger.info("FridayRuntimeService stop requested reason=%s", reason)
         self._deny_pending_approvals(reason)
         self.audio_service.flush_playback()
         state = await self.runtime.emit(
@@ -1045,6 +1046,7 @@ class FridayRuntimeService:
         return state
 
     async def _emergency_stop_impl(self, reason: str) -> Tuple[WorldState, float]:
+        logger.info("FridayRuntimeService emergency_stop requested reason=%s", reason)
         self._deny_pending_approvals(reason)
         self.audio_service.flush_playback()
         state, latency_ms = await self.runtime.trigger_emergency_stop(reason=reason)
