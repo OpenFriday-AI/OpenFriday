@@ -177,6 +177,11 @@ class PerceptionService:
         self._paused: bool = False
         self._poll_task: Optional[asyncio.Task[Any]] = None
         self._last_window_key: Tuple[str, str, str] = ("", "", "")
+        self._active_loop_probe: Optional[Callable[[], bool]] = None
+
+    def set_active_loop_probe(self, probe: Optional[Callable[[], bool]]) -> None:
+        """Register a probe returning True while `LiveActionLoop` holds a pinned tick frame."""
+        self._active_loop_probe = probe
 
     def set_capture_mute_callback(self, cb: Optional[Callable[[bool], Any]]) -> None:
         """Attach/clear the HUD capture-mute hook invoked around desktop captures."""
@@ -266,6 +271,10 @@ class PerceptionService:
         if self._consent_enabled:
             return True
         if self.runtime.state.ui_mode == "friday_mode":
+            # Avoid overwriting LiveActionLoop's pinned snapshot mid-inference; the loop
+            # captures its own fresh frame at the start of every tick via capture_once(force=True).
+            if self._active_loop_probe is not None and self._active_loop_probe():
+                return False
             return any(
                 t.status.value in ("running", "waiting_approval", "verifying")
                 for t in self.runtime.state.tasks

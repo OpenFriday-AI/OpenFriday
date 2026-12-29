@@ -359,6 +359,19 @@ class ToolExecutor:
         if x is None or y is None:
             return None
         env = self.runtime.state.environment
+        raw_coords = {
+            key: proposal.args.get(key)
+            for key in ("x", "y", "to_x", "to_y")
+            if key in proposal.args and proposal.args.get(key) is not None
+        }
+        for key, raw_val in raw_coords.items():
+            if isinstance(raw_val, bool):
+                return f"Invalid coordinate '{key}': expected a number (0-1000), got {raw_val!r}."
+            try:
+                float(raw_val)
+            except (TypeError, ValueError):
+                return f"Invalid coordinate '{key}': expected a single number (0-1000), got {raw_val!r}."
+
         if env.coordinates_valid:
             scaled_xy = scale_coordinate_args(
                 proposal.tool,
@@ -373,11 +386,11 @@ class ToolExecutor:
             ok, msg = binder.validate_action(
                 frame_id=frame_id,
                 window_id=window_id or None,
-                x=int(px),
-                y=int(py),
+                x=int(round(float(px))),
+                y=int(round(float(py))),
             )
         except Exception as exc:
-            return f"Coordinate binder validation error: {exc}"
+            return f"Invalid coordinates for {proposal.tool}: {exc}"
         if not ok:
             if self.telemetry_collector is not None:
                 with contextlib.suppress(Exception):

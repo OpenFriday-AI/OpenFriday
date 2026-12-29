@@ -619,8 +619,11 @@ class DesktopAssistantWindow(AssistantWindow):
         self._friday_stream_buffer = ""
 
         status_raw = str(result.get("status") or "completed").strip().lower()
-        was_stopped = bool(task_id and task_id == self._friday_stopped_task) or status_raw == "cancelled"
+        explicit_stop = bool(task_id and task_id == self._friday_stopped_task)
+        was_stopped = explicit_stop or (status_raw == "cancelled" and self._friday_mode_user_paused)
         error = str(result.get("error") or "").strip()
+        if "invalid literal for int()" in error or "coordinate binder validation error" in error.lower() or "invalid coordinate '" in error.lower():
+            error = "I couldn't aim at that target cleanly — try again."
         answer = self._safe_reply(result.get("text") or "")
 
         preserve_highlight = bool(self.is_friday_mode and self._friday_mode_recent_highlight)
@@ -815,7 +818,7 @@ class DesktopAssistantWindow(AssistantWindow):
         cognition = state.get("cognition") if isinstance(state.get("cognition"), dict) else {}
         phase_raw = str(cognition.get("phase") or "idle").strip().lower()
         if state.get("emergency_stopped") and (
-            self._friday_mode_user_paused or self.wave.state != AssistantState.LISTENING
+            self._friday_mode_user_paused or self._friday_stopped_task is not None
         ):
             phase = "paused"
         elif state.get("pending_approval"):
@@ -1742,8 +1745,8 @@ class DesktopAssistantWindow(AssistantWindow):
                     self.set_state(AssistantState.IDLE)
                     self._friday_mode.set_action_caption("Paused", "You took control")
             elif event_type == "task_finished":
-                fin_status = str(payload_evt.get("status") or "").strip().lower()
-                if self._friday_mode_user_paused or fin_status == "cancelled":
+                explicit_stop = bool(task_id and task_id == self._friday_stopped_task)
+                if self._friday_mode_user_paused or explicit_stop:
                     self._friday_mode.set_phase("paused")
                 else:
                     self._friday_mode.set_phase("listening")

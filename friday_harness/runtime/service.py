@@ -261,8 +261,10 @@ class FridayRuntimeService:
             perception=self.perception,
             cancel_cb=self._abort_adapter_sync,
         )
-        # Enable full-phase barge-in across generating, settling, tool exec, and speaking.
+        # Enable full-phase barge-in across generating, settling, tool exec, and speaking,
+        # and prevent background perception polling from overwriting LiveActionLoop's pinned frame mid-tick.
         self.runtime.set_active_loop_probe(lambda: self.live_action_loop.is_active)
+        self.perception.set_active_loop_probe(lambda: self.live_action_loop.is_active)
 
         self.capabilities: Optional[CapabilityMatrix] = None
         self.session: Optional[OmniSession] = None

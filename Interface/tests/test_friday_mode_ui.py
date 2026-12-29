@@ -862,3 +862,49 @@ def test_friday_mode_native_audio_chunk_lip_sync_and_whisper_disarm(qapp, tmp_pa
     finally:
         win.shutdown_workers()
         win.close()
+
+
+def test_friday_mode_cancelled_steering_stays_listening_and_sanitizes_coord_error(tmp_path):
+    cfg = ConfigManager(config_path=tmp_path / "config_cancel_stay.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_cancel_stay.json")
+    try:
+        assert win.enter_friday_mode() is True
+        win._friday_mode_user_paused = False
+        win._friday_stopped_task = None
+        win._friday_active_task_id = "friday-steer-1"
+
+        # Internal cancel (no user pause, no explicit stop) must NOT flip pill to paused.
+        win.apply_agent_event(
+            {
+                "event_type": "task_finished",
+                "task_id": "friday-steer-1",
+                "ui_mode": "friday_mode",
+                "payload": {"status": "cancelled"},
+            }
+        )
+        assert win._friday_mode.pill is not None
+        assert win._friday_mode.pill.phase == "listening"
+
+        win._handle_friday_mode_answer(
+            {"status": "cancelled", "text": "", "error": ""},
+            task_id="friday-steer-1",
+        )
+        assert win.wave.state == AssistantState.LISTENING
+
+        # Raw coordinate binder ValueError is replaced with a clean user-facing message.
+        seen_answers: list[str] = []
+        win._friday_mode.set_answer_text = lambda text, streaming=False: seen_answers.append(text)
+        win._friday_active_task_id = "friday-bad-coord"
+        win._handle_friday_mode_answer(
+            {
+                "status": "failed",
+                "text": "",
+                "error": "Blocked: Coordinate binder validation error: invalid literal for int() with base 10: '100, 900'",
+            },
+            task_id="friday-bad-coord",
+        )
+        assert seen_answers == ["I couldn't aim at that target cleanly — try again."]
+        assert win.wave.state == AssistantState.LISTENING
+    finally:
+        win.shutdown_workers()
+        win.close()

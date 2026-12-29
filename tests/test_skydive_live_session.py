@@ -1299,3 +1299,90 @@ def test_browser_and_web_search_distinguish_error_kinds(monkeypatch) -> None:
     assert res_net["success"] is False
     assert res_net["offline"] is True
     assert res_net["error_kind"] == "network_error"
+
+
+def test_tool_executor_rejects_malformed_coordinate_string_cleanly(tmp_path: Path) -> None:
+    from friday_harness.perception import CoordinateBinder, FrameBinding
+    from friday_harness.runtime.runtime import FridayRuntime
+    from friday_harness.runtime.tools import ToolExecutor
+    from friday_harness.tool_registry import ToolRegistry
+
+    async def _run() -> None:
+        rt = FridayRuntime(adapter=FakeOmniAdapter(responses=["ok"]), memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            binder = CoordinateBinder()
+            binder.bind(
+                FrameBinding(
+                    display_id="primary",
+                    window_id="w1",
+                    frame_id="frm-1",
+                    dimensions=(1920, 1080),
+                    scale=1.0,
+                    origin=(0, 0),
+                    monotonic_ns=1,
+                )
+            )
+            executor = ToolExecutor(
+                runtime=rt,
+                registry=ToolRegistry(profile="friday_mode"),
+                coordinate_binder=binder,
+            )
+            proposal = executor.build_proposal(
+                task_id="t1",
+                tool="click",
+                args={"x": "100, 900", "y": 900, "frame_id": "frm-1", "window_id": "w1"},
+            )
+            err = executor._validate_gui_coordinates(proposal)
+            assert err == "Invalid coordinate 'x': expected a single number (0-1000), got '100, 900'."
+            assert "invalid literal for int()" not in err
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_perception_skips_background_capture_while_live_loop_active(tmp_path: Path) -> None:
+    from friday_harness.runtime.perception_service import PerceptionService
+    from friday_harness.runtime.runtime import FridayRuntime
+
+    async def _run() -> None:
+        rt = FridayRuntime(adapter=FakeOmniAdapter(responses=["ok"]), memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            await rt.emit("mode.changed", {"ui_mode": "friday_mode"}, source="test")
+            await rt.emit("task.created", {"task_id": "f1", "goal": "demo"}, source="test")
+            await rt.emit("task.transitioned", {"task_id": "f1", "status": "ready"}, source="test")
+            await rt.emit("task.transitioned", {"task_id": "f1", "status": "running"}, source="test")
+            ps = PerceptionService(runtime=rt)
+            assert ps.should_capture() is True
+            ps.set_active_loop_probe(lambda: True)
+            assert ps.should_capture() is False
+            ps.set_active_loop_probe(lambda: False)
+            assert ps.should_capture() is True
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_llamacpp_chat_completions_payload_defaults_cache_prompt_and_slot() -> None:
+    from lfm3_inference_engines.engines.llamacpp_engine import LlamaCppInferenceEngine
+
+    payload = LlamaCppInferenceEngine._build_chat_completions_payload(
+        messages=[{"role": "user", "content": "hi"}],
+        max_new_tokens=64,
+        temperature=0.1,
+        top_p=0.9,
+    )
+    assert payload["cache_prompt"] is True
+    assert payload["id_slot"] == 0
+
+    explicit_off = LlamaCppInferenceEngine._build_chat_completions_payload(
+        messages=[{"role": "user", "content": "hi"}],
+        max_new_tokens=64,
+        temperature=0.1,
+        top_p=0.9,
+        cache_prompt=False,
+    )
+    assert explicit_off["cache_prompt"] is False

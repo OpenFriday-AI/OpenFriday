@@ -783,15 +783,15 @@ class LlamaCppInferenceEngine:
         """Build JSON request payload for llama-server /v1/chat/completions endpoint."""
         payload: Dict[str, Any] = {
             "messages": messages,
+            "id_slot": 0,
             "max_tokens": max_new_tokens,
             "temperature": temperature,
             "top_p": top_p,
+            "cache_prompt": True if cache_prompt is None else bool(cache_prompt),
             "stream": stream,
         }
         if stop is not None:
             payload["stop"] = stop
-        if cache_prompt is not None:
-            payload["cache_prompt"] = bool(cache_prompt)
         if reasoning_budget is not None:
             payload["reasoning_budget"] = int(reasoning_budget)
         if chat_template_kwargs is not None:
