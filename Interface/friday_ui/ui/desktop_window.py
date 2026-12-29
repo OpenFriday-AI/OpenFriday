@@ -144,6 +144,9 @@ class DesktopAssistantWindow(AssistantWindow):
         self._friday_active_task_id: str | None = None
         self._friday_stream_buffer: str = ""
         self._friday_stopped_task: str | None = None
+        self._friday_audio_io_mode: str = "stt_fallback"
+        self._friday_has_active_aec: bool = False
+        self._friday_native_audio_active: bool = False
         self._runtime_recovered: list[dict[str, Any]] = []
         self._runtime_degraded: list[dict[str, Any]] = []
         self._resize_grip: QSizeGrip | None = None
@@ -533,13 +536,9 @@ class DesktopAssistantWindow(AssistantWindow):
 
             QTimer.singleShot(0, hud, _apply)
             done.wait(timeout=0.06)
+        except Exception:
+            # Never mutate Qt HUD widgets directly from a background worker thread.
             return
-        except Exception:
-            pass
-        try:
-            hud.set_capture_muted(bool(muted))
-        except Exception:
-            pass
 
     def _submit_friday_mode(self, query: str) -> bool:
         """Submit or live-steer an isolated Friday Mode utterance without touching Docked tasks."""
@@ -555,8 +554,9 @@ class DesktopAssistantWindow(AssistantWindow):
                 if bridge.steer_friday_mode(cleaned, interrupt=True):
                     self._friday_mode_user_paused = False
                     self._friday_stream_buffer = ""
-                    self._friday_mode.set_action_caption("Switching", cleaned[:24])
+                    # Set THINKING phase before applying the two-tone caption so it isn't wiped.
                     self.set_state(AssistantState.THINKING)
+                    self._friday_mode.set_action_caption("Switching", cleaned[:24])
                     return True
             except Exception:
                 pass
@@ -829,7 +829,7 @@ class DesktopAssistantWindow(AssistantWindow):
         elif phase_raw == "speaking":
             phase = "speaking"
         elif phase_raw == "listening":
-            phase = "listening"
+            phase = "paused" if self._friday_mode_user_paused else "listening"
         elif phase_raw == "interrupted":
             phase = "interrupted"
         else:
@@ -878,9 +878,36 @@ class DesktopAssistantWindow(AssistantWindow):
             self._runtime_recovered = [dict(t) for t in tasks if isinstance(t, dict)]
 
     def _on_runtime_audio_chunk(self, data: bytes, metadata: dict[str, Any]) -> None:
-        # Native 24 kHz speech output playback is wired in a later phase; never
-        # block the runtime thread on Qt audio here.
-        return
+        """
+        Handle streamed 24 kHz native Omni (`LiquidCodec`) audio chunks on the Qt thread.
+        Actual DAC playback is drained off-thread by `AudioService._out_cb`; here we
+        update live orb lip-sync amplitude, suppress fallback TTS, and transition the
+        Friday Mode pill cleanly into `SPEAKING` while ignoring stopped/stale tasks.
+        """
+        if not data or not self.is_friday_mode or self._friday_mode_user_paused:
+            return
+        task_id = str((metadata or {}).get("task_id") or "")
+        if task_id and task_id == self._friday_stopped_task:
+            return
+        if self.config.friday_output_mode == "text":
+            return
+        # Never overlap QTextToSpeech fallback with native 24 kHz Omni speech output.
+        self._stop_speech()
+        self._friday_native_audio_active = True
+        if self.wave.state != AssistantState.SPEAKING:
+            self.set_state(AssistantState.SPEAKING)
+        try:
+            import numpy as np
+
+            usable = len(data) - (len(data) % 2)
+            if usable > 0:
+                samples = np.frombuffer(data[:usable], dtype="<i2").astype(np.float32) / 32768.0
+                rms = float(np.sqrt(np.mean(samples * samples)))
+                # Set after set_state(SPEAKING) because AcousticWave.set_state clears audio_level on entry.
+                self.wave.set_audio_level(min(1.0, rms * 6.0))
+        except Exception:
+            pass
+        self._idle_reset_timer.start(1200)
 
     def toggle_friday_mode(self) -> bool:
         if self.is_friday_mode:
@@ -930,7 +957,7 @@ class DesktopAssistantWindow(AssistantWindow):
                 self._harness_worker.cancel()
             except Exception:
                 pass
-        if self.wave.state == AssistantState.LISTENING:
+        if self.wave.state != AssistantState.IDLE:
             self.set_state(AssistantState.IDLE)
         if self._friday_mode.pill is not None:
             self._friday_mode.pill.set_phase("paused")
@@ -1458,19 +1485,22 @@ class DesktopAssistantWindow(AssistantWindow):
 
     @pyqtSlot(str)
     def receive_transcription(self, text: str) -> None:
-        """Capture native dictation as a draft, or auto-submit hands-free in Friday Mode."""
-        if self.wave.state != AssistantState.LISTENING:
-            return
+        """Capture native dictation as a draft, or auto-submit/live-steer hands-free in Friday Mode."""
         if self.is_friday_mode:
+            # Allow live voice interruption/steering while THINKING or SPEAKING (not only LISTENING),
+            # as long as the user has not explicitly paused Friday Mode.
+            if self._friday_mode_user_paused or self.wave.state == AssistantState.IDLE:
+                return
             cleaned = text.strip()
             if cleaned:
-                self._friday_mode_user_paused = False
                 self._friday_mode_recent_highlight = False
                 self._friday_mode.clear_answer()
                 self.action_hud.hide_hud()
                 self._submit_friday_mode(cleaned)
-            elif not self._friday_mode_user_paused and not self._is_running() and self.audio_worker is not None:
+            elif not self._friday_mode_user_paused and self.audio_worker is not None:
                 self.audio_worker.set_listening(True)
+            return
+        if self.wave.state != AssistantState.LISTENING:
             return
         self.set_state(AssistantState.IDLE)
         draft = self.desktop.draft()
@@ -1480,12 +1510,16 @@ class DesktopAssistantWindow(AssistantWindow):
 
     @pyqtSlot()
     def on_listening_timeout(self) -> None:
-        if self.is_friday_mode and not self._friday_mode_user_paused and not self._is_running():
-            # Continuous hands-free listening in Friday Mode: re-arm the mic instead of pausing.
-            if self.audio_worker is not None:
+        if self.is_friday_mode and not self._friday_mode_user_paused:
+            if not self._is_running():
+                # Continuous hands-free listening in Friday Mode: re-arm the mic instead of pausing.
+                if self.audio_worker is not None:
+                    self.audio_worker.set_listening(True)
+                if self.wave.state != AssistantState.LISTENING:
+                    self.set_state(AssistantState.LISTENING)
+            elif self.wave.state == AssistantState.THINKING and self.audio_worker is not None:
+                # Keep mic armed during THINKING so the user can live-steer/barge-in by voice.
                 self.audio_worker.set_listening(True)
-            if self.wave.state != AssistantState.LISTENING:
-                self.set_state(AssistantState.LISTENING)
             return
         if self.wave.state == AssistantState.LISTENING:
             self.set_state(AssistantState.IDLE)
@@ -1540,6 +1574,27 @@ class DesktopAssistantWindow(AssistantWindow):
         self._speech_engine.say(text)
 
     # Agent and approval events
+
+    def _sync_audio_listening(self, state: AssistantState) -> None:
+        worker = getattr(self, "audio_worker", None)
+        if worker is None:
+            return
+        if self.is_friday_mode:
+            # When AudioService owns native 16 kHz capture, disarm Whisper fallback (no dual-mic race).
+            if self._friday_audio_io_mode == "native":
+                worker.set_listening(False)
+                return
+            if not self._friday_mode_user_paused:
+                allow_speaking_mic = (
+                    self.config.friday_output_mode == "text"
+                    or self._friday_has_active_aec
+                )
+                keep_open = state in (AssistantState.LISTENING, AssistantState.THINKING) or (
+                    state == AssistantState.SPEAKING and allow_speaking_mic
+                )
+                worker.set_listening(keep_open)
+                return
+        super()._sync_audio_listening(state)
 
     def set_state(self, state: AssistantState) -> None:
         super().set_state(state)
@@ -1672,15 +1727,20 @@ class DesktopAssistantWindow(AssistantWindow):
                 resp_text = str(payload_evt.get("text") or "").strip()
                 if resp_text:
                     self._friday_mode.set_answer_text(resp_text, streaming=False)
+            elif event_type == "audio_io_mode_changed":
+                new_mode = str(payload_evt.get("mode") or "stt_fallback").strip().lower()
+                self._friday_audio_io_mode = new_mode
+                self._friday_has_active_aec = bool(payload_evt.get("has_active_aec", False))
+                self._sync_audio_listening(self.wave.state)
             elif event_type == "friday_steered":
                 steer_text = str(payload_evt.get("text") or "").strip()
                 self._friday_mode.set_action_caption("Switching", steer_text[:24])
             elif event_type == "user_input_override":
-                self._friday_mode_user_paused = True
                 self.action_hud.hide_hud()
-                self._friday_mode.set_action_caption("Paused", "You took control")
-                self._friday_mode.set_phase("paused")
-                self.set_state(AssistantState.IDLE)
+                if not self._friday_mode_user_paused:
+                    self._friday_mode_user_paused = True
+                    self.set_state(AssistantState.IDLE)
+                    self._friday_mode.set_action_caption("Paused", "You took control")
             elif event_type == "task_finished":
                 fin_status = str(payload_evt.get("status") or "").strip().lower()
                 if self._friday_mode_user_paused or fin_status == "cancelled":

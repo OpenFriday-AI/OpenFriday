@@ -281,7 +281,12 @@ class LlamaCppInferenceEngine:
         self.server_bin: Optional[str] = None
         self.server_url: str = f"http://127.0.0.1:{DEFAULT_SERVER_PORT}"
         self.use_server: bool = True
-        self.ctx_size: int = 4096
+        env_ctx = os.environ.get("OPENFRIDAY_CTX_SIZE", "").strip()
+        try:
+            parsed_ctx = int(env_ctx) if env_ctx else 8192
+        except ValueError:
+            parsed_ctx = 8192
+        self.ctx_size: int = max(2048, min(32768, parsed_ctx))
         self.mmproj_path: Optional[str] = None
         self._inference_lock = threading.RLock()
         self._active_resp: Any = None
@@ -291,20 +296,32 @@ class LlamaCppInferenceEngine:
 
         self._initialize_backend()
 
-    def _reset_http_conn(self) -> None:
-        conn = self._http_conn
-        self._http_conn = None
+    def _reset_http_conn(self, expected_conn: Optional[http.client.HTTPConnection] = None) -> None:
+        with self._active_resp_lock:
+            conn = self._http_conn
+            if expected_conn is not None and conn is not expected_conn:
+                conn = expected_conn
+            else:
+                self._http_conn = None
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
 
-    def _open_sse_post(self, path: str, body_bytes: bytes, timeout: float = 45.0) -> Any:
+    def _open_sse_post(
+        self,
+        path: str,
+        body_bytes: bytes,
+        timeout: float = 45.0,
+        abort_event: Optional[Any] = None,
+    ) -> Any:
         """POST JSON over a persistent keep-alive HTTP/1.1 connection to llama-server.
 
+        Uses local connection references under `_active_resp_lock` so concurrent
+        `abort_active_request()` calls never cause `AttributeError: 'NoneType'`.
         Transparently reconnects once if the previous keep-alive socket was closed
-        by the server or aborted by barge-in.
+        by the server, unless `abort_event` was tripped.
         """
         parsed = urllib.parse.urlparse(self.server_url)
         host = parsed.hostname or "127.0.0.1"
@@ -316,20 +333,41 @@ class LlamaCppInferenceEngine:
         }
         last_exc: Optional[Exception] = None
         for attempt in range(2):
+            if abort_event is not None and abort_event.is_set():
+                raise OSError("Request aborted before connect.")
+            conn: Optional[http.client.HTTPConnection] = None
+            stale_conn: Optional[http.client.HTTPConnection] = None
             try:
-                if self._http_conn is None or self._http_conn.host != host or self._http_conn.port != port:
-                    self._reset_http_conn()
-                    self._http_conn = http.client.HTTPConnection(host, port, timeout=timeout)
-                self._http_conn.request("POST", path, body=body_bytes, headers=headers)
-                resp = self._http_conn.getresponse()
+                with self._active_resp_lock:
+                    cur = self._http_conn
+                    if cur is None or cur.host != host or cur.port != port:
+                        stale_conn = cur
+                        conn = http.client.HTTPConnection(host, port, timeout=timeout)
+                        self._http_conn = conn
+                    else:
+                        conn = cur
+                if stale_conn is not None:
+                    try:
+                        stale_conn.close()
+                    except Exception:
+                        pass
+                if abort_event is not None and abort_event.is_set():
+                    self._reset_http_conn(conn)
+                    raise OSError("Request aborted before send.")
+                conn.request("POST", path, body=body_bytes, headers=headers)
+                if abort_event is not None and abort_event.is_set():
+                    self._reset_http_conn(conn)
+                    raise OSError("Request aborted before response.")
+                resp = conn.getresponse()
                 if resp.status >= 400:
                     err_body = resp.read().decode("utf-8", errors="replace")[:300]
+                    resp.close()
                     raise RuntimeError(f"llama-server HTTP {resp.status}: {err_body}")
                 return resp
-            except (http.client.HTTPException, OSError) as exc:
+            except (http.client.HTTPException, OSError, AttributeError) as exc:
                 last_exc = exc
-                self._reset_http_conn()
-                if attempt == 1:
+                self._reset_http_conn(conn)
+                if attempt == 1 or (abort_event is not None and abort_event.is_set()):
                     raise
         raise last_exc or RuntimeError("Failed to connect to llama-server.")
 
@@ -645,6 +683,7 @@ class LlamaCppInferenceEngine:
                 )
             elif self.active_backend == "cli":
                 has_audio = bool(kwargs.get("audio_path"))
+                abort_event = kwargs.get("abort_event")
                 if not has_audio and self._ensure_server_running():
                     try:
                         return self._generate_server(
@@ -658,7 +697,39 @@ class LlamaCppInferenceEngine:
                             **kwargs
                         )
                     except Exception as e:
+                        # Never spawn a cold CLI subprocess when the request was cancelled/aborted!
+                        if abort_event is not None and abort_event.is_set():
+                            logger.info("llama-server request aborted cleanly (%s); skipping CLI fallback.", e)
+                            return {
+                                "text": "",
+                                "prompt": prompt,
+                                "prompt_tokens": 0,
+                                "completion_tokens": 0,
+                                "total_tokens": 0,
+                                "usage": {},
+                                "device": self.device_name,
+                                "precision": self.precision,
+                                "backend": "llama-server (GPU)" if self.n_gpu_layers > 0 else "llama-server (CPU)",
+                                "n_gpu_layers": self.n_gpu_layers,
+                                "streamed": True,
+                                "aborted": True,
+                            }
                         logger.warning(f"llama-server request failed ({e}), falling back to CLI subprocess...")
+                if abort_event is not None and abort_event.is_set():
+                    return {
+                        "text": "",
+                        "prompt": prompt,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "usage": {},
+                        "device": self.device_name,
+                        "precision": self.precision,
+                        "backend": "llama-server (GPU)" if self.n_gpu_layers > 0 else "llama-server (CPU)",
+                        "n_gpu_layers": self.n_gpu_layers,
+                        "streamed": True,
+                        "aborted": True,
+                    }
                 return self._generate_cli(prompt, max_new_tokens, temperature, top_p, on_token=on_token, **kwargs)
             else:
                 self._ensure_backend_available()
@@ -826,10 +897,13 @@ class LlamaCppInferenceEngine:
             abort_event = kwargs.get("abort_event")
             aborted = False
 
-            resp = self._open_sse_post("/v1/chat/completions", body_bytes, timeout=45.0)
-            with self._active_resp_lock:
-                self._active_resp = resp
+            resp = None
             try:
+                resp = self._open_sse_post(
+                    "/v1/chat/completions", body_bytes, timeout=45.0, abort_event=abort_event
+                )
+                with self._active_resp_lock:
+                    self._active_resp = resp
                 if abort_event is not None and abort_event.is_set():
                     aborted = True
                 else:
@@ -862,25 +936,26 @@ class LlamaCppInferenceEngine:
                                     on_token(tok)
                             if choices[0].get("finish_reason") is not None:
                                 break
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError, http.client.HTTPException):
                 if abort_event is not None and abort_event.is_set():
                     aborted = True
                 else:
                     raise
             finally:
-                with self._active_resp_lock:
-                    if self._active_resp is resp:
-                        self._active_resp = None
-                try:
-                    # Drain trailing bytes only when not aborted so keep-alive stays reusable.
-                    if not aborted and not resp.isclosed():
-                        resp.read()
-                except Exception:
-                    self._reset_http_conn()
-                try:
-                    resp.close()
-                except Exception:
-                    self._reset_http_conn()
+                if resp is not None:
+                    with self._active_resp_lock:
+                        if self._active_resp is resp:
+                            self._active_resp = None
+                    try:
+                        # Drain trailing bytes only when not aborted so keep-alive stays reusable.
+                        if not aborted and not resp.isclosed():
+                            resp.read()
+                    except Exception:
+                        self._reset_http_conn()
+                    try:
+                        resp.close()
+                    except Exception:
+                        self._reset_http_conn()
                 if aborted:
                     self._reset_http_conn()
 
@@ -914,6 +989,16 @@ class LlamaCppInferenceEngine:
                 usage_payload["cache_n"] = timings["cache_n"]
             usage_payload.setdefault("ttft_sec", round(prefill_ms / 1000.0, 4))
             usage_payload.setdefault("tokens_per_sec", round(decode_tps, 2))
+            logger.info(
+                "llama-server chat done: aborted=%s cache_n=%s prompt_n=%d prompt_ms=%.0f pred_n=%d pred_ms=%.0f wall_ms=%.0f",
+                aborted,
+                usage_payload.get("cache_n"),
+                prompt_tokens,
+                prefill_ms,
+                completion_tokens,
+                decode_ms,
+                wall_latency * 1000.0,
+            )
 
             return {
                 "text": full_text,
@@ -996,10 +1081,13 @@ class LlamaCppInferenceEngine:
             abort_event = kwargs.get("abort_event")
             aborted = False
 
-            resp = self._open_sse_post("/completion", body_bytes, timeout=45.0)
-            with self._active_resp_lock:
-                self._active_resp = resp
+            resp = None
             try:
+                resp = self._open_sse_post(
+                    "/completion", body_bytes, timeout=45.0, abort_event=abort_event
+                )
+                with self._active_resp_lock:
+                    self._active_resp = resp
                 if abort_event is not None and abort_event.is_set():
                     aborted = True
                 else:
@@ -1029,25 +1117,26 @@ class LlamaCppInferenceEngine:
                             if raw_cache is not None:
                                 cache_n = int(raw_cache)
                             break
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError, http.client.HTTPException):
                 if abort_event is not None and abort_event.is_set():
                     aborted = True
                 else:
                     raise
             finally:
-                with self._active_resp_lock:
-                    if self._active_resp is resp:
-                        self._active_resp = None
-                try:
-                    # Drain trailing bytes only when not aborted so keep-alive stays reusable.
-                    if not aborted and not resp.isclosed():
-                        resp.read()
-                except Exception:
-                    self._reset_http_conn()
-                try:
-                    resp.close()
-                except Exception:
-                    self._reset_http_conn()
+                if resp is not None:
+                    with self._active_resp_lock:
+                        if self._active_resp is resp:
+                            self._active_resp = None
+                    try:
+                        # Drain trailing bytes only when not aborted so keep-alive stays reusable.
+                        if not aborted and not resp.isclosed():
+                            resp.read()
+                    except Exception:
+                        self._reset_http_conn()
+                    try:
+                        resp.close()
+                    except Exception:
+                        self._reset_http_conn()
                 if aborted:
                     self._reset_http_conn()
 

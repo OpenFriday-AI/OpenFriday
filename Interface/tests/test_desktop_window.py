@@ -265,6 +265,7 @@ def test_settings_arrows_cycle_and_save_each_synth_wave(window, desktop_qapp):
     window.resize(320, 420)
     settings = window.desktop
     QTest.mouseClick(settings._settings_button, Qt.MouseButton.LeftButton)
+    desktop_qapp.processEvents()
     selector = settings._wave_selector
     assert selector._name.accessibleName() == "Obsidian"
     assert selector._position.text() == "1 of 4"
@@ -1040,6 +1041,7 @@ def test_history_hides_new_button_and_mouse_clicks_avoid_focus_ring(desktop_qapp
     assert not view._privacy_back_button.property("focusVisible")
     QTest.mouseClick(view._close_privacy_button, Qt.MouseButton.LeftButton)
     desktop_qapp.processEvents()
+    view.set_screen_available(True)
     QTest.mouseClick(view._screen_button, Qt.MouseButton.LeftButton)
     desktop_qapp.processEvents()
     assert view._screen_popover.isVisible()

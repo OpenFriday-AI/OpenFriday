@@ -53,7 +53,28 @@ _ABS_IDLE_RESET_NS = 150_000_000  # 150 ms gap resets touchpad anchor so new tap
 # EVIOCGABS(axis) = _IOR('E', 0x40 + axis, struct input_absinfo[24 bytes])
 _EVIOCGABS_BASE = (2 << 30) | (24 << 16) | (ord("E") << 8) | 0x40
 
-_IGNORED_DEVICE_TOKENS = ("friday", "uinput", "virtual")
+_IGNORED_DEVICE_TOKENS = (
+    "friday",
+    "uinput",
+    "virtual",
+    "lid switch",
+    "power button",
+    "sleep button",
+    "video bus",
+    "pc speaker",
+    "hdmi",
+    "headphone",
+    "sof-hda-dsp",
+    "microphone",
+    "acpi",
+)
+
+
+def _is_ignored_evdev_name(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    if not low:
+        return False
+    return any(tok in low for tok in _IGNORED_DEVICE_TOKENS)
 
 
 def _read_sysfs_device_name(event_name: str) -> str:
@@ -77,8 +98,7 @@ def _discover_linux_evdev_paths() -> List[Tuple[str, str]]:
     found: List[Tuple[str, str]] = []
     for entry in sorted(dev_dir.glob("event*")):
         name = _read_sysfs_device_name(entry.name)
-        low = name.lower()
-        if any(tok in low for tok in _IGNORED_DEVICE_TOKENS):
+        if _is_ignored_evdev_name(name):
             continue
         if os.access(entry, os.R_OK):
             found.append((str(entry), name or entry.name))
@@ -150,6 +170,7 @@ class UserInputOverrideMonitor:
         poll_interval_sec: float = 0.03,
         cursor_pos_fn: Optional[Callable[[], Optional[Tuple[int, int]]]] = None,
         prefer_evdev: bool = True,
+        should_report_fn: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._on_override = on_override
         self.pointer_threshold_px = max(2, int(pointer_threshold_px))
@@ -157,6 +178,7 @@ class UserInputOverrideMonitor:
         self.poll_interval_sec = max(0.01, float(poll_interval_sec))
         self._cursor_pos_fn = cursor_pos_fn or _default_cursor_pos
         self._prefer_evdev = bool(prefer_evdev)
+        self._should_report_fn = should_report_fn
 
         self._lock = threading.Lock()
         self._synthetic_until_ns: int = 0
@@ -189,11 +211,21 @@ class UserInputOverrideMonitor:
         with self._lock:
             return ts < self._synthetic_until_ns
 
+    def set_should_report_fn(self, fn: Optional[Callable[[], bool]]) -> None:
+        """Set or clear the predicate gating when raw input counts as a takeover."""
+        self._should_report_fn = fn
+
     def report_raw_activity(self, input_kind: str, *, delta_px: int = 0, now_ns: Optional[int] = None) -> bool:
         """
         Evaluate a raw activity signal (also used directly by unit tests).
         Returns True if `on_override` was fired.
         """
+        if self._should_report_fn is not None:
+            try:
+                if not self._should_report_fn():
+                    return False
+            except Exception:
+                return False
         kind = "keyboard" if str(input_kind).lower().startswith("key") else "mouse"
         ts = time.monotonic_ns() if now_ns is None else now_ns
         if kind == "mouse" and delta_px and delta_px < self.pointer_threshold_px:

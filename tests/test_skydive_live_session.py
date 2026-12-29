@@ -528,3 +528,774 @@ def test_evdev_abs_threshold_and_cache_reuse_in_perception(tmp_path: Path) -> No
             svc.shutdown()
 
     asyncio.run(_run())
+
+
+def test_evdev_filters_non_hid_devices_without_blocking_microsoft_peripherals() -> None:
+    from friday_harness.input_monitor import _is_ignored_evdev_name
+
+    assert _is_ignored_evdev_name("Lid Switch") is True
+    assert _is_ignored_evdev_name("Power Button") is True
+    assert _is_ignored_evdev_name("Video Bus") is True
+    assert _is_ignored_evdev_name("PC Speaker") is True
+    assert _is_ignored_evdev_name("sof-hda-dsp Headphone") is True
+    assert _is_ignored_evdev_name("sof-hda-dsp Mic") is True
+    assert _is_ignored_evdev_name("Friday-Abs-Mouse") is True
+    assert _is_ignored_evdev_name("Microsoft Ergonomic Keyboard") is False
+    assert _is_ignored_evdev_name("ELAN07E0:00 04F3:31A5 Touchpad") is False
+    assert _is_ignored_evdev_name("AT Translated Set 2 keyboard") is False
+
+
+def test_input_override_ignored_when_friday_not_controlling_desktop(tmp_path: Path) -> None:
+    async def _run() -> None:
+        svc = FridayRuntimeService(
+            adapter=FakeOmniAdapter(responses=["ok"]),
+            memory_db_path=tmp_path / "mem.db",
+            enable_knowledge_tools=False,
+            enable_mcp=False,
+            enable_input_monitor=False,
+        )
+        emitted: List[dict] = []
+        svc.set_callback("agent_event", lambda ev: emitted.append(ev))
+        svc.start()
+        try:
+            await svc.set_ui_mode("friday_mode")
+            # While idle/listening (no active motor loop or gui_lease), mouse/key activity
+            # MUST NOT pause Friday Mode, increment override_count, or emit override events.
+            assert svc.input_monitor.report_raw_activity("mouse", delta_px=80) is False
+            assert svc.input_monitor.report_raw_activity("keyboard") is False
+            svc._on_os_input_override("mouse")
+            assert svc.input_monitor.override_count == 0
+            assert not any(e.get("event_type") == "user_input_override" for e in emitted)
+            assert svc.runtime.state.user.override is False
+
+            # While holding a GUI lease (Friday driving the desktop), takeover fires immediately.
+            svc.policy_broker.gui_lease.acquire("task-motor-1")
+            try:
+                assert svc.input_monitor.report_raw_activity("mouse", delta_px=80) is True
+                assert svc.input_monitor.override_count == 1
+                assert svc.policy_broker.gui_lease.holder is None
+                assert any(e.get("event_type") == "user_input_override" for e in emitted)
+            finally:
+                svc.policy_broker.gui_lease.release("task-motor-1")
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_os_control_kwin_get_active_window_handles_no_last_focused_and_empty_matches(monkeypatch) -> None:
+    import subprocess
+    from unittest.mock import patch
+    from friday_harness.os_control import OsController
+
+    monkeypatch.setenv("FRIDAY_HEADLESS", "0")
+    ctrl = OsController()
+    ctrl.system = "Linux"
+    ctrl._last_focused_window = None
+
+    with patch("shutil.which", side_effect=lambda b: "/usr/bin/qdbus6" if b == "qdbus6" else None):
+        sample = '[("0_{12345678-1234-1234-1234-123456789abc}", "Docs - Firefox", "firefox", 1.0, 1.0, {})]'
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=sample, stderr="")):
+            win = ctrl.get_active_window()
+            assert win["title"] == "Docs - Firefox"
+            assert win["window_id"] == "0_{12345678-1234-1234-1234-123456789abc}"
+
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr="")):
+            win = ctrl.get_active_window()
+            assert win["title"] == "Unknown"
+
+
+def test_llamacpp_open_sse_post_skips_retry_when_aborted() -> None:
+    from unittest.mock import patch
+    from lfm3_inference_engines.engines.llamacpp_engine import LlamaCppInferenceEngine
+
+    eng = object.__new__(LlamaCppInferenceEngine)
+    eng.server_url = "http://127.0.0.1:8080"
+    eng._http_conn = None
+    eng._active_resp_lock = threading.Lock()
+    abort_ev = threading.Event()
+    attempts = {"n": 0}
+
+    class _FakeConn:
+        host = "127.0.0.1"
+        port = 8080
+
+        def request(self, *_a, **_kw):
+            attempts["n"] += 1
+            abort_ev.set()
+            raise OSError("socket aborted")
+
+        def close(self):
+            pass
+
+    with patch("http.client.HTTPConnection", return_value=_FakeConn()):
+        try:
+            eng._open_sse_post("/v1/chat/completions", b"{}", abort_event=abort_ev)
+            assert False, "Expected OSError on aborted request"
+        except OSError:
+            pass
+    assert attempts["n"] == 1
+
+
+def test_llamacpp_abort_never_falls_back_to_cli_and_handles_none_close() -> None:
+    from unittest.mock import patch
+    from lfm3_inference_engines.engines.llamacpp_engine import LlamaCppInferenceEngine
+
+    eng = object.__new__(LlamaCppInferenceEngine)
+    eng.active_backend = "cli"
+    eng.server_url = "http://127.0.0.1:18089"
+    eng.device_name = "test"
+    eng.precision = "Q4_K_M"
+    eng.n_gpu_layers = 99
+    eng.ctx_size = 8192
+    eng._inference_lock = threading.RLock()
+    eng._active_resp = None
+    eng._active_resp_lock = threading.Lock()
+    eng._active_proc = None
+    eng._http_conn = None
+
+    abort_ev = threading.Event()
+
+    def _boom_server(*_a, **_kw):
+        abort_ev.set()
+        raise AttributeError("'NoneType' object has no attribute 'close'")
+
+    with (
+        patch.object(eng, "_ensure_server_running", return_value=True),
+        patch.object(eng, "_generate_server", side_effect=_boom_server),
+        patch.object(eng, "_generate_cli", side_effect=AssertionError("Must never fall back to CLI on abort!")),
+    ):
+        res = eng.generate("hello", abort_event=abort_ev)
+    assert res["aborted"] is True
+    assert res["text"] == ""
+
+
+def test_tool_executor_type_text_extends_synthetic_window_even_on_error(tmp_path: Path) -> None:
+    async def _run() -> None:
+        windows: List[float] = []
+        comp = MagicMock()
+        comp.dispatch_tool.side_effect = RuntimeError("paste hiccup")
+        svc = FridayRuntimeService(
+            adapter=FakeOmniAdapter(responses=["ok"]),
+            memory_db_path=tmp_path / "mem.db",
+            computer=comp,
+            frame_capture_fn=lambda: {
+                "image": _solid_img(),
+                "dimensions": (1000, 1000),
+                "app_name": "Editor",
+                "window_title": "Note",
+            },
+            enable_knowledge_tools=False,
+            enable_mcp=False,
+            enable_input_monitor=False,
+        )
+        svc.tool_executor.set_synthetic_input_callback(lambda ms: windows.append(float(ms)))
+        svc.start()
+        try:
+            await svc.set_ui_mode("friday_mode")
+            await svc.perception.capture_once(force=True)
+            svc.policy_broker.grant_local_task_scope("task-synth")
+            try:
+                proposal = svc.tool_executor.build_proposal(
+                    task_id="task-synth",
+                    tool="type_text",
+                    args={"text": "∫ x² dx = x³/3 + C"},
+                )
+                try:
+                    await svc.tool_executor.execute(proposal)
+                except RuntimeError:
+                    pass
+            finally:
+                svc.policy_broker.revoke_local_task_scope("task-synth")
+            assert len(windows) == 2
+            assert windows[0] >= 500.0
+            assert windows[1] >= 400.0
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_friday_mode_isolated_session_turns_and_episodic_memory(tmp_path: Path) -> None:
+    async def _run() -> None:
+        comp = MagicMock()
+        comp.dispatch_tool.return_value = {"success": True}
+        adapter = _ScriptedAdapter(
+            responses=[
+                "I do not see any cats on this screen.",
+                "You just asked me to look for cats.",
+                "<tool_call><function=type_text><parameter=text>cats</parameter></function></tool_call>",
+                "Typed cats.",
+            ]
+        )
+        svc = FridayRuntimeService(
+            adapter=adapter,
+            memory_db_path=tmp_path / "mem.db",
+            computer=comp,
+            frame_capture_fn=lambda: {
+                "image": _solid_img(),
+                "dimensions": (1000, 1000),
+                "app_name": "Browser",
+                "window_title": "Home",
+            },
+            enable_knowledge_tools=False,
+            enable_mcp=False,
+            enable_input_monitor=False,
+        )
+        svc.live_action_loop.post_action_settle_min_sec = 0.0
+        svc.live_action_loop.post_action_settle_sec = 0.01
+        svc.start()
+        try:
+            # Seed a Docked-only memory record that MUST never leak into Friday Mode.
+            svc.runtime.memory.put(
+                tier="episodic",
+                kind="task_outcome",
+                content="DockedMode: secret cats file details",
+                provenance="observed_result",
+                status="verified",
+            )
+            await svc.set_ui_mode("friday_mode")
+            r1 = await svc.submit_text("Look for cats")
+            assert r1["status"] == "completed"
+            # Bare conversational reply must NOT pollute episodic SQLite table.
+            assert all(
+                not rec.content.startswith("FridayMode:")
+                for rec in svc.runtime.memory.list_records(tier="episodic")
+            )
+
+            # Turn 2 MUST include Turn 1 in <session_history> with byte-identical system_prompt.
+            r2 = await svc.submit_text("What did I just ask?")
+            assert r2["status"] == "completed"
+            inp1, inp2 = adapter.received_inputs[0], adapter.received_inputs[1]
+            assert inp1.system_prompt == inp2.system_prompt
+            assert "<session_history>" in inp2.text
+            assert "Look for cats" in inp2.text
+            assert "I do not see any cats on this screen." in inp2.text
+            assert "secret cats file details" not in inp2.text
+
+            # Turn 3 runs a real verified tool action -> persisted as FridayMode episodic record.
+            r3 = await svc.submit_text("Type cats in the search box")
+            assert r3["status"] == "completed"
+            friday_recs = [
+                rec for rec in svc.runtime.memory.list_records(tier="episodic")
+                if rec.content.startswith("FridayMode:")
+            ]
+            assert len(friday_recs) == 1
+            assert "Actions: type_text" in friday_recs[0].content
+
+            # Re-entering Friday Mode clears the in-session rolling dialogue buffer.
+            await svc.set_ui_mode("docked")
+            await svc.set_ui_mode("friday_mode")
+            assert svc.live_action_loop.session_turns == []
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_mouse_override_ignored_during_post_action_inference_tick(tmp_path: Path) -> None:
+    async def _run() -> None:
+        comp = MagicMock()
+        comp.dispatch_tool.return_value = {"success": True}
+        tick2_started = threading.Event()
+        override_during_tick2 = {"fired": False}
+        svc_ref = {}
+
+        async def _on_gen(call_num, _sess, _inputs):
+            if call_num == 2:
+                tick2_started.set()
+                override_during_tick2["fired"] = svc_ref["svc"].input_monitor.report_raw_activity(
+                    "mouse", delta_px=120
+                )
+
+        adapter = _ScriptedAdapter(
+            responses=[
+                "<tool_call><function=type_text><parameter=text>hello</parameter></function></tool_call>",
+                "Typed hello.",
+            ],
+            on_generate=_on_gen,
+        )
+        svc = FridayRuntimeService(
+            adapter=adapter,
+            memory_db_path=tmp_path / "mem.db",
+            computer=comp,
+            frame_capture_fn=lambda: {
+                "image": _solid_img(),
+                "dimensions": (1000, 1000),
+                "app_name": "Editor",
+                "window_title": "Doc",
+            },
+            enable_knowledge_tools=False,
+            enable_mcp=False,
+            enable_input_monitor=False,
+        )
+        svc_ref["svc"] = svc
+        svc.live_action_loop.post_action_settle_min_sec = 0.0
+        svc.live_action_loop.post_action_settle_sec = 0.01
+        svc.start()
+        try:
+            await svc.set_ui_mode("friday_mode")
+            res = await svc.submit_text("Type hello")
+            assert tick2_started.is_set()
+            assert override_during_tick2["fired"] is False
+            assert res["status"] == "completed"
+            assert res["text"] == "Typed hello."
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_pbfdaf_aec_128ms_tail_cancels_echo_and_freezes_on_double_talk() -> None:
+    import numpy as np
+    from friday_bridge.audio_pipeline import AcousticEchoCanceller
+
+    rng = np.random.default_rng(42)
+    aec = AcousticEchoCanceller(sample_rate=16_000, filter_taps=2048, block_size=320, prefer_native=False)
+    assert aec.tail_ms == 128.0
+    assert aec.backend == "pbfdaf_128ms"
+
+    # Simulate a delayed speaker-to-mic echo (400 samples = 25 ms delay, beyond legacy 32-tap AEC!).
+    far = rng.normal(0.0, 0.25, size=32_000).astype(np.float32)
+    delay = 400
+    mic = np.zeros_like(far)
+    mic[delay:] = 0.65 * far[:-delay]
+
+    early_err = []
+    late_err = []
+    for i in range(0, len(far), 320):
+        out = aec.process(mic[i : i + 320], far[i : i + 320])
+        energy = float(np.mean(out * out))
+        if i < 3200:
+            early_err.append(energy)
+        elif i >= 22400:
+            late_err.append(energy)
+    # After convergence, residual echo energy MUST drop substantially vs early frames!
+    assert np.mean(late_err) < np.mean(early_err) * 0.25
+
+    # Loud near-end barge-in triggers double-talk detection so weights freeze safely.
+    loud_near = np.full(320, 0.7, dtype=np.float32)
+    quiet_far = np.full(320, 0.02, dtype=np.float32)
+    aec.process(loud_near, quiet_far)
+    assert aec.double_talk_active is True
+
+
+def test_adaptive_vad_rejects_low_rumble_and_detects_speech_band() -> None:
+    import numpy as np
+    from friday_bridge.audio_pipeline import AudioCapturePipeline, float32_to_pcm16_bytes
+
+    cap = AudioCapturePipeline(
+        input_sample_rate=16_000,
+        block_ms=20,
+        vad_rms_threshold=0.025,
+        onset_blocks=2,
+        enable_aec=False,
+        prefer_native_vad=False,
+    )
+    t = np.arange(320, dtype=np.float32) / 16_000.0
+    # 60 Hz HVAC rumble slightly above raw RMS threshold must be rejected by spectral band gate.
+    rumble = 0.045 * np.sin(2.0 * np.pi * 60.0 * t)
+    rumble_pcm = float32_to_pcm16_bytes(rumble)
+    assert cap.process_block(rumble_pcm).kind == "silence"
+    assert cap.process_block(rumble_pcm).kind == "silence"
+
+    # 1 kHz voice-band tone cleanly triggers speech.started after onset_blocks.
+    voice = 0.055 * np.sin(2.0 * np.pi * 1000.0 * t)
+    voice_pcm = float32_to_pcm16_bytes(voice)
+    assert cap.process_block(voice_pcm).kind == "silence"
+    assert cap.process_block(voice_pcm).kind == "speech.started"
+
+
+def test_service_negotiates_audio_io_mode_from_capabilities(tmp_path: Path) -> None:
+    from friday_bridge.omni_adapter import CapabilityMatrix
+
+    async def _run() -> None:
+        class _NativeCapsAdapter(FakeOmniAdapter):
+            async def capabilities(self) -> CapabilityMatrix:
+                return CapabilityMatrix(
+                    backend_name="lfm3-rs-test",
+                    streaming_text=True,
+                    image=True,
+                    audio_in_16k=True,
+                    audio_in_mode="incremental_prefill",
+                    incremental_audio_prefill=True,
+                    speech_out_24k=True,
+                    full_duplex=True,
+                )
+
+        events: List[dict] = []
+        svc = FridayRuntimeService(
+            adapter=_NativeCapsAdapter(responses=["ok"]),
+            memory_db_path=tmp_path / "mem.db",
+            enable_knowledge_tools=False,
+            enable_mcp=False,
+            enable_input_monitor=False,
+            on_agent_event=lambda e: events.append(e),
+        )
+        svc.start()
+        try:
+            await svc.set_ui_mode("friday_mode")
+            assert svc.audio_io_mode == "native"
+            diag = svc.diagnostics_snapshot()
+            assert diag["audio"]["io_mode"] == "native"
+            assert diag["audio"]["has_active_aec"] is True
+            assert diag["audio"]["aec_tail_ms"] == 128.0
+            assert any(
+                e.get("event_type") == "audio_io_mode_changed" and e["payload"]["mode"] == "native"
+                for e in events
+            )
+            await svc.set_ui_mode("docked")
+            assert svc.audio_io_mode == "stt_fallback"
+        finally:
+            svc.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_llama_adapter_drains_stale_audio_buffer_when_explicit_audio_supplied() -> None:
+    async def _run() -> None:
+        seen_audio_sizes: List[int] = []
+
+        class _RecordingConnector:
+            def generate(self, **kwargs):
+                ap = kwargs.get("audio_path")
+                seen_audio_sizes.append(Path(ap).stat().st_size if ap else 0)
+                return {"text": "ok", "aborted": False}
+
+        adapter = LlamaServerOmniAdapter(connector=_RecordingConnector())
+        sess = await adapter.open_session(SessionConfig())
+        # Simulate stale audio left in buffer before explicit turn.
+        await adapter.append_audio(sess, b"\x01\x00" * 1600)
+        assert sess.buffered_audio_bytes() == 3200
+
+        explicit_pcm = b"\x02\x00" * 800  # 1600 bytes -> 1644-byte WAV
+        async for _ in adapter.generate(sess, TurnInputs(text="", audio_16k_pcm=explicit_pcm)):
+            pass
+        assert sess.buffered_audio_bytes() == 0
+        assert seen_audio_sizes[0] == 1600 + 44
+
+        # Next text-only turn must NOT replay the stale 3200-byte buffered clip.
+        async for _ in adapter.generate(sess, TurnInputs(text="follow up")):
+            pass
+        assert seen_audio_sizes[1] == 0
+
+    asyncio.run(_run())
+
+
+def test_audio_service_no_double_submission_when_on_utterance_set(tmp_path: Path) -> None:
+    import numpy as np
+
+    from friday_bridge.audio_pipeline import AudioCapturePipeline, float32_to_pcm16_bytes
+    from friday_bridge.audio_service import AudioService
+    from friday_harness.runtime.runtime import FridayRuntime
+
+    async def _run() -> None:
+        received: List[bytes] = []
+
+        async def _cb(pcm: bytes, *, audio_streamed: bool = False) -> None:
+            received.append(pcm)
+
+        rt = FridayRuntime(
+            adapter=FakeOmniAdapter(responses=["ok"], incremental_audio_prefill=False),
+            memory_db_path=tmp_path / "mem.db",
+        )
+        await rt.start()
+        try:
+            cap = AudioCapturePipeline(
+                input_sample_rate=16_000,
+                block_ms=20,
+                preroll_ms=40,
+                vad_rms_threshold=0.05,
+                onset_blocks=1,
+                hangover_blocks=2,
+                enable_aec=False,
+                prefer_native_vad=False,
+            )
+            svc = AudioService(runtime=rt, capture=cap, on_utterance=_cb)
+            t = np.arange(320, dtype=np.float32) / 16_000.0
+            voiced = float32_to_pcm16_bytes((0.35 * np.sin(2.0 * np.pi * 500.0 * t)).astype(np.float32))
+            silent = b"\x00\x00" * 320
+
+            await svc.feed_mic_block(voiced)
+            await svc.feed_mic_block(silent)
+            evt = await svc.feed_mic_block(silent)
+            assert evt.kind == "speech.ended"
+            await asyncio.sleep(0.02)
+            assert len(received) == 1
+            assert rt.session.buffered_audio_bytes() == 0
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_audio_service_streams_80ms_incremental_chunks_during_speech_active(tmp_path: Path) -> None:
+    import numpy as np
+
+    from friday_bridge.audio_pipeline import AudioCapturePipeline, float32_to_pcm16_bytes
+    from friday_bridge.audio_service import AudioService
+    from friday_bridge.omni_adapter import AUDIO_PREFILL_STEP_BYTES
+    from friday_harness.runtime.runtime import FridayRuntime
+
+    async def _run() -> None:
+        cb_calls: List[tuple[int, bool]] = []
+
+        async def _cb(pcm: bytes, *, audio_streamed: bool = False) -> None:
+            cb_calls.append((len(pcm), audio_streamed))
+
+        adapter = FakeOmniAdapter(responses=["ok"], incremental_audio_prefill=True)
+        rt = FridayRuntime(adapter=adapter, memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            rt.capabilities = await adapter.capabilities()
+            cap = AudioCapturePipeline(
+                input_sample_rate=16_000,
+                block_ms=20,
+                preroll_ms=40,
+                vad_rms_threshold=0.05,
+                onset_blocks=1,
+                hangover_blocks=2,
+                enable_aec=False,
+                prefer_native_vad=False,
+            )
+            svc = AudioService(runtime=rt, capture=cap, on_utterance=_cb)
+            t = np.arange(320, dtype=np.float32) / 16_000.0
+            voiced = float32_to_pcm16_bytes((0.35 * np.sin(2.0 * np.pi * 600.0 * t)).astype(np.float32))
+            silent = b"\x00\x00" * 320
+
+            # 10 blocks x 20 ms = 200 ms = 6400 bytes -> 2 full 80 ms chunks (5120 B) BEFORE speech.ended!
+            for _ in range(10):
+                evt = await svc.feed_mic_block(voiced)
+                assert evt.kind in ("speech.started", "speech.active")
+            assert len(adapter.prefilled_audio_chunks) >= 2
+            assert all(len(c) == AUDIO_PREFILL_STEP_BYTES for c in adapter.prefilled_audio_chunks)
+
+            # Finish utterance and verify exact byte parity with no loss or duplication.
+            await svc.feed_mic_block(silent)
+            end_evt = await svc.feed_mic_block(silent)
+            assert end_evt.kind == "speech.ended"
+            await asyncio.sleep(0.02)
+
+            streamed_total = sum(len(c) for c in adapter.prefilled_audio_chunks) + rt.session.buffered_audio_bytes()
+            assert streamed_total == len(end_evt.utterance_pcm_16k or b"")
+            assert cb_calls == [(len(end_evt.utterance_pcm_16k or b""), True)]
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_barge_in_captured_utterances_is_bounded(tmp_path: Path) -> None:
+    import numpy as np
+
+    from friday_bridge.audio_pipeline import (
+        AudioCapturePipeline,
+        BargeInController,
+        float32_to_pcm16_bytes,
+    )
+    from friday_harness.runtime.runtime import FridayRuntime
+
+    async def _run() -> None:
+        rt = FridayRuntime(adapter=FakeOmniAdapter(responses=["ok"]), memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            cap = AudioCapturePipeline(
+                input_sample_rate=16_000,
+                block_ms=20,
+                preroll_ms=20,
+                vad_rms_threshold=0.05,
+                onset_blocks=1,
+                hangover_blocks=1,
+                enable_aec=False,
+                prefer_native_vad=False,
+            )
+            bi = BargeInController(runtime=rt, capture=cap, max_captured_utterances=4)
+            t = np.arange(320, dtype=np.float32) / 16_000.0
+            voiced = float32_to_pcm16_bytes((0.35 * np.sin(2.0 * np.pi * 500.0 * t)).astype(np.float32))
+            silent = b"\x00\x00" * 320
+            for _ in range(10):
+                await bi.ingest_mic_block(voiced)
+                await bi.ingest_mic_block(silent)
+            assert len(bi.captured_utterances) == 4
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_llama_adapter_refuses_concurrent_worker_while_abort_wedged() -> None:
+    async def _run() -> None:
+        release = threading.Event()
+        calls = 0
+
+        class _WedgedConnector:
+            def generate(self, **kwargs):
+                nonlocal calls
+                calls += 1
+                release.wait(timeout=2.0)
+                return {"text": "", "aborted": True}
+
+            def abort_active(self):
+                pass  # Intentionally ignore abort to simulate wedged socket/driver.
+
+        adapter = LlamaServerOmniAdapter(connector=_WedgedConnector())
+        sess = await adapter.open_session(SessionConfig())
+
+        async def _consume():
+            out = []
+            async for ch in adapter.generate(sess, TurnInputs(text="first")):
+                out.append(ch)
+            return out
+
+        task = asyncio.create_task(_consume())
+        await asyncio.sleep(0.03)
+        await adapter.cancel(sess)
+        first_chunks = await asyncio.wait_for(task, timeout=1.0)
+        assert any(c.kind == "cancelled" for c in first_chunks)
+        assert adapter.last_abort_wedged is True
+
+        # Second request while first thread is still alive MUST NOT start a concurrent call.
+        second_chunks = [c async for c in adapter.generate(sess, TurnInputs(text="second"))]
+        assert calls == 1
+        assert any(c.kind == "error" and c.metadata.get("wedged_abort") for c in second_chunks)
+
+        release.set()
+        await asyncio.sleep(0.05)
+
+    asyncio.run(_run())
+
+
+def test_browser_read_news_and_lookup_tutorial_return_honest_offline(monkeypatch) -> None:
+    import urllib.request
+    from friday_harness.browser import BrowserController
+
+    def _boom(*args, **kwargs):
+        raise OSError("network offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    browser = BrowserController()
+
+    news = browser.read_news(topic="ai", open_in_browser=False)
+    assert news["success"] is False
+    assert news["offline"] is True
+    assert news["headlines"] == []
+    assert news["results"] == []
+
+    tut = browser.lookup_tutorial(topic="rust async", open_in_browser=False)
+    assert tut["success"] is False
+    assert tut["offline"] is True
+    assert tut["results"] == []
+    assert tut["top_tutorial"] is None
+
+
+def test_audio_service_dispatch_consumer_serializes_async_append_audio_fifo(tmp_path: Path) -> None:
+    from friday_bridge.audio_pipeline import AudioBlockEvent
+    from friday_bridge.audio_service import AudioService
+    from friday_harness.runtime.runtime import FridayRuntime
+
+    async def _run() -> None:
+        order: List[str] = []
+
+        class _SlowFirstChunkAdapter(FakeOmniAdapter):
+            async def append_audio(self, session, pcm_16k: bytes) -> None:
+                tag = pcm_16k.decode("ascii")
+                # First chunk intentionally yields longer than second chunk.
+                await asyncio.sleep(0.05 if tag == "chunk1" else 0.005)
+                order.append(tag)
+
+        async def _cb(pcm: bytes, *, audio_streamed: bool = False) -> None:
+            order.append(f"end:{audio_streamed}")
+
+        rt = FridayRuntime(adapter=_SlowFirstChunkAdapter(responses=["ok"]), memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            svc = AudioService(runtime=rt, on_utterance=_cb)
+            q: asyncio.Queue = asyncio.Queue()
+            task = asyncio.create_task(svc._dispatch_consumer(q))
+            q.put_nowait((AudioBlockEvent(kind="speech.active", pcm_16k=b"c1", rms=0.2), [b"chunk1"], True))
+            q.put_nowait((AudioBlockEvent(kind="speech.active", pcm_16k=b"c2", rms=0.2), [b"chunk2"], True))
+            q.put_nowait((AudioBlockEvent(kind="speech.ended", pcm_16k=b"", rms=0.0, utterance_pcm_16k=b"full"), [], True))
+            q.put_nowait(None)
+            await asyncio.wait_for(task, timeout=2.0)
+            await asyncio.sleep(0.02)
+            assert order == ["chunk1", "chunk2", "end:True"]
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_browser_and_web_search_distinguish_error_kinds(monkeypatch) -> None:
+    import io
+    import urllib.error
+    import urllib.request
+
+    from friday_harness.browser import BrowserController
+    from friday_harness.knowledge_tools import web_search
+
+    class _FakeResp(io.BytesIO):
+        def __init__(self, body: bytes, status: int = 200) -> None:
+            super().__init__(body)
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    browser = BrowserController()
+
+    # 1. HTTP 429 -> rate_limited (NOT offline)
+    def _429(*args, **kwargs):
+        raise urllib.error.HTTPError("https://lite.duckduckgo.com/lite/", 429, "Too Many Requests", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _429)
+    res_429 = web_search("python", browser=browser)
+    assert res_429["success"] is False
+    assert res_429["offline"] is False
+    assert res_429["error_kind"] == "rate_limited"
+
+    # 2. CAPTCHA HTML -> blocked (NOT offline)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResp(b"<html><body>Please complete the CAPTCHA challenge-form</body></html>"),
+    )
+    res_cap = web_search("python", browser=browser)
+    assert res_cap["success"] is False
+    assert res_cap["offline"] is False
+    assert res_cap["error_kind"] == "blocked"
+
+    # 3. Unknown HTML with no result links -> parse_mismatch (NOT offline)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResp(b"<html><body><div>Redesigned markup</div></body></html>"),
+    )
+    res_pm = web_search("python", browser=browser)
+    assert res_pm["success"] is False
+    assert res_pm["offline"] is False
+    assert res_pm["error_kind"] == "parse_mismatch"
+
+    # 4. Genuine empty results page -> success=True, offline=False, no_results
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **k: _FakeResp(b"<html><body>No results found.</body></html>"),
+    )
+    res_empty = web_search("zzzznonexistent", browser=browser)
+    assert res_empty["success"] is True
+    assert res_empty["offline"] is False
+    assert res_empty["error_kind"] == "no_results"
+    assert res_empty["citations"] == []
+
+    # 5. Network failure -> success=False, offline=True, network_error
+    def _net(*args, **kwargs):
+        raise OSError("dns failure")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _net)
+    res_net = web_search("python", browser=browser)
+    assert res_net["success"] is False
+    assert res_net["offline"] is True
+    assert res_net["error_kind"] == "network_error"

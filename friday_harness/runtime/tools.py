@@ -415,18 +415,26 @@ class ToolExecutor:
             policy_ctx["sandbox_config"] = self.sandbox_config
 
         def _invoke() -> Dict[str, Any]:
-            if proposal.tool in GUI_ACTION_TOOLS and self._synthetic_input_cb is not None:
+            is_gui = proposal.tool in GUI_ACTION_TOOLS and self._synthetic_input_cb is not None
+            # Clipboard-based type_text (wl-copy/xclip + sleep + Ctrl+V + sleep + restore)
+            # and drags routinely exceed 250 ms; keep suppression covering both execution
+            # and asynchronous Wayland/X11 event delivery.
+            pre_ms = 550.0 if proposal.tool in ("type_text", "press_key", "drag") else 350.0
+            post_ms = 450.0 if proposal.tool in ("type_text", "press_key", "drag") else 300.0
+            if is_gui:
                 with contextlib.suppress(Exception):
-                    self._synthetic_input_cb(250.0)
-            with comp.policy_context(
-                safety_policy=getattr(comp, "safety_policy", None),
-                human_hook=None,
-                context=policy_ctx,
-            ):
-                res = comp.dispatch_tool(proposal.tool, **exec_args)
-            if proposal.tool in GUI_ACTION_TOOLS and self._synthetic_input_cb is not None:
-                with contextlib.suppress(Exception):
-                    self._synthetic_input_cb(120.0)
+                    self._synthetic_input_cb(pre_ms)
+            try:
+                with comp.policy_context(
+                    safety_policy=getattr(comp, "safety_policy", None),
+                    human_hook=None,
+                    context=policy_ctx,
+                ):
+                    res = comp.dispatch_tool(proposal.tool, **exec_args)
+            finally:
+                if is_gui:
+                    with contextlib.suppress(Exception):
+                        self._synthetic_input_cb(post_ms)
             if isinstance(res, dict):
                 return res
             return {"success": bool(res), "action": proposal.tool, "output": res}

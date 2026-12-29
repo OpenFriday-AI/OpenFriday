@@ -504,12 +504,17 @@ class WaveSelector(QFrame):
             (self._previous, Qt.Key.Key_Left, -1), (self._next, Qt.Key.Key_Right, 1),
         ):
             button.setFixedSize(34, 34)
+            # Carousel arrows need click focus so Left/Right keys work immediately after clicking;
+            # FocusVisibleTracker suppresses the visual outline on mouse clicks.
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.clicked.connect(lambda _checked, offset=offset: self._cycle(offset))
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(button.click)
 
         self._thumbnail = _WavePreviewStage(wave, self)
+        stage_row.setFixedHeight(self._thumbnail.height())
+        stage_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         stage_layout.addWidget(self._previous, 0, Qt.AlignmentFlag.AlignVCenter)
         stage_layout.addStretch(1)
         stage_layout.addWidget(self._thumbnail, 0, Qt.AlignmentFlag.AlignCenter)
@@ -522,6 +527,7 @@ class WaveSelector(QFrame):
         self._name = ElidedLabel(size=13, weight=600)
         self._name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._subtitle = label(size=11, tone="muted")
+        self._subtitle.setWordWrap(False)
         self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         meta_layout.addWidget(self._name)
         meta_layout.addWidget(self._subtitle)
@@ -545,6 +551,14 @@ class WaveSelector(QFrame):
         root.addWidget(footer)
 
         self.set_style(int(wave.style))
+        # Keep the carousel at its polished natural height inside compact settings scroll areas.
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        hint_h = self.sizeHint().height()
+        if hint_h > 0 and self.minimumHeight() < hint_h:
+            self.setMinimumHeight(hint_h)
 
     def set_style(self, style: int) -> None:
         self._index = self._styles.index(style)

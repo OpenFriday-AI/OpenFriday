@@ -422,10 +422,11 @@ class LlamaServerOmniAdapter(OmniAdapter):
         if session.closed:
             raise RuntimeError(f"Session '{session.session_id}' is closed.")
 
-        # Collect buffered utterance audio if no explicit audio_path was supplied.
-        raw_audio = inputs.audio_16k_pcm
-        if raw_audio is None and session.buffered_audio_bytes() > 0:
-            raw_audio = session.consume_audio_buffer()
+        # Always drain session audio buffer so stale audio can never replay on a later turn.
+        buffered_audio = session.consume_audio_buffer()
+        raw_audio = inputs.audio_16k_pcm if inputs.audio_16k_pcm is not None else buffered_audio
+        if inputs.audio_path is not None and inputs.audio_16k_pcm is None:
+            raw_audio = None
 
         tmp_wav_path: Optional[str] = None
         effective_audio_path = inputs.audio_path
@@ -517,8 +518,33 @@ class LlamaServerOmniAdapter(OmniAdapter):
                 token_q.put(None)
 
         worker_thread: Optional[threading.Thread] = None
+        worker_still_alive = False
         try:
             async with self._inference_semaphore:
+                prev_worker = self._active_worker
+                if prev_worker is not None and prev_worker.is_alive():
+                    if self._connector is not None and hasattr(self._connector, "abort_active"):
+                        try:
+                            self._connector.abort_active()
+                        except Exception:
+                            logger.debug("Connector abort_active failed while draining wedged worker", exc_info=True)
+                    await asyncio.to_thread(prev_worker.join, 0.5)
+                    if prev_worker.is_alive():
+                        self.last_abort_wedged = True
+                        worker_still_alive = True
+                        logger.error(
+                            "Previous inference worker %s is still alive after abort; refusing concurrent connector access.",
+                            prev_worker.name,
+                        )
+                        yield OmniChunk(
+                            kind="error",
+                            text="Previous inference request is still draining after abort; please retry shortly.",
+                            metadata={"generation_id": gen_id, "wedged_abort": True},
+                        )
+                        return
+                    self.last_abort_wedged = False
+                    self._active_worker = None
+
                 worker_thread = threading.Thread(
                     target=_worker, name=f"OmniGen-{gen_id}", daemon=True
                 )
@@ -540,19 +566,20 @@ class LlamaServerOmniAdapter(OmniAdapter):
                     if chunk is None:
                         break
                     yield chunk
-                # Bounded wait so rapid barge-in follow-ups don't race a wedged worker lock.
+                # Bounded wait so rapid barge-in follow-ups don't block forever.
                 if worker_thread is not None and worker_thread.is_alive():
                     await asyncio.to_thread(worker_thread.join, 0.15)
                     if worker_thread.is_alive():
                         self.last_abort_wedged = True
+                        worker_still_alive = True
                         logger.warning(
-                            "Aborted worker thread %s still alive after 150ms; backend slot may still be draining.",
+                            "Aborted worker thread %s still alive after 150ms; backend slot pinned until thread exits.",
                             worker_thread.name,
                         )
                     else:
                         self.last_abort_wedged = False
         finally:
-            if self._active_worker is worker_thread:
+            if not worker_still_alive and self._active_worker is worker_thread:
                 self._active_worker = None
             session.active_generation_id = None
             if tmp_wav_path and os.path.exists(tmp_wav_path):

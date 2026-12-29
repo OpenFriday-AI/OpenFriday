@@ -449,14 +449,20 @@ class _OrbCapsuleStage(QWidget):
         orb_sz = self._orb.size()
         total_w = max(orb_sz.width(), cap_sz.width()) + 6
         total_h = orb_sz.height() + self.GAP_PX + cap_h + 4
-        self.setFixedSize(total_w, total_h)
+        target_size = QSize(total_w, total_h)
+        if self.size() != target_size or self.minimumSize() != target_size or self.maximumSize() != target_size:
+            self.setFixedSize(total_w, total_h)
 
         orb_x = (total_w - orb_sz.width()) // 2
-        self._orb.setGeometry(orb_x, 0, orb_sz.width(), orb_sz.height())
+        orb_geo = QRect(orb_x, 0, orb_sz.width(), orb_sz.height())
+        if self._orb.geometry() != orb_geo:
+            self._orb.setGeometry(orb_geo)
 
         cap_x = (total_w - cap_sz.width()) // 2
         cap_y = orb_sz.height() + self.GAP_PX
-        self._capsule.setGeometry(cap_x, cap_y, cap_sz.width(), cap_h)
+        cap_geo = QRect(cap_x, cap_y, cap_sz.width(), cap_h)
+        if self._capsule.geometry() != cap_geo:
+            self._capsule.setGeometry(cap_geo)
         self._orb.raise_()
 
 
@@ -783,19 +789,37 @@ class FridayModePill(QWidget):
         self._orb_widget.set_reduced_motion(enabled)
 
     def set_phase(self, phase: str, detail: Optional[str] = None) -> None:
-        self._phase = str(phase or "paused").strip().lower()
-        text = detail if detail else _PHASE_LABELS.get(self._phase, self._phase.title())
-        self._status_label.setText(html.escape(text))
-        if self._phase in ("paused", "interrupted", "idle"):
+        norm_phase = str(phase or "paused").strip().lower()
+        if norm_phase in ("paused", "interrupted", "idle"):
             btn_mode = "play"
-        elif self._phase in ("listening", "prefilling"):
+        elif norm_phase in ("listening", "prefilling"):
             btn_mode = "pause"
         else:
             btn_mode = "stop"
-        self._stop_btn.set_mode(btn_mode)
-        self._orb_widget.set_phase(self._phase)
-        self._stage.sync_geometry()
-        self._relayout_preserve_bottom()
+
+        phase_changed = norm_phase != self._phase
+        btn_changed = self._stop_btn.mode != btn_mode
+
+        # Short-circuit redundant phase updates so custom captions (e.g. "Paused · You took control")
+        # are not wiped and the pill never thrashes geometry on Wayland or X11.
+        if not phase_changed and not btn_changed and detail is None:
+            return
+
+        self._phase = norm_phase
+        label_changed = False
+        if phase_changed or detail is not None:
+            text = detail if detail else _PHASE_LABELS.get(self._phase, self._phase.title())
+            escaped = html.escape(text)
+            if self._status_label.text() != escaped:
+                self._status_label.setText(escaped)
+                label_changed = True
+        if btn_changed:
+            self._stop_btn.set_mode(btn_mode)
+        if phase_changed:
+            self._orb_widget.set_phase(self._phase)
+        if label_changed or phase_changed:
+            self._stage.sync_geometry()
+            self._relayout_preserve_bottom()
 
     def _on_stop_or_resume_clicked(self) -> None:
         if self._phase in ("paused", "interrupted", "idle"):
@@ -813,9 +837,12 @@ class FridayModePill(QWidget):
         if not p and not s:
             return
         if s:
-            self._status_label.setText(f'<b>{p}</b> <span style="color:#9CA3AF;">{s}</span>')
+            rendered = f'<b>{p}</b> <span style="color:#9CA3AF;">{s}</span>'
         else:
-            self._status_label.setText(f"<b>{p}</b>")
+            rendered = f"<b>{p}</b>"
+        if self._status_label.text() == rendered:
+            return
+        self._status_label.setText(rendered)
         self._stage.sync_geometry()
         self._relayout_preserve_bottom()
 
@@ -880,6 +907,12 @@ class FridayModePill(QWidget):
             self.layout().activate()
         sz = self.sizeHint()
         w, h = max(1, sz.width()), max(1, sz.height())
+        if QGuiApplication.platformName().startswith("wayland"):
+            # Wayland forbids client-driven window positioning; calling setGeometry(x, y, w, h)
+            # fights the compositor and makes the floating pill jump across the screen.
+            if self.size() != QSize(w, h):
+                self.resize(w, h)
+            return
         if not self._anchored_once or self._anchor_bottom_center is None:
             if self.size() != QSize(w, h):
                 self.resize(w, h)

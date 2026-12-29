@@ -189,7 +189,7 @@ class LiveActionLoop:
     DEFAULT_MAX_ACTIONS_PER_TICK = 3
     DEFAULT_DEADLINE_SEC = 120.0
     DEFAULT_MAX_NEW_TOKENS = 224
-    DEFAULT_DELTA_MAX_DIM = 384
+    DEFAULT_DELTA_MAX_DIM = 320
 
     def __init__(
         self,
@@ -207,6 +207,7 @@ class LiveActionLoop:
         settle_poll_sec: float = 0.03,
         enable_delta_frames: Any = "auto",
         enable_accessibility_hints: bool = True,
+        include_episodic_memory: bool = True,
         max_no_progress_ticks: int = 3,
         persist_episodic_outcomes: bool = True,
         cancel_cb: Optional[Callable[[], Any]] = None,
@@ -228,11 +229,14 @@ class LiveActionLoop:
         # True/"always" sends on every frame transition; False disables second-image delta encoding.
         self.enable_delta_frames = enable_delta_frames
         self.enable_accessibility_hints = bool(enable_accessibility_hints)
+        self.include_episodic_memory = bool(include_episodic_memory)
         self.max_no_progress_ticks = max(2, int(max_no_progress_ticks))
         self.persist_episodic_outcomes = bool(persist_episodic_outcomes)
         self._cancel_cb = cancel_cb
 
         self._recent_actions: Deque[str] = deque(maxlen=max(1, context_builder.max_recent_actions))
+        max_turns = max(1, getattr(context_builder, "max_session_turns", 6))
+        self._session_turns: Deque[Tuple[str, str]] = deque(maxlen=max_turns)
         self._steering_queue: Deque[SteeringMessage] = deque(maxlen=16)
         self._encoded_cache: Dict[str, Tuple[str, Optional[str]]] = {}  # frame_id -> (full_b64, delta_b64)
         self._thumb_cache: Dict[str, Any] = {}  # frame_id -> 64x64 grayscale ndarray
@@ -240,6 +244,7 @@ class LiveActionLoop:
         self._prev_snapshot: Optional[BoundFrameSnapshot] = None
         self._runtime_loop: Optional[asyncio.AbstractEventLoop] = None
         self._active: bool = False
+        self._motor_active: bool = False
         self._interrupt_requested: bool = False
         self.last_settle_ms: float = 0.0
         self.last_steering_pivots: int = 0
@@ -252,18 +257,47 @@ class LiveActionLoop:
         return self._active
 
     @property
+    def has_motor_activity(self) -> bool:
+        """True only while a Friday Mode turn is actively driving desktop I/O."""
+        return self._active and self._motor_active
+
+    @property
     def recent_actions(self) -> List[str]:
         return list(self._recent_actions)
 
+    @property
+    def session_turns(self) -> List[Tuple[str, str]]:
+        return list(self._session_turns)
+
     def reset_session(self) -> None:
-        """Clear rolling motor state when entering/exiting a Friday Mode session."""
+        """Clear rolling motor & dialogue state when entering/exiting a Friday Mode session."""
         self._recent_actions.clear()
+        self._session_turns.clear()
         self._steering_queue.clear()
         self._encoded_cache.clear()
         self._thumb_cache.clear()
         self._image_cache.clear()
         self._prev_snapshot = None
+        self._motor_active = False
         self._interrupt_requested = False
+
+    def _retrieve_friday_episodic_refs(self, query: str) -> List[Any]:
+        """Retrieve strictly Friday Mode-scoped verified episodic records (never Docked history)."""
+        if not self.include_episodic_memory or not query.strip():
+            return []
+        try:
+            hits = self.runtime.memory.search(query, tiers=["episodic"], limit=6)
+        except Exception:
+            return []
+        scoped = [
+            rec
+            for rec in hits
+            if getattr(rec, "status", "") == "verified"
+            and getattr(rec, "provenance", "") == "observed_result"
+            and str(getattr(rec, "content", "") or "").startswith("FridayMode:")
+            and "Actions:" in str(getattr(rec, "content", "") or "")
+        ]
+        return scoped[:2]
 
     def steer(
         self,
@@ -562,7 +596,7 @@ class LiveActionLoop:
                 prev_img = self._image_cache.get(prev.frame_id)
                 if prev_img is not None:
                     prev_b64 = await asyncio.to_thread(
-                        _encode_frame_image_base64, prev_img, self.DEFAULT_DELTA_MAX_DIM, 70
+                        _encode_frame_image_base64, prev_img, self.DEFAULT_DELTA_MAX_DIM, 65
                     )
                     if cached is not None and prev_b64:
                         self._encoded_cache[prev.frame_id] = (cached[0], prev_b64)
@@ -616,6 +650,7 @@ class LiveActionLoop:
         cancelled = False
 
         self._active = True
+        self._motor_active = False
         self._interrupt_requested = False
         with contextlib.suppress(RuntimeError):
             self._runtime_loop = asyncio.get_running_loop()
@@ -643,12 +678,14 @@ class LiveActionLoop:
                     pending_interrupted = True
 
                 prev_dhash = self._prev_snapshot.dhash if self._prev_snapshot is not None else None
+                tick_t0_ns = time.monotonic_ns()
                 snapshot = await self._acquire_tick_snapshot(
                     tick_idx=tick_idx,
                     explicit_path=image_path,
                     explicit_b64=image_base64,
                     prev_dhash=prev_dhash,
                 )
+                capture_ms = (time.monotonic_ns() - tick_t0_ns) / 1_000_000.0
                 prior_mutating = bool(
                     last_action_sig
                     and not last_action_sig.startswith(("wait(", "highlight("))
@@ -657,6 +694,11 @@ class LiveActionLoop:
                     snapshot, prior_action_was_mutating=prior_mutating
                 )
                 acc_hint = await self._query_accessibility_hint()
+                memory_refs = (
+                    self._retrieve_friday_episodic_refs(active_text)
+                    if tick_idx == 1 and active_text
+                    else []
+                )
 
                 # Track no-progress only when a non-wait action ran on the prior tick.
                 if tick_idx > 1 and ui_changed is False and last_action_sig and not last_action_sig.startswith("wait("):
@@ -687,8 +729,9 @@ class LiveActionLoop:
                     break
 
                 user_speaking = bool(self.runtime.state.user.speaking)
+                session_turns_snapshot = list(self._session_turns)
                 logger.info(
-                    "FridayMode tick=%d task=%s frame=%s win=%s coords_valid=%s has_image=%s has_delta=%s",
+                    "FridayMode tick=%d task=%s frame=%s win=%s coords_valid=%s has_image=%s has_delta=%s session_turns=%d mem_refs=%d capture_ms=%.0f",
                     tick_idx,
                     task_id,
                     snapshot.frame_id or "none",
@@ -696,10 +739,15 @@ class LiveActionLoop:
                     snapshot.coordinates_valid,
                     bool(snapshot.image_base64 or snapshot.image_path),
                     bool(prev_delta_b64),
+                    len(session_turns_snapshot),
+                    len(memory_refs),
+                    capture_ms,
                 )
                 inputs = self.context_builder.build(
                     text=active_text,
                     recent_actions=list(self._recent_actions),
+                    session_turns=session_turns_snapshot,
+                    memory_refs=memory_refs,
                     frame=snapshot.to_state_dict(),
                     user_speaking=user_speaking,
                     interrupted=pending_interrupted,
@@ -726,11 +774,15 @@ class LiveActionLoop:
                 step_error = ""
                 step_cancelled = False
                 intent_emitted = False
+                gen_t0_ns = time.monotonic_ns()
+                first_tok_ms: Optional[float] = None
 
                 async def _on_chunk(chunk: OmniChunk) -> None:
-                    nonlocal step_done_text, step_error, step_cancelled, intent_emitted
+                    nonlocal step_done_text, step_error, step_cancelled, intent_emitted, first_tok_ms
                     if chunk.kind == "text":
                         if chunk.text:
+                            if first_tok_ms is None:
+                                first_tok_ms = (time.monotonic_ns() - gen_t0_ns) / 1_000_000.0
                             step_tokens.append(chunk.text)
                             if not intent_emitted:
                                 joined = "".join(step_tokens)
@@ -778,6 +830,17 @@ class LiveActionLoop:
                     status = "failed"
                     logger.exception("LiveActionLoop tick %d failed", tick_idx)
                     break
+                gen_ms = (time.monotonic_ns() - gen_t0_ns) / 1_000_000.0
+                logger.info(
+                    "FridayMode tick=%d task=%s gen_done ttft_ms=%.0f gen_ms=%.0f cache_n=%s cancelled=%s steering_q=%d",
+                    tick_idx,
+                    task_id,
+                    first_tok_ms if first_tok_ms is not None else -1.0,
+                    gen_ms,
+                    last_meta.get("cache_n"),
+                    step_cancelled,
+                    len(self._steering_queue),
+                )
 
                 # Steering interrupt during generation pivots cleanly to next tick (does not cancel session).
                 if self._steering_queue and not self._should_abort_now():
@@ -832,6 +895,9 @@ class LiveActionLoop:
                                 priority=EventPriority.LIVE_CONVERSATION,
                                 task_id=task_id,
                             )
+                    if self._steering_queue and not self._should_abort_now():
+                        pending_interrupted = True
+                        continue
                     break
 
                 # Execute safe micro-batch (up to `max_actions_per_tick`) with strict
@@ -954,14 +1020,21 @@ class LiveActionLoop:
                         )
                         break
 
-                    # Execute motor tool through shared PolicyBroker + ToolExecutor using **pinned** frame_id
-                    bound_args = self._bind_frame_args(call, snapshot)
-                    proposal = self.tool_executor.build_proposal(
-                        task_id=task_id,
-                        tool=call.tool,
-                        args=bound_args,
-                    )
-                    exec_res = await self.tool_executor.execute(proposal)
+                    # Execute motor tool through shared PolicyBroker + ToolExecutor using **pinned** frame_id.
+                    # Keep `_motor_active` scoped strictly to active motor execution so moving the mouse
+                    # during subsequent model inference (post-action observation) does not self-pause.
+                    exec_res = None
+                    try:
+                        self._motor_active = True
+                        bound_args = self._bind_frame_args(call, snapshot)
+                        proposal = self.tool_executor.build_proposal(
+                            task_id=task_id,
+                            tool=call.tool,
+                            args=bound_args,
+                        )
+                        exec_res = await self.tool_executor.execute(proposal)
+                    finally:
+                        self._motor_active = False
                     logger.info(
                         "FridayMode tick=%d batch=%d/%d tool=%s args=%s ok=%s err=%s",
                         tick_idx,
@@ -1005,6 +1078,7 @@ class LiveActionLoop:
                     final_text = f"Completed {tick_idx} live actions."
                     break
         finally:
+            self._motor_active = False
             self._active = False
             self._interrupt_requested = False
             self._runtime_loop = None
@@ -1018,13 +1092,47 @@ class LiveActionLoop:
 
         duration_ms = (time.monotonic_ns() - started_ns) / 1_000_000.0
 
-        if self.persist_episodic_outcomes and status == "completed" and (final_text or all_tool_results):
+        # Persist this turn into Friday Mode's isolated in-session rolling dialogue buffer.
+        if status == "completed" and (active_text or pending_updates):
+            effective_user_turn = active_text
+            if pending_updates:
+                joined_updates = "; ".join(pending_updates[-3:])
+                effective_user_turn = (
+                    f"{effective_user_turn} [update: {joined_updates}]"
+                    if effective_user_turn
+                    else joined_updates
+                )
+            if final_text:
+                reply_summary = final_text
+            elif all_tool_results:
+                done_tools = ", ".join(r.proposal.tool for r in all_tool_results if r.success)
+                reply_summary = f"Completed: {done_tools}." if done_tools else "Attempted action."
+            else:
+                reply_summary = ""
+            if effective_user_turn or reply_summary:
+                self._session_turns.append((effective_user_turn[:240], reply_summary[:280]))
+
+        # Only persist verified episodic records when real tool actions succeeded
+        # (avoids polluting SQLite FTS5 with misheard bare conversational chatter).
+        has_successful_action = any(r.success for r in all_tool_results)
+        if self.persist_episodic_outcomes and status == "completed" and has_successful_action:
             self._persist_episodic_summary(
                 task_id=task_id,
                 goal=active_text or "[live_voice]",
                 answer=final_text or "live action completed",
                 tool_results=all_tool_results,
             )
+
+        logger.info(
+            "FridayMode task=%s ended status=%s duration_ms=%.0f ticks=%d tools=%d cache_n=%s error=%r",
+            task_id,
+            status,
+            duration_ms,
+            len(steps),
+            len(all_tool_results),
+            last_meta.get("cache_n"),
+            error_message[:120] if error_message else "",
+        )
 
         return TurnRunResult(
             task_id=task_id,

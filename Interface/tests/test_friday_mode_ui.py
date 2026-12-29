@@ -684,3 +684,181 @@ def test_exiting_friday_mode_mid_flight_cancels_friday_turn_without_docked_leak(
         win.shutdown_workers()
         win.close()
         service.shutdown()
+
+
+def test_friday_mode_user_input_override_does_not_thrash_or_get_overwritten(qapp, tmp_path: Path):
+    cfg = ConfigManager(config_path=tmp_path / "config_override_ui.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_override_ui.json")
+    try:
+        assert win.enter_friday_mode() is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+        assert pill.phase == "listening"
+
+        relayout_calls = {"n": 0}
+        orig_relayout = pill._relayout_preserve_bottom
+
+        def _counted_relayout():
+            relayout_calls["n"] += 1
+            orig_relayout()
+
+        pill._relayout_preserve_bottom = _counted_relayout  # type: ignore[method-assign]
+
+        # First override transitions to paused ONCE and keeps the "You took control" caption visible.
+        win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
+        assert win._friday_mode_user_paused is True
+        assert pill.phase == "paused"
+        assert "Paused" in pill._status_label.text()
+        assert "You took control" in pill._status_label.text()
+        assert relayout_calls["n"] == 2  # Once for phase->paused, once for final caption; never wiped back!
+
+        # Repeated overrides while already paused must NOT thrash layout or caption.
+        relayout_calls["n"] = 0
+        win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
+        win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
+        assert relayout_calls["n"] == 0
+        assert "You took control" in pill._status_label.text()
+
+        # Stale runtime cognition.phase="listening" while user-paused must stay paused and keep caption.
+        win._on_runtime_state_changed(
+            {
+                "emergency_stopped": False,
+                "unattended_allowed": True,
+                "cognition": {"phase": "listening"},
+                "tasks": [],
+            }
+        )
+        assert pill.phase == "paused"
+        assert "You took control" in pill._status_label.text()
+        assert relayout_calls["n"] == 0
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+
+def test_friday_mode_pill_wayland_relayout_uses_resize_never_setgeometry(qapp, monkeypatch):
+    from unittest.mock import patch
+
+    pill = FridayModePill(autofade_ms=5000)
+    try:
+        pill.show()
+        qapp.processEvents()
+        with patch("friday_ui.ui.friday_mode.QGuiApplication.platformName", return_value="wayland"):
+            with patch.object(pill, "setGeometry") as mock_set_geo, patch.object(pill, "resize") as mock_resize:
+                # Same phase + detail=None is a complete no-op
+                pill.set_phase(pill.phase)
+                mock_set_geo.assert_not_called()
+                mock_resize.assert_not_called()
+
+                # Caption change on Wayland must never call setGeometry (avoids compositor jumps)
+                pill.set_action_caption("Paused", "You took control")
+                mock_set_geo.assert_not_called()
+    finally:
+        pill.close()
+
+
+def test_hud_capture_mute_never_calls_qt_widget_off_thread(qapp, tmp_path: Path):
+    import threading
+    from unittest.mock import patch
+
+    cfg = ConfigManager(config_path=tmp_path / "config_hud_thread.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_hud_thread.json")
+    try:
+        called_threads = []
+        win.action_hud.set_capture_muted = lambda _m: called_threads.append(threading.current_thread())  # type: ignore[method-assign]
+
+        def _worker():
+            # Simulate QTimer.singleShot failing inside background thread; must NOT fall back to off-thread mutation.
+            with patch("PyQt6.QtCore.QTimer.singleShot", side_effect=RuntimeError("no queue")):
+                win._set_hud_capture_muted_safe(True)
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        t.join(timeout=1.0)
+        assert called_threads == []
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+
+def test_friday_mode_voice_transcription_steers_during_thinking_and_keeps_mic_open(qapp, tmp_path: Path):
+    from unittest.mock import MagicMock
+
+    cfg = ConfigManager(config_path=tmp_path / "config_voice_steer.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_voice_steer.json")
+    mock_audio = MagicMock()
+    mock_bridge = MagicMock()
+    mock_bridge.is_started = True
+    mock_bridge.steer_friday_mode.return_value = True
+    win.set_audio_worker(mock_audio)
+    win.set_runtime_bridge(mock_bridge)
+    try:
+        assert win.enter_friday_mode() is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+
+        # Entering THINKING in Friday Mode keeps the microphone armed (never calls set_listening(False)).
+        mock_audio.set_listening.reset_mock()
+        win._friday_active_task_id = "friday-running-1"
+        win.set_state(AssistantState.THINKING)
+        assert all(call.args != (False,) for call in mock_audio.set_listening.call_args_list)
+        mock_audio.set_listening.assert_called_with(True)
+
+        # Voice transcription arriving while THINKING steers live instead of being dropped!
+        win.receive_transcription("Actually open Chrome")
+        mock_bridge.steer_friday_mode.assert_called_once_with("Actually open Chrome", interrupt=True)
+        assert "Switching" in pill._status_label.text()
+        assert win._friday_mode_user_paused is False
+
+        # Explicit user pause disarms the mic and drops late transcriptions.
+        mock_bridge.steer_friday_mode.reset_mock()
+        mock_audio.set_listening.reset_mock()
+        pill._stop_btn.click()
+        assert win._friday_mode_user_paused is True
+        mock_audio.set_listening.assert_called_with(False)
+        win.receive_transcription("Should be ignored while paused")
+        mock_bridge.steer_friday_mode.assert_not_called()
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+
+def test_friday_mode_native_audio_chunk_lip_sync_and_whisper_disarm(qapp, tmp_path: Path):
+    from unittest.mock import MagicMock
+    import numpy as np
+
+    cfg = ConfigManager(config_path=tmp_path / "config_native_audio.json")
+    cfg.update(friday_output_mode="voice")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_native_audio.json")
+    mock_audio = MagicMock()
+    win.set_audio_worker(mock_audio)
+    try:
+        assert win.enter_friday_mode() is True
+        # When native AudioService owns 16 kHz capture, legacy Whisper worker is disarmed (no dual-mic race).
+        mock_audio.set_listening.reset_mock()
+        win.apply_agent_event(
+            {
+                "event_type": "audio_io_mode_changed",
+                "ui_mode": "friday_mode",
+                "payload": {"mode": "native", "has_active_aec": True, "speech_out_24k": True},
+            }
+        )
+        assert win._friday_audio_io_mode == "native"
+        assert win._friday_has_active_aec is True
+        mock_audio.set_listening.assert_called_with(False)
+
+        # Native 24 kHz PCM chunk updates orb amplitude and enters SPEAKING.
+        tone = (np.sin(np.linspace(0, 20.0, 480)) * 12000.0).astype("<i2").tobytes()
+        win._on_runtime_audio_chunk(tone, {"task_id": "friday-audio-1"})
+        assert win._friday_native_audio_active is True
+        assert win.wave.state == AssistantState.SPEAKING
+        assert win.wave.audio_level > 0.05
+
+        # Stopped task chunks are ignored.
+        win._friday_stopped_task = "friday-stopped-9"
+        win.set_state(AssistantState.LISTENING)
+        win._on_runtime_audio_chunk(tone, {"task_id": "friday-stopped-9"})
+        assert win.wave.state == AssistantState.LISTENING
+    finally:
+        win.shutdown_workers()
+        win.close()

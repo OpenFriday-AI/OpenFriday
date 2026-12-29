@@ -802,6 +802,11 @@ class AssistantWindow(QWidget):
         self.wave.pulse_energy(1.4)
         self.input_bar.set_listening(self.wave.state == AssistantState.LISTENING, max(0.35, self.wave.audio_level))
 
+    def _sync_audio_listening(self, state: AssistantState) -> None:
+        worker = getattr(self, "audio_worker", None)
+        if worker is not None:
+            worker.set_listening(state == AssistantState.LISTENING)
+
     def set_state(self, state: AssistantState) -> None:
         self.wave.set_state(state)
         is_listening = state == AssistantState.LISTENING
@@ -810,24 +815,17 @@ class AssistantWindow(QWidget):
         if state == AssistantState.LISTENING:
             self._status_key = "status_listening"
             self.header_text = f"{self._strings.get('status_listening', 'Listening')}..."
-            if getattr(self, "audio_worker", None):
-                self.audio_worker.set_listening(True)
         elif state == AssistantState.THINKING:
             self._status_key = "status_thinking"
             self.header_text = f"{self._strings.get('status_thinking', 'Thinking')}..."
-            if getattr(self, "audio_worker", None):
-                self.audio_worker.set_listening(False)
         elif state == AssistantState.SPEAKING:
             self._status_key = "status_speaking"
             self.header_text = f"{self._strings.get('status_speaking', 'Responding')}..."
-            if getattr(self, "audio_worker", None):
-                self.audio_worker.set_listening(False)
         else:
             self._status_key = "status_online"
             self.header_text = self._strings.get("idle_greeting", "How can I help you?")
-            if getattr(self, "audio_worker", None):
-                self.audio_worker.set_listening(False)
 
+        self._sync_audio_listening(state)
         self.input_bar.set_listening(is_listening, self.wave.audio_level if is_listening else 0.0)
         self.input_bar.set_busy(is_busy)
         self.update()

@@ -231,6 +231,7 @@ class FridayRuntimeService:
         self.enable_input_monitor = bool(enable_input_monitor)
         self.input_monitor = input_monitor or UserInputOverrideMonitor(
             on_override=self._on_os_input_override,
+            should_report_fn=self._has_active_motor_control,
         )
 
         self.tool_executor = ToolExecutor(
@@ -269,6 +270,7 @@ class FridayRuntimeService:
         self.degraded_capabilities: List[str] = []
         self.screen_capture_enabled: bool = False
         self.friday_output_mode: str = "voice"  # System-0 presentation toggle: "voice" | "text"
+        self.audio_io_mode: str = "stt_fallback"  # "native" | "output_only" | "stt_fallback"
         self.last_answer: Optional[Dict[str, Any]] = None
 
         self._callbacks: Dict[str, Callable[..., Any]] = {}
@@ -809,10 +811,27 @@ class FridayRuntimeService:
         """Attach/clear the HUD capture-mute hook used around desktop screen captures."""
         self.perception.set_capture_mute_callback(cb)
 
+    def _has_active_motor_control(self) -> bool:
+        """True only when Friday is actively driving desktop mouse/keyboard control."""
+        return bool(
+            self.live_action_loop.has_motor_activity
+            or self.policy_broker.gui_lease.holder is not None
+        )
+
     def _on_os_input_override(self, input_kind: str) -> None:
         """Thread-safe bridge from `UserInputOverrideMonitor` to `FridayRuntime`."""
         if self._stopping:
             return
+        motor_active = self.live_action_loop.has_motor_activity
+        lease_holder = self.policy_broker.gui_lease.holder
+        if not (motor_active or lease_holder is not None):
+            return
+        logger.info(
+            "FridayMode input override TRIGGERED kind=%s motor_active=%s lease_holder=%s",
+            input_kind,
+            motor_active,
+            lease_holder,
+        )
         # Immediately revoke GUI lease synchronously (<1 ms) even before event-loop hop.
         self.policy_broker.gui_lease.revoke(reason=f"user_{input_kind}_input")
         sess = self.runtime.session
@@ -880,27 +899,80 @@ class FridayRuntimeService:
             )
         return delivered
 
+    async def _negotiate_friday_audio_io(self) -> str:
+        """
+        Automatically bind `AudioService` device streams to match negotiated backend
+        `CapabilityMatrix` when entering Friday Mode:
+        - `native`: incremental 16 kHz audio input + 24 kHz LiquidCodec output (zero Whisper)
+        - `output_only`: 24 kHz LiquidCodec output stream with AEC ref tap (Whisper dictation input)
+        - `stt_fallback`: legacy dictation fallback while backend lacks streaming audio
+        """
+        caps = self.capabilities
+        if caps is None:
+            with contextlib.suppress(Exception):
+                caps = await self.adapter.capabilities()
+                self.capabilities = caps
+        native_in = bool(caps and caps.audio_in_16k and caps.incremental_audio_prefill)
+        native_out = bool(caps and caps.speech_out_24k)
+        if native_in:
+            self.audio_io_mode = "native"
+            await self.audio_service.start_device_io(
+                loop=self._loop, enable_input=True, enable_output=native_out
+            )
+        elif native_out:
+            self.audio_io_mode = "output_only"
+            await self.audio_service.start_device_io(
+                loop=self._loop, enable_input=False, enable_output=True
+            )
+        else:
+            self.audio_io_mode = "stt_fallback"
+            self.audio_service.stop_device_io()
+        self._notify(
+            "agent_event",
+            {
+                "event_type": "audio_io_mode_changed",
+                "task_id": "",
+                "ui_mode": self.runtime.state.ui_mode,
+                "payload": {
+                    "mode": self.audio_io_mode,
+                    "audio_in_16k": native_in,
+                    "speech_out_24k": native_out,
+                    "has_active_aec": self.audio_service.has_active_aec,
+                    "aec_backend": self.audio_service.aec_backend,
+                    "aec_tail_ms": self.audio_service.aec_tail_ms,
+                    "vad_backend": self.audio_service.vad_backend,
+                },
+            },
+        )
+        return self.audio_io_mode
+
     async def _set_ui_mode_impl(self, ui_mode: str) -> WorldState:
         state = await self.runtime.switch_ui_mode(ui_mode)
         # Always reset the isolated Friday Mode rolling motor buffer on enter or exit.
         self.live_action_loop.reset_session()
-        if state.ui_mode == "friday_mode" and self.enable_input_monitor:
-            backend = self.input_monitor.start()
-            if self.input_monitor.degraded_reason:
-                with contextlib.suppress(Exception):
-                    await self.runtime.emit(
-                        "degraded.component",
-                        {
-                            "component": "input_override_monitor",
-                            "reason": self.input_monitor.degraded_reason,
-                            "critical": False,
-                        },
-                        source="os_input",
-                        priority=EventPriority.BACKGROUND_TASK,
-                    )
-            logger.info("Friday Mode input override monitor started: %s", backend)
+        if state.ui_mode == "friday_mode":
+            if self.enable_input_monitor:
+                backend = self.input_monitor.start()
+                if self.input_monitor.degraded_reason:
+                    with contextlib.suppress(Exception):
+                        await self.runtime.emit(
+                            "degraded.component",
+                            {
+                                "component": "input_override_monitor",
+                                "reason": self.input_monitor.degraded_reason,
+                                "critical": False,
+                            },
+                            source="os_input",
+                            priority=EventPriority.BACKGROUND_TASK,
+                        )
+                logger.info("Friday Mode input override monitor started: %s", backend)
+            else:
+                self.input_monitor.stop()
+            await self._negotiate_friday_audio_io()
         else:
             self.input_monitor.stop()
+            self.audio_service.stop_device_io()
+            self.audio_io_mode = "stt_fallback"
         return state
 
     async def _set_mode_impl(self, mode: str) -> WorldState:
@@ -936,19 +1008,27 @@ class FridayRuntimeService:
         """Feed one 10-20 ms microphone PCM block into `AudioService` / `BargeInController`."""
         return await self._run_on_loop(self.audio_service.feed_mic_block, pcm_raw)
 
-    async def _on_audio_utterance(self, pcm_16k: bytes) -> None:
+    async def _on_audio_utterance(
+        self,
+        pcm_16k: bytes,
+        *,
+        audio_streamed: bool = False,
+    ) -> None:
         """Auto-route completed voice utterances from `AudioService` into the runtime."""
-        if not pcm_16k or self._stopping:
+        if (not pcm_16k and not audio_streamed) or self._stopping:
             return
+        meta = {"source": "audio_service", "ui_mode": self.runtime.state.ui_mode}
+        if audio_streamed:
+            meta["audio_streamed"] = True
         with contextlib.suppress(Exception):
             await self._submit_audio_impl(
-                pcm_16k,
+                None if audio_streamed else pcm_16k,
                 audio_path=None,
                 text="",
                 task_id=None,
                 max_new_tokens=256,
                 request_speech_out=True,
-                metadata={"source": "audio_service", "ui_mode": self.runtime.state.ui_mode},
+                metadata=meta,
             )
 
     async def _stop_impl(self, reason: str) -> WorldState:
@@ -1054,7 +1134,7 @@ class FridayRuntimeService:
         meta = dict(metadata or {})
         task_id = str(task_id or meta.get("task_id") or f"task-{uuid.uuid4().hex[:10]}")
         meta["task_id"] = task_id
-        if not clean_text and not audio_path and not audio_16k_pcm:
+        if not clean_text and not audio_path and not audio_16k_pcm and not meta.get("audio_streamed"):
             return {
                 "task_id": task_id,
                 "text": "",
@@ -1081,7 +1161,7 @@ class FridayRuntimeService:
                     "text": clean_text,
                     "task_id": task_id,
                     "metadata": meta,
-                    "has_audio": bool(audio_16k_pcm or audio_path),
+                    "has_audio": bool(audio_16k_pcm or audio_path or meta.get("audio_streamed")),
                     "ui_mode": "friday_mode",
                     "steering": True,
                 },
@@ -1130,7 +1210,7 @@ class FridayRuntimeService:
                     "text": clean_text,
                     "task_id": task_id,
                     "metadata": meta,
-                    "has_audio": bool(audio_16k_pcm or audio_path),
+                    "has_audio": bool(audio_16k_pcm or audio_path or meta.get("audio_streamed")),
                     "ui_mode": turn_ui_mode,
                 },
                 source="user",
@@ -1448,7 +1528,15 @@ class FridayRuntimeService:
                 "coordinates_valid": state.environment.coordinates_valid,
             },
             "audio": {
+                "io_mode": self.audio_io_mode,
                 "device_available": self.audio_service.device_available,
+                "input_active": self.audio_service.input_active,
+                "output_active": self.audio_service.output_active,
+                "has_active_aec": self.audio_service.has_active_aec,
+                "aec_backend": self.audio_service.aec_backend,
+                "aec_tail_ms": self.audio_service.aec_tail_ms,
+                "vad_backend": self.audio_service.vad_backend,
+                "dropped_mic_blocks": self.audio_service.dropped_mic_blocks,
                 "queued_playback_chunks": self.audio_service.playback.queued_chunks(),
                 "flush_count": self.audio_service.playback.flush_count,
                 "last_barge_in_ms": self.audio_service.barge_in.last_barge_in_ms,
@@ -1561,6 +1649,7 @@ class FridayRuntimeService:
             ttl_sec=ttl,
         )
         self._pending_approvals[approval_id] = pending
+
         def _safe_arg(value: Any, depth: int = 0) -> Any:
             if depth > 4:
                 return redact_secrets(str(value))[:512]

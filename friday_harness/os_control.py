@@ -738,27 +738,27 @@ class OsController:
                             if last is not None and (time.monotonic() - last[2]) <= 60.0:
                                 last_id, last_title = last[0], last[1]
                                 by_id = next((m for m in matches if m[0] == last_id), None)
-                            if by_id is not None:
-                                info["title"] = by_id[1]
-                                info["id"] = by_id[0]
-                                info["window_id"] = by_id[0]
+                                if by_id is not None:
+                                    info["title"] = by_id[1]
+                                    info["id"] = by_id[0]
+                                    info["window_id"] = by_id[0]
+                                    return info
+                                by_title = next((m for m in matches if last_title and last_title.lower() in m[1].lower()), None)
+                                if by_title is not None:
+                                    info["title"] = by_title[1]
+                                    info["id"] = by_title[0]
+                                    info["window_id"] = by_title[0]
+                                    return info
+                            non_friday = [m for m in matches if not _is_own_window(m[1]) and "friday" not in m[2].lower()]
+                            if non_friday:
+                                info["title"] = non_friday[0][1]
+                                info["id"] = non_friday[0][0]
+                                info["window_id"] = non_friday[0][0]
                                 return info
-                            by_title = next((m for m in matches if last_title and last_title.lower() in m[1].lower()), None)
-                            if by_title is not None:
-                                info["title"] = by_title[1]
-                                info["id"] = by_title[0]
-                                info["window_id"] = by_title[0]
-                                return info
-                        non_friday = [m for m in matches if not _is_own_window(m[1]) and "friday" not in m[2].lower()]
-                        if non_friday:
-                            info["title"] = non_friday[0][1]
-                            info["id"] = non_friday[0][0]
-                            info["window_id"] = non_friday[0][0]
+                            info["title"] = matches[0][1]
+                            info["id"] = matches[0][0]
+                            info["window_id"] = matches[0][0]
                             return info
-                        info["title"] = matches[0][1]
-                        info["id"] = matches[0][0]
-                        info["window_id"] = matches[0][0]
-                        return info
                     except Exception:
                         pass
 

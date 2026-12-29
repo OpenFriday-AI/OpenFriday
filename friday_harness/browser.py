@@ -13,6 +13,7 @@ import re
 import json
 import html
 import logging
+import urllib.error
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -44,28 +45,6 @@ OFFICIAL_DOC_URLS: Dict[str, str] = {
 }
 
 
-FALLBACK_NEWS_FEED: List[Dict[str, str]] = [
-    {
-        "title": "Local Multimodal AI Models Achieve Sub-Second Desktop Latency on Consumer GPUs",
-        "source": "Tech Daily",
-        "url": "https://news.ycombinator.com/",
-        "snippet": "Compact 2B-parameter vision-language-audio models running on Vulkan and Metal enable private, offline computer-use assistants."
-    },
-    {
-        "title": "Wayland Compositors Standardize Cross-Desktop Window Activation and Portal APIs",
-        "source": "Linux Weekly",
-        "url": "https://lwn.net/",
-        "snippet": "KDE Plasma 6 and GNOME introduce improved D-Bus and XDG Desktop Portal interfaces for accessibility and desktop automation."
-    },
-    {
-        "title": "Open-Source Productivity Suites Expand Native Markdown and ODF Interoperability",
-        "source": "Open Source News",
-        "url": "https://www.libreoffice.org/",
-        "snippet": "New document pipelines make converting between Markdown reports, CSV spreadsheets, and office formats seamless."
-    }
-]
-
-
 class BrowserController:
     """
     Controls web searching, navigation, tutorials, news, quick answers,
@@ -91,6 +70,9 @@ class BrowserController:
             return {"success": False, "error": "Query cannot be empty."}
 
         results: List[Dict[str, str]] = []
+        error_kind = ""
+        error_detail = ""
+        http_status: Optional[int] = None
 
         # 1. Query DuckDuckGo Lite endpoint
         try:
@@ -101,6 +83,7 @@ class BrowserController:
                 headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/119.0"}
             )
             with urllib.request.urlopen(req, timeout=6.0) as resp:
+                http_status = int(getattr(resp, "status", 200) or 200)
                 raw_html = resp.read().decode("utf-8", errors="ignore")
 
             links = re.findall(
@@ -121,27 +104,66 @@ class BrowserController:
                     "description": clean_desc,
                     "snippet": clean_desc
                 })
+
+            if not results:
+                low_html = raw_html.lower()
+                if any(tok in low_html for tok in ("anomaly", "captcha", "challenge-form", "bot check", "unusual traffic")):
+                    error_kind = "blocked"
+                    error_detail = "Search endpoint returned an anti-bot or CAPTCHA challenge."
+                elif "no results" in low_html or "did not match" in low_html:
+                    error_kind = "no_results"
+                elif raw_html.strip():
+                    error_kind = "parse_mismatch"
+                    error_detail = "Search endpoint returned HTML without recognizable result entries."
+                else:
+                    error_kind = "no_results"
+        except urllib.error.HTTPError as e:
+            http_status = int(e.code)
+            if e.code == 429:
+                error_kind = "rate_limited"
+                error_detail = f"Search endpoint rate-limited the request (HTTP {e.code})."
+            elif e.code in (403, 418, 503):
+                error_kind = "blocked"
+                error_detail = f"Search endpoint rejected the request (HTTP {e.code})."
+            else:
+                error_kind = "http_error"
+                error_detail = f"Search endpoint returned HTTP {e.code}."
+            logger.warning("Web search HTTP error (%s): %s", error_kind, error_detail)
         except Exception as e:
-            logger.warning(f"Web search scrape note: {e}")
+            error_kind = "network_error"
+            error_detail = str(e) or "Search endpoint unreachable."
+            logger.warning("Web search network error: %s", error_detail)
 
         # 2. If open_in_browser requested or 0 results found, launch search in desktop browser
         if (open_in_browser or not results) and self.os and not OsController.is_headless():
             search_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(clean_q)}"
             self.os.open_app(search_url)
 
+        failed = bool(error_kind and error_kind != "no_results")
+        is_offline = error_kind == "network_error"
         formatted_summary = "\n".join([
             f"[{i+1}] {r['title']}\n    URL: {r['url']}\n    Snippet: {r['description']}"
             for i, r in enumerate(results)
-        ]) if results else f"Opened search in browser for: '{clean_q}'"
+        ]) if results else (
+            error_detail or f"No matching web results found for: '{clean_q}'"
+        )
 
-        return {
-            "success": True,
+        payload: Dict[str, Any] = {
+            "success": not failed,
+            "offline": is_offline,
             "action": "search",
             "query": clean_q,
             "count": len(results),
             "results": results,
-            "summary": formatted_summary
+            "summary": formatted_summary,
         }
+        if error_kind:
+            payload["error_kind"] = error_kind
+        if error_detail:
+            payload["error"] = error_detail
+        if http_status is not None:
+            payload["http_status"] = http_status
+        return payload
 
     def lookup_tutorial(
         self,
@@ -160,16 +182,23 @@ class BrowserController:
         results = search_res.get("results", [])
 
         if not results:
-            # Provide structured fallback tutorial reference
-            encoded_q = urllib.parse.quote_plus(clean_topic)
-            results = [
-                {
-                    "title": f"Step-by-Step Tutorial: {clean_topic.title()}",
-                    "url": f"https://www.google.com/search?q={encoded_q}+tutorial",
-                    "description": f"Comprehensive guide, examples, and documentation for learning {clean_topic}.",
-                    "snippet": f"Comprehensive guide, examples, and documentation for learning {clean_topic}."
-                }
-            ]
+            opened = False
+            if open_in_browser and self.os and not OsController.is_headless():
+                target_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(tutorial_query)}"
+                opened = bool(self.os.open_app(target_url))
+            return {
+                "success": False,
+                "offline": True,
+                "action": "lookup_tutorial",
+                "topic": clean_topic,
+                "query": tutorial_query,
+                "count": 0,
+                "results": [],
+                "top_tutorial": None,
+                "browser_opened": opened,
+                "error": f"No live tutorial results found for '{clean_topic}' (offline or search endpoint unreachable).",
+                "summary": f"Live tutorial search unavailable for '{clean_topic}'; no results fabricated.",
+            }
 
         opened = False
         if open_in_browser and self.os and not OsController.is_headless():
@@ -178,6 +207,7 @@ class BrowserController:
 
         return {
             "success": True,
+            "offline": False,
             "action": "lookup_tutorial",
             "topic": clean_topic,
             "query": tutorial_query,
@@ -197,8 +227,8 @@ class BrowserController:
         open_in_browser: bool = True
     ) -> Dict[str, Any]:
         """
-        Reads current news headlines for a topic via RSS feeds or web news search,
-        with offline-safe fallback headlines.
+        Reads current news headlines for a topic via RSS feeds or web news search.
+        Returns `offline=True` when no live headlines can be retrieved instead of fabricating data.
         """
         clean_topic = (topic or "technology").strip()
         headlines: List[Dict[str, str]] = []
@@ -241,9 +271,23 @@ class BrowserController:
                     "snippet": r.get("description", "")
                 })
 
-        # 3. Offline-resilient fallback headlines
+        # 3. Honest offline reporting — never fabricate fake news headlines.
         if not headlines:
-            headlines = [dict(h) for h in FALLBACK_NEWS_FEED[:max_items]]
+            opened = False
+            if open_in_browser and self.os and not OsController.is_headless():
+                opened = bool(self.os.open_app("https://news.google.com"))
+            return {
+                "success": False,
+                "offline": True,
+                "action": "read_news",
+                "topic": clean_topic,
+                "count": 0,
+                "headlines": [],
+                "results": [],
+                "browser_opened": opened,
+                "error": f"No live news headlines available for '{clean_topic}' (offline or feed unreachable).",
+                "summary": f"Live news unavailable for '{clean_topic}'; no headlines fabricated.",
+            }
 
         opened = False
         if open_in_browser and self.os and not OsController.is_headless():
@@ -252,6 +296,7 @@ class BrowserController:
         summary_lines = [f"[{i+1}] {h['title']} ({h.get('source', 'News')})" for i, h in enumerate(headlines)]
         return {
             "success": True,
+            "offline": False,
             "action": "read_news",
             "topic": clean_topic,
             "count": len(headlines),

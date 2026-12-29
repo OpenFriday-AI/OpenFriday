@@ -88,6 +88,43 @@ def web_search(
     ]
 
     if not citations:
+        raw_error_kind = str(raw.get("error_kind") or "").strip()
+        if raw_error_kind == "no_results":
+            return _record_knowledge_telemetry(
+                telemetry_collector,
+                "web_search",
+                {
+                    "success": True,
+                    "action": "web_search",
+                    "query": clean_q,
+                    "offline": False,
+                    "error_kind": "no_results",
+                    "untrusted": True,
+                    "count": 0,
+                    "citations": [],
+                    "summary": f"Search completed with 0 matching results for '{clean_q}'.",
+                },
+            )
+        if raw_error_kind and raw_error_kind != "network_error":
+            err_msg = str(
+                raw.get("error")
+                or f"Live web search failed ({raw_error_kind})."
+            )
+            return _record_knowledge_telemetry(
+                telemetry_collector,
+                "web_search",
+                {
+                    "success": False,
+                    "action": "web_search",
+                    "query": clean_q,
+                    "offline": False,
+                    "error_kind": raw_error_kind,
+                    "untrusted": True,
+                    "citations": [],
+                    "error": err_msg,
+                    "summary": f"Web search error ({raw_error_kind}); abstain from guessing unverified facts.",
+                },
+            )
         return _record_knowledge_telemetry(
             telemetry_collector,
             "web_search",
@@ -96,9 +133,13 @@ def web_search(
                 "action": "web_search",
                 "query": clean_q,
                 "offline": True,
+                **({"error_kind": raw_error_kind} if raw_error_kind else {}),
                 "untrusted": True,
                 "citations": [],
-                "error": "No live web search results available (offline or search endpoint unreachable).",
+                "error": str(
+                    raw.get("error")
+                    or "No live web search results available (offline or search endpoint unreachable)."
+                ),
                 "summary": "Live web search unavailable; abstain from guessing unverified facts.",
             },
         )
