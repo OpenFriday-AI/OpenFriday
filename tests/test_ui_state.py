@@ -99,8 +99,15 @@ class TestXDGPaths(unittest.TestCase):
         with patch("pathlib.Path.home", return_value=fake_home):
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("XDG_CONFIG_HOME", None)
+                os.environ.pop("APPDATA", None)
+                os.environ.pop("LOCALAPPDATA", None)
                 target = XDGPaths.get_config_dir()
-                expected = fake_home / ".config" / "friday"
+                if sys.platform == "win32":
+                    expected = fake_home / "AppData" / "Roaming" / "OpenFriday"
+                elif sys.platform == "darwin":
+                    expected = fake_home / "Library" / "Application Support" / "OpenFriday"
+                else:
+                    expected = fake_home / ".config" / "friday"
                 self.assertEqual(target, expected)
                 self.assertTrue(target.exists())
 
@@ -113,14 +120,23 @@ class TestXDGPaths(unittest.TestCase):
 
     def test_cache_dir_default_fallback(self):
         fake_home = self.base_path / "home"
+        fake_tmp = self.base_path / "tmp_cache"
         fake_home.mkdir(parents=True, exist_ok=True)
+        fake_tmp.mkdir(parents=True, exist_ok=True)
         with patch("pathlib.Path.home", return_value=fake_home):
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("XDG_CACHE_HOME", None)
-                target = XDGPaths.get_cache_dir()
-                expected = fake_home / ".cache" / "friday"
-                self.assertEqual(target, expected)
-                self.assertTrue(target.exists())
+            with patch("tempfile.gettempdir", return_value=str(fake_tmp)):
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("XDG_CACHE_HOME", None)
+                    os.environ.pop("LOCALAPPDATA", None)
+                    target = XDGPaths.get_cache_dir()
+                    if sys.platform == "win32":
+                        expected = fake_tmp / "OpenFriday" / "cache"
+                    elif sys.platform == "darwin":
+                        expected = fake_home / "Library" / "Caches" / "OpenFriday"
+                    else:
+                        expected = fake_home / ".cache" / "friday"
+                    self.assertEqual(target, expected)
+                    self.assertTrue(target.exists())
 
     def test_state_dir_with_env(self):
         custom_state = self.base_path / "custom_state"
@@ -135,8 +151,15 @@ class TestXDGPaths(unittest.TestCase):
         with patch("pathlib.Path.home", return_value=fake_home):
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("XDG_STATE_HOME", None)
+                os.environ.pop("LOCALAPPDATA", None)
+                os.environ.pop("APPDATA", None)
                 target = XDGPaths.get_state_dir()
-                expected = fake_home / ".local" / "state" / "friday"
+                if sys.platform == "win32":
+                    expected = fake_home / "AppData" / "Local" / "OpenFriday" / "state"
+                elif sys.platform == "darwin":
+                    expected = fake_home / "Library" / "Application Support" / "OpenFriday" / "state"
+                else:
+                    expected = fake_home / ".local" / "state" / "friday"
                 self.assertEqual(target, expected)
                 self.assertTrue(target.exists())
 
@@ -153,8 +176,15 @@ class TestXDGPaths(unittest.TestCase):
         with patch("pathlib.Path.home", return_value=fake_home):
             with patch.dict(os.environ, {}, clear=False):
                 os.environ.pop("XDG_DATA_HOME", None)
+                os.environ.pop("LOCALAPPDATA", None)
+                os.environ.pop("APPDATA", None)
                 target = XDGPaths.get_data_dir()
-                expected = fake_home / ".local" / "share" / "friday"
+                if sys.platform == "win32":
+                    expected = fake_home / "AppData" / "Local" / "OpenFriday"
+                elif sys.platform == "darwin":
+                    expected = fake_home / "Library" / "Application Support" / "OpenFriday"
+                else:
+                    expected = fake_home / ".local" / "share" / "friday"
                 self.assertEqual(target, expected)
                 self.assertTrue(target.exists())
 

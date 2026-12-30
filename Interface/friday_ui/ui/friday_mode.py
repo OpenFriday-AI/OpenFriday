@@ -13,7 +13,7 @@ Visual composition (top to bottom):
      with organic harmonic lobes, WaveStyle-matched translucent luminous gradient,
      live `AcousticWave` rings (`hero_mode=False`), and subtle 4-point Friday star core.
    - Sleek 34px dark OLED capsule nested directly beneath the orb (`-12px` overlap)
-     with two-tone live action/status text, custom QPainter `StopCircleButton`,
+     with live status text, custom QPainter `StopCircleButton`,
      and 1-click Sidebar return glyph.
 3. Compact floating Approval card (shown only when a high-risk action needs consent).
 
@@ -848,25 +848,6 @@ class FridayModePill(QWidget):
         else:
             self.emergency_stop_requested.emit()
 
-    def set_action_caption(self, primary: str, secondary: str = "") -> None:
-        """
-        Render a crisp two-tone live action caption inside the capsule, e.g.
-        `set_action_caption("Close browser", "tabs")` -> **Close browser** tabs.
-        """
-        p = html.escape(str(primary or "").strip())
-        s = html.escape(str(secondary or "").strip())
-        if not p and not s:
-            return
-        if s:
-            rendered = f'<b>{p}</b> <span style="color:#9CA3AF;">{s}</span>'
-        else:
-            rendered = f"<b>{p}</b>"
-        if self._status_label.text() == rendered:
-            return
-        self._status_label.setText(rendered)
-        self._stage.sync_geometry()
-        self._relayout_preserve_bottom()
-
     def set_answer_text(self, text: str, *, streaming: bool = False) -> None:
         """Display or stream Friday's text answer in stacked floating OLED bubbles."""
         self._bubble_stack.set_answer_text(text, streaming=streaming)
@@ -1085,13 +1066,6 @@ class FridayModeController:
                 self.pill.set_phase(phase, detail=detail)
             except Exception as exc:
                 self._disable_unattended(f"FridayModePill phase update failed: {exc}")
-
-    def set_action_caption(self, primary: str, secondary: str = "") -> None:
-        if self.active and self.pill is not None:
-            try:
-                self.pill.set_action_caption(primary, secondary)
-            except Exception as exc:
-                self._disable_unattended(f"FridayModePill caption update failed: {exc}")
 
     def set_answer_text(self, text: str, *, streaming: bool = False) -> None:
         if self.active and self.pill is not None:

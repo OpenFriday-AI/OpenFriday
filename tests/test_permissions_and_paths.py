@@ -83,13 +83,13 @@ def test_linux_uinput_uaccess_acl_is_ok_without_input_group(monkeypatch, tmp_pat
     monkeypatch.setattr(
         Path,
         "exists",
-        lambda self: True if str(self) == "/dev/uinput" else orig_exists(self),
+        lambda self: True if self.as_posix() == "/dev/uinput" else orig_exists(self),
     )
     orig_access = os_permissions.os.access
     monkeypatch.setattr(
         os_permissions.os,
         "access",
-        lambda path, mode: True if str(path) == "/dev/uinput" else orig_access(path, mode),
+        lambda path, mode: True if str(path).replace("\\", "/") == "/dev/uinput" else orig_access(path, mode),
     )
 
     checks = {c.name: c for c in os_permissions.check_linux_permissions()}
@@ -111,13 +111,13 @@ def test_linux_uinput_legacy_input_group_emits_info_note(monkeypatch, tmp_path: 
     monkeypatch.setattr(
         Path,
         "exists",
-        lambda self: True if str(self) == "/dev/uinput" else orig_exists(self),
+        lambda self: True if self.as_posix() == "/dev/uinput" else orig_exists(self),
     )
     orig_access = os_permissions.os.access
     monkeypatch.setattr(
         os_permissions.os,
         "access",
-        lambda path, mode: True if str(path) == "/dev/uinput" else orig_access(path, mode),
+        lambda path, mode: True if str(path).replace("\\", "/") == "/dev/uinput" else orig_access(path, mode),
     )
 
     checks = {c.name: c for c in os_permissions.check_linux_permissions()}
@@ -137,7 +137,7 @@ def test_linux_uinput_missing_is_auto_fixable_warn(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(
         Path,
         "exists",
-        lambda self: False if str(self) == "/dev/uinput" else orig_exists(self),
+        lambda self: False if self.as_posix() == "/dev/uinput" else orig_exists(self),
     )
 
     checks = {c.name: c for c in os_permissions.check_linux_permissions()}

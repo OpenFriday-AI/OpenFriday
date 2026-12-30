@@ -133,11 +133,9 @@ def test_stop_circle_button_and_orb_capsule_overlap(qapp):
         # Energetic silhouette orb sits cleanly above the capsule with zero collision
         assert pill.orb_widget.geometry().bottom() < pill._capsule.geometry().top()
 
-        # Two-tone live action caption escapes HTML safely
-        pill.set_action_caption("Close browser", "tabs <1>")
-        rendered = pill._status_label.text()
-        assert "<b>Close browser</b>" in rendered
-        assert "tabs &lt;1&gt;" in rendered
+        # Phase detail text escapes HTML safely
+        pill.set_phase("paused", detail="Paused <1>")
+        assert pill._status_label.text() == "Paused &lt;1&gt;"
 
         # Paused/Listening/Active button modes emit distinct signals (Play / Pause / Stop).
         resumed = []
@@ -755,8 +753,8 @@ def test_friday_mode_pill_wayland_relayout_uses_resize_never_setgeometry(qapp, m
                 mock_set_geo.assert_not_called()
                 mock_resize.assert_not_called()
 
-                # Caption change on Wayland must never call setGeometry (avoids compositor jumps)
-                pill.set_action_caption("Paused", "You took control")
+                # Phase/detail change on Wayland must never call setGeometry (avoids compositor jumps)
+                pill.set_phase("paused", detail="You took control")
                 mock_set_geo.assert_not_called()
     finally:
         pill.close()

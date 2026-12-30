@@ -593,7 +593,13 @@ def test_os_control_kwin_get_active_window_handles_no_last_focused_and_empty_mat
     ctrl.system = "Linux"
     ctrl._last_focused_window = None
 
-    with patch("shutil.which", side_effect=lambda b: "/usr/bin/qdbus6" if b == "qdbus6" else None):
+    fake_pywinctl = MagicMock()
+    fake_pywinctl.getActiveWindow.return_value = None
+
+    with (
+        patch("shutil.which", side_effect=lambda b: "/usr/bin/qdbus6" if b == "qdbus6" else None),
+        patch.dict("sys.modules", {"pywinctl": fake_pywinctl}),
+    ):
         sample = '[("0_{12345678-1234-1234-1234-123456789abc}", "Docs - Firefox", "firefox", 1.0, 1.0, {})]'
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=sample, stderr="")):
             win = ctrl.get_active_window()

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="Interface/data/icons/io.friday.assistant.svg" alt="OpenFriday Logo" width="88" height="88" />
+
 # OpenFriday
 
 **Your local AI assistant, running 100% on your own desktop.**
@@ -9,14 +11,19 @@
 ![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-2f81f7)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Permissions](#permissions) · [Docs](#documentation) · [Development](#development)
+[Install](#install) · [Quick start](#quick-start) · [Permissions](#permissions) · [How it works](#how-it-works) · [Docs](#documentation) · [Development](#development)
+
+<br />
+
+<img src="docs/assets/friday-mode-preview.png" alt="OpenFriday Friday Mode — Listening" width="286" />
 
 </div>
 
+<br />
+
 OpenFriday runs on **Linux**, **macOS**, and **Windows** using a ~1.3 GB local model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). No cloud AI, no API keys, no subscriptions. Update checks and telemetry are **off by default**.
 
-> **Preview (`v0.4.5`):** Runs on the stock `LFM3-Omni-2B` base checkpoint. Custom computer-use and voice adapters are in training.  
-> **2026-12-29 Runtime Hardening:** Fixed Friday Mode raw audio gating (including turn 2+ voice follow-ups past `<session_history>`), `get_compact_system_prompt(screen_ctx)` `TypeError` + normalized `0-1000` coord conflict, `<|startoftext|>` BOS + `<think></think>` prefix parity, and `unhandled_updates` stall-guard re-arming (`414 passed` in `tests/ Interface/tests/`). See `friday-loop-train/docs/pre_sft_audit_2026_12_29.md` for remaining follow-ups (`grammars.py` `<`/`</` escaping, `turns.py` continuation images, `context.py` multimodal token estimates).
+> **Preview (`v0.4.5`):** Runs on the stock `LFM3-Omni-2B` base checkpoint. Custom computer-use and voice adapters are in training.
 
 ## Install
 
