@@ -647,6 +647,7 @@ class LiveActionLoop:
         pending_updates: List[str] = []
         pending_audio: Optional[bytes] = audio_16k_pcm
         pending_interrupted = False
+        unhandled_updates = False
 
         retries_used = 0
         no_progress_streak = 0
@@ -677,10 +678,13 @@ class LiveActionLoop:
                 upd_texts, upd_audio, upd_int = self._drain_steering()
                 if upd_texts:
                     pending_updates.extend(upd_texts)
+                    unhandled_updates = True
                     self.last_steering_pivots += 1
                     no_progress_streak = 0
                 if upd_audio is not None:
                     pending_audio = upd_audio
+                    unhandled_updates = True
+                    no_progress_streak = 0
                 if upd_int:
                     pending_interrupted = True
 
@@ -713,7 +717,7 @@ class LiveActionLoop:
                 elif ui_changed is True:
                     no_progress_streak = 0
 
-                if no_progress_streak >= self.max_no_progress_ticks and not pending_updates:
+                if no_progress_streak >= self.max_no_progress_ticks and not unhandled_updates:
                     final_text = "I tried a few times, but the screen did not change. Should I try a different spot?"
                     resp_payload = {
                         "task_id": task_id,
@@ -773,9 +777,11 @@ class LiveActionLoop:
                     metadata={**last_meta, "tick": tick_idx, "ui_mode": "friday_mode"},
                 )
                 last_meta = dict(inputs.metadata or {})
-                # Clear one-shot audio & interrupt flags after attaching to this tick.
+                # Clear one-shot audio, interrupt, and steering-guard flags after attaching to this tick.
+                # Keep `pending_updates` for turn context and final session history recording.
                 pending_audio = None
                 pending_interrupted = False
+                unhandled_updates = False
 
                 step_tokens: List[str] = []
                 step_done_text = ""

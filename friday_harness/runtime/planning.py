@@ -24,7 +24,7 @@ def plan_inputs(request: str) -> TurnInputs:
     # Validate before rendering. The connector passes already formatted ChatML through.
     planner_messages(request, [])
     prompt = (
-        f"<|im_start|>system\n{PLAN_PROMPT}<|im_end|>\n"
+        f"<|startoftext|><|im_start|>system\n{PLAN_PROMPT}<|im_end|>\n"
         f"<|im_start|>user\n{request}<|im_end|>\n"
         "<|im_start|>assistant\n<think></think>"
     )

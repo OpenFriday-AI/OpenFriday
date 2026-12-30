@@ -25,10 +25,14 @@ DEFAULT_COMPACT_SYSTEM_PROMPT = (
 
 
 def assistant_prefix(thinking: bool = False) -> str:
-    return "<|im_start|>assistant\n<think>\n" if thinking else "<|im_start|>assistant\n"
+    # Match LFM3 chat_template.jinja: even with enable_thinking=False, the native
+    # template emits an empty `<think></think>` pair before the assistant body.
+    return "<|im_start|>assistant\n<think>" if thinking else "<|im_start|>assistant\n<think></think>"
 
 
-def get_compact_system_prompt() -> str:
+def get_compact_system_prompt(screen_ctx: Optional[str] = None) -> str:
+    if screen_ctx:
+        return f"{DEFAULT_COMPACT_SYSTEM_PROMPT}\n\n{screen_ctx}"
     return DEFAULT_COMPACT_SYSTEM_PROMPT
 
 
@@ -125,7 +129,7 @@ class InferenceConnector:
             return prompt
 
         sys_text = system_prompt or self.system_prompt
-        if screen_metadata:
+        if screen_metadata and "normalized 0-1000" not in sys_text:
             sw = screen_metadata.get("scaled_width", 1024)
             sh = screen_metadata.get("scaled_height", 576)
             pw = screen_metadata.get("physical_width", 1920)
@@ -141,7 +145,7 @@ class InferenceConnector:
 
         thinking = is_thinking_enabled() if allow_thinking is None else bool(allow_thinking)
         return (
-            f"<|im_start|>system\n{sys_text}<|im_end|>\n"
+            f"<|startoftext|><|im_start|>system\n{sys_text}<|im_end|>\n"
             f"<|im_start|>user\n{prompt}<|im_end|>\n"
             f"{assistant_prefix(thinking)}"
         )
@@ -224,15 +228,31 @@ class InferenceConnector:
 
             # If the user speech was already transcribed by Faster-Whisper into prompt text,
             # route through the warm persistent llama-server for instant sub-second streaming.
-            # Only pass audio_path to llama-mtmd-cli if prompt was empty or could not be transcribed.
-            effective_audio = audio_path if (not prompt or not prompt.strip()) else None
+            # Strip `<session_history>...</session_history>` before checking for a live
+            # `User: ` utterance so turn 2+ voice-only follow-ups never drop raw audio.
+            stripped_prompt = (prompt or "").strip()
+            prompt_no_history = re.sub(
+                r"<session_history>[\s\S]*?</session_history>", "", stripped_prompt
+            ).strip()
+            has_live_user_line = any(
+                line.startswith(("User:", "[USER_UPDATE]"))
+                for line in prompt_no_history.splitlines()
+            )
+            has_user_utterance = bool(
+                prompt_no_history
+                and (
+                    has_live_user_line
+                    or not prompt_no_history.startswith("Live desktop state:")
+                )
+            )
+            effective_audio = audio_path if (audio_path and not has_user_utterance) else None
 
             # Modern llama-server (libmtmd) consumes multimodal images via /v1/chat/completions
             # with image_url parts (its /completion endpoint ignores legacy image_data).
             extra_kwargs: Dict[str, Any] = {}
             if resolved_img_b64 and not effective_audio:
                 sys_text = system_prompt or self.system_prompt
-                if screen_metadata:
+                if screen_metadata and "normalized 0-1000" not in sys_text:
                     sw = screen_metadata.get("scaled_width", 1024)
                     sh = screen_metadata.get("scaled_height", 576)
                     pw = screen_metadata.get("physical_width", 1920)
