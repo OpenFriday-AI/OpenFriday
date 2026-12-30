@@ -11,6 +11,7 @@ jobs:
   test:
     name: ${{ matrix.os }} (Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -63,4 +64,4 @@ jobs:
 
       - name: Run cross-platform tests (pytest)
         run: |
-          pytest -v tests/ Interface/tests/
+          pytest -v -o faulthandler_timeout=60 tests/ Interface/tests/

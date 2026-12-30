@@ -15,12 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pytest
 
 try:
-    from PyQt6.QtCore import QObject, QRect, QRectF, QSize, Qt, pyqtSignal
+    from PyQt6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, pyqtSignal
     from PyQt6.QtGui import QImage, QPainter
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication
 except ImportError:
-    from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, Signal as pyqtSignal
+    from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QSize, Qt, Signal as pyqtSignal
     from PySide6.QtGui import QImage, QPainter
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -245,7 +245,23 @@ def desktop_win(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, qapp: QApplicat
     qapp.processEvents()
     yield win
     win.shutdown_workers()
-    win.hide()
+    try:
+        hud = getattr(win, "action_hud", None)
+        if hud is not None:
+            hud.hide_immediate()
+            for overlay in (getattr(hud, "canvas_overlay", None), getattr(hud, "_target_highlight", None), hud):
+                if overlay is not None:
+                    overlay.close()
+                    overlay.deleteLater()
+        pill = getattr(getattr(win, "_friday_mode", None), "pill", None)
+        if pill is not None:
+            pill.close()
+            pill.deleteLater()
+    except RuntimeError:
+        pass
+    win.close()
+    win.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qapp.processEvents()
 
 
