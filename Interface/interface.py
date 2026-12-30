@@ -238,6 +238,7 @@ def main():
     audio_worker = AudioCaptureWorker()
     audio_worker.moveToThread(audio_thread)
     audio_worker.speech_detected.connect(window.on_speech_detected)
+    audio_worker.speech_ended.connect(window.on_speech_ended)
     audio_worker.amplitude_ready.connect(window.on_audio_amplitude)
     audio_worker.transcription_ready.connect(window.receive_transcription)
     audio_worker.listening_timeout.connect(window.on_listening_timeout)

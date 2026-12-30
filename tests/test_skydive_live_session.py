@@ -1476,3 +1476,57 @@ def test_live_loop_allows_repeated_clicks_when_ui_changes_and_stops_when_stuck(t
             await rt2.shutdown()
 
     asyncio.run(_run())
+
+
+def test_evdev_filter_ignores_hp_wmi_hotkeys_and_keeps_real_hid() -> None:
+    from friday_harness.input_monitor import _is_ignored_evdev_name
+
+    assert _is_ignored_evdev_name("HP WMI hotkeys") is True
+    assert _is_ignored_evdev_name("AT Translated Set 2 keyboard") is False
+    assert _is_ignored_evdev_name("ELAN07E0:00 04F3:31A5 Mouse") is False
+    assert _is_ignored_evdev_name("ELAN07E0:00 04F3:31A5 Touchpad") is False
+
+
+def test_live_loop_logs_and_delivers_steering_updates_to_next_tick(tmp_path: Path) -> None:
+    from friday_harness.runtime.context import LiveMotorContextBuilder
+    from friday_harness.runtime.live_loop import LiveActionLoop
+    from friday_harness.runtime.runtime import FridayRuntime
+    from friday_harness.runtime.tools import ToolExecutor
+    from friday_harness.tool_registry import ToolRegistry
+
+    async def _run() -> None:
+        seen_prompts: List[str] = []
+
+        def _resp(inputs, _mode, _depth):
+            seen_prompts.append(inputs.text)
+            if len(seen_prompts) == 1:
+                return ["Working ", "on ", "cats ", "now"]
+            return ["Got cats, dogs, and fish."]
+
+        adapter = FakeOmniAdapter(response_fn=_resp, token_delay_sec=0.02)
+        rt = FridayRuntime(adapter=adapter, memory_db_path=tmp_path / "mem.db")
+        await rt.start()
+        try:
+            reg = ToolRegistry(profile="friday_mode")
+            loop = LiveActionLoop(
+                runtime=rt,
+                context_builder=LiveMotorContextBuilder(registry=reg),
+                tool_executor=ToolExecutor(runtime=rt, registry=reg),
+                max_ticks=4,
+            )
+
+            async def _steer_mid_turn():
+                await asyncio.sleep(0.015)
+                loop.steer(text="and also dogs and fish", interrupt=True)
+
+            t_steer = asyncio.create_task(_steer_mid_turn())
+            res = await loop.run(task_id="t-steer-verify", text="Can you look for cats")
+            await t_steer
+            assert res.status == "completed"
+            assert len(seen_prompts) >= 2
+            assert "[USER_UPDATE] and also dogs and fish" in seen_prompts[1]
+            assert "Can you look for cats" in seen_prompts[1]
+        finally:
+            await rt.shutdown()
+
+    asyncio.run(_run())

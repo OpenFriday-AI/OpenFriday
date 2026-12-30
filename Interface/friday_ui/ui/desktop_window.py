@@ -216,6 +216,7 @@ class DesktopAssistantWindow(AssistantWindow):
 
         self._friday_mode_user_paused = False
         self._friday_mode_recent_highlight = False
+        self._friday_capture_error_retries = 0
         self._friday_mode = FridayModeController(
             wave=self.wave,
             hud_overlay=getattr(self, "action_hud", None),
@@ -334,8 +335,14 @@ class DesktopAssistantWindow(AssistantWindow):
             return False
         self._friday_mode_user_paused = False
         self._friday_mode_recent_highlight = False
+        self._friday_capture_error_retries = 0
         self._friday_stream_buffer = ""
         self._friday_stopped_task = None
+        if self.audio_worker is not None:
+            if hasattr(self.audio_worker, "set_continuous_mode"):
+                self.audio_worker.set_continuous_mode(True)
+            if hasattr(self.audio_worker, "preload_async"):
+                self.audio_worker.preload_async()
         pill = self._friday_mode.pill
         if pill is not None and not getattr(pill, "_desktop_wired", False):
             pill.expand_sidebar_requested.connect(self.exit_friday_mode)
@@ -378,6 +385,11 @@ class DesktopAssistantWindow(AssistantWindow):
                 except Exception:
                     pass
 
+        if self.audio_worker is not None:
+            if hasattr(self.audio_worker, "set_muted"):
+                self.audio_worker.set_muted(False)
+            if hasattr(self.audio_worker, "set_continuous_mode"):
+                self.audio_worker.set_continuous_mode(False)
         if self.wave.state in (AssistantState.LISTENING, AssistantState.SPEAKING) or (
             self.wave.state == AssistantState.THINKING and not self._is_running()
         ):
@@ -929,6 +941,7 @@ class DesktopAssistantWindow(AssistantWindow):
             self._on_friday_mode_resume()
             return
         if self.wave.state == AssistantState.LISTENING:
+            logging.getLogger("FridayUI").info("FridayMode paused by user action=orb_clicked")
             self._friday_mode_user_paused = True
             self.set_state(AssistantState.IDLE)
             if self._friday_mode.pill is not None:
@@ -937,6 +950,7 @@ class DesktopAssistantWindow(AssistantWindow):
         self._on_friday_mode_resume()
 
     def _on_friday_mode_emergency_stop(self) -> None:
+        logging.getLogger("FridayUI").info("FridayMode paused by user action=emergency_stop")
         self._friday_mode_user_paused = True
         self._stop_speech()
         was_running = self._is_running()
@@ -1487,6 +1501,15 @@ class DesktopAssistantWindow(AssistantWindow):
             state = AssistantState.IDLE if self.wave.state == AssistantState.LISTENING else AssistantState.LISTENING
             self.set_state(state)
 
+    @pyqtSlot()
+    def on_speech_ended(self) -> None:
+        """Give immediate visual feedback when speech ends while Whisper transcribes."""
+        if not self.is_friday_mode or self._friday_mode_user_paused:
+            return
+        if self.wave.state == AssistantState.LISTENING and self._friday_mode.pill is not None:
+            self._friday_mode.set_phase("generating")
+            self._friday_mode.set_action_caption("Thinking", "Hearing you")
+
     @pyqtSlot(str)
     def receive_transcription(self, text: str) -> None:
         """Capture native dictation as a draft, or auto-submit/live-steer hands-free in Friday Mode."""
@@ -1497,12 +1520,16 @@ class DesktopAssistantWindow(AssistantWindow):
                 return
             cleaned = text.strip()
             if cleaned:
+                self._friday_capture_error_retries = 0
                 self._friday_mode_recent_highlight = False
                 self._friday_mode.clear_answer()
                 self.action_hud.hide_hud()
                 self._submit_friday_mode(cleaned)
-            elif not self._friday_mode_user_paused and self.audio_worker is not None:
-                self.audio_worker.set_listening(True)
+            elif not self._friday_mode_user_paused:
+                if not self._is_running() and self.wave.state == AssistantState.LISTENING:
+                    self._friday_mode.set_phase("listening")
+                if self.audio_worker is not None:
+                    self.audio_worker.set_listening(True)
             return
         if self.wave.state != AssistantState.LISTENING:
             return
@@ -1521,6 +1548,8 @@ class DesktopAssistantWindow(AssistantWindow):
                     self.audio_worker.set_listening(True)
                 if self.wave.state != AssistantState.LISTENING:
                     self.set_state(AssistantState.LISTENING)
+                elif self._friday_mode.pill is not None and self._friday_mode.pill.phase != "listening":
+                    self._friday_mode.set_phase("listening")
             elif self.wave.state == AssistantState.THINKING and self.audio_worker is not None:
                 # Keep mic armed during THINKING so the user can live-steer/barge-in by voice.
                 self.audio_worker.set_listening(True)
@@ -1531,6 +1560,24 @@ class DesktopAssistantWindow(AssistantWindow):
     @pyqtSlot(str)
     def on_capture_error(self, message: str) -> None:
         if self.is_friday_mode:
+            if not self._friday_mode_user_paused and self._friday_capture_error_retries < 3 and self.audio_worker is not None:
+                self._friday_capture_error_retries += 1
+                delay_ms = 250 * (2 ** (self._friday_capture_error_retries - 1))
+                logging.getLogger("FridayUI").warning(
+                    "FridayMode transient capture error (retry %d/3 in %dms): %s",
+                    self._friday_capture_error_retries,
+                    delay_ms,
+                    message,
+                )
+                QTimer.singleShot(
+                    delay_ms,
+                    lambda: (
+                        self.audio_worker.set_listening(True)
+                        if (self.is_friday_mode and not self._friday_mode_user_paused and self.audio_worker is not None)
+                        else None
+                    ),
+                )
+                return
             logging.getLogger("FridayUI").warning("FridayMode capture error paused listening: %s", message)
             self._friday_mode_user_paused = True
             if self.wave.state == AssistantState.LISTENING:
@@ -1597,6 +1644,12 @@ class DesktopAssistantWindow(AssistantWindow):
                 keep_open = state in (AssistantState.LISTENING, AssistantState.THINKING) or (
                     state == AssistantState.SPEAKING and allow_speaking_mic
                 )
+                if hasattr(worker, "set_muted"):
+                    if state != AssistantState.IDLE:
+                        worker.set_muted(not keep_open)
+                        worker.set_listening(True)
+                        return
+                    worker.set_muted(False)
                 worker.set_listening(keep_open)
                 return
         super()._sync_audio_listening(state)
@@ -1949,8 +2002,12 @@ class DesktopAssistantWindow(AssistantWindow):
             self._idle_reset_timer.start(delay_ms)
 
     def _return_to_idle_after_reply(self) -> None:
-        if self.is_friday_mode and not self._friday_mode_user_paused and not self._is_running():
-            self.set_state(AssistantState.LISTENING)
+        if self.is_friday_mode and not self._friday_mode_user_paused:
+            if self._is_running():
+                if self.wave.state != AssistantState.THINKING:
+                    self.set_state(AssistantState.THINKING)
+            else:
+                self.set_state(AssistantState.LISTENING)
             return
         super()._return_to_idle_after_reply()
 

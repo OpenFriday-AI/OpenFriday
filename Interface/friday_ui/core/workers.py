@@ -9,6 +9,7 @@ import time
 import re
 import uuid
 import collections
+import queue
 import threading
 import logging
 from contextlib import contextmanager
@@ -62,21 +63,105 @@ class AudioCaptureWorker(QObject):
     capture_error = pyqtSignal(str)
     finished = pyqtSignal()
 
-    def __init__(self, sample_rate: int = 16000, chunk_size: int = 1024):
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        chunk_size: int = 1024,
+        *,
+        endpoint_silence_sec: float = 0.7,
+        base_rms_threshold: float = 0.014,
+    ):
         super().__init__()
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size
+        self.endpoint_silence_sec = max(0.35, float(endpoint_silence_sec))
+        self._base_rms_threshold = max(0.004, float(base_rms_threshold))
         self._lock = threading.Condition()
         self._transcription_lock = threading.Lock()
         self._stopped = False
         self._generation = 0
         self._is_listening = False
+        self._continuous_mode = False
+        self._muted = False
         self._speech_detected = False
         self._listen_start_time = 0.0
         self._last_voice_time = 0.0
+        self._noise_floor_rms = 0.005
         self._consecutive_voice_frames = 0
         self._audio_buffer: List[np.ndarray] = []
         self._pre_buffer = collections.deque(maxlen=15)
+        self._tx_queue: "queue.Queue[Optional[tuple[np.ndarray, int]]]" = queue.Queue(maxsize=4)
+        self._tx_thread: Optional[threading.Thread] = None
+        self._preload_started = False
+
+    def set_continuous_mode(self, enabled: bool) -> None:
+        """Keep the microphone stream open across utterances when enabled (Friday Mode)."""
+        with self._lock:
+            self._continuous_mode = bool(enabled)
+            if not self._continuous_mode:
+                self._muted = False
+            self._lock.notify_all()
+
+    def set_muted(self, muted: bool) -> None:
+        """Software-mute mic blocks without closing PortAudio (e.g. non-AEC speaker playback)."""
+        with self._lock:
+            new_muted = bool(muted)
+            if new_muted and not self._muted:
+                self._speech_detected = False
+                self._consecutive_voice_frames = 0
+                self._audio_buffer.clear()
+                self._pre_buffer.clear()
+            self._muted = new_muted
+
+    def preload_async(self) -> None:
+        """Warm Whisper model weights off-thread before the user finishes speaking."""
+        with self._lock:
+            if self._preload_started or self._stopped:
+                return
+            self._preload_started = True
+
+        def _warm() -> None:
+            try:
+                from friday_bridge.whisper_transcriber import WhisperTranscriber
+
+                WhisperTranscriber.get_instance().load_model()
+            except Exception:
+                logger.debug("Whisper preload failed", exc_info=True)
+
+        threading.Thread(target=_warm, name="FridayWhisperPreload", daemon=True).start()
+
+    def _ensure_tx_worker(self) -> None:
+        if self._tx_thread is not None and self._tx_thread.is_alive():
+            return
+        self._tx_thread = threading.Thread(
+            target=self._tx_loop,
+            name="Friday speech transcription",
+            daemon=True,
+        )
+        self._tx_thread.start()
+
+    def _tx_loop(self) -> None:
+        while True:
+            item = self._tx_queue.get()
+            if item is None:
+                break
+            audio, generation = item
+            self._transcribe_and_dispatch(audio, generation)
+
+    def _enqueue_transcription(self, audio: np.ndarray, generation: int) -> None:
+        self._ensure_tx_worker()
+        try:
+            self._tx_queue.put_nowait((audio, generation))
+        except queue.Full:
+            # Prefer newest utterance if transcription falls behind.
+            try:
+                self._tx_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._tx_queue.put_nowait((audio, generation))
+            except queue.Full:
+                pass
 
     @pyqtSlot(bool)
     def set_listening(self, active: bool) -> None:
@@ -137,6 +222,11 @@ class AudioCaptureWorker(QObject):
             ):
                 with self._lock:
                     while self._is_listening and generation == self._generation:
+                        if self._continuous_mode:
+                            # Keep PortAudio continuously open across utterances and silence;
+                            # software-gate frames and queue completed utterances to `_tx_loop`.
+                            self._lock.wait(timeout=0.5)
+                            continue
                         limit = 45.0 if self._speech_detected else 5.5
                         remaining = self._listen_start_time + limit - time.monotonic()
                         if remaining <= 0:
@@ -151,38 +241,39 @@ class AudioCaptureWorker(QObject):
                 if generation != self._generation:
                     return
                 if timed_out or not self._audio_buffer:
-                    self.listening_timeout.emit()
+                    if not self._continuous_mode:
+                        self.listening_timeout.emit()
                     return
                 audio = np.concatenate(self._audio_buffer)
                 self._audio_buffer.clear()
                 self._pre_buffer.clear()
 
-            threading.Thread(
-                target=self._transcribe_and_dispatch,
-                args=(audio, generation),
-                name="Friday speech transcription",
-                daemon=True,
-            ).start()
+            self._enqueue_transcription(audio, generation)
         except Exception:
             logger.warning("Audio capture unavailable.", exc_info=True)
             self._fail_session(generation, "Microphone unavailable. Check the active input device and permissions.")
 
     def _capture_frame(self, samples: np.ndarray, sample_rate: int) -> None:
         """Process one PortAudio frame while the capture condition is held."""
+        if self._muted:
+            return
         rms = float(np.sqrt(np.mean(samples ** 2)))
         self.amplitude_ready.emit(min(1.0, rms * 15.0))
         chunk = _downsample_to_16k(samples, sample_rate)
         now = time.monotonic()
+        dyn_thresh = max(self._base_rms_threshold, self._noise_floor_rms * 2.4)
         if not self._speech_detected:
-            if rms < 0.014:
+            if rms < dyn_thresh:
+                self._noise_floor_rms = max(0.002, min(0.05, 0.97 * self._noise_floor_rms + 0.03 * rms))
                 self._consecutive_voice_frames = max(0, self._consecutive_voice_frames - 1)
                 self._pre_buffer.append(chunk)
                 return
             self._consecutive_voice_frames += 1
-            if self._consecutive_voice_frames < 4:
+            if self._consecutive_voice_frames < 3:
                 self._pre_buffer.append(chunk)
                 return
             self._speech_detected = True
+            self._listen_start_time = now
             self._last_voice_time = now
             self._audio_buffer.extend(self._pre_buffer)
             self._audio_buffer.append(chunk)
@@ -191,11 +282,25 @@ class AudioCaptureWorker(QObject):
             return
 
         self._audio_buffer.append(chunk)
-        if rms >= 0.014:
+        if rms >= dyn_thresh:
             self._last_voice_time = now
-        elif now - self._last_voice_time >= 1.5:
-            self._is_listening = False
-            self.speech_ended.emit()
+        end_reached = (now - self._last_voice_time >= self.endpoint_silence_sec) or (
+            self._continuous_mode and now - self._listen_start_time >= 45.0
+        )
+        if end_reached:
+            if self._continuous_mode:
+                # Immediately queue utterance and reset detector WITHOUT closing PortAudio!
+                audio = np.concatenate(self._audio_buffer)
+                self._audio_buffer.clear()
+                self._pre_buffer.clear()
+                self._speech_detected = False
+                self._consecutive_voice_frames = 0
+                gen = self._generation
+                self.speech_ended.emit()
+                self._enqueue_transcription(audio, gen)
+            else:
+                self._is_listening = False
+                self.speech_ended.emit()
             self._lock.notify_all()
 
     def _fail_session(self, generation: int, message: str) -> None:
@@ -233,6 +338,12 @@ class AudioCaptureWorker(QObject):
         with self._lock:
             self._stopped = True
             self._generation += 1
+            self._is_listening = False
+            self._lock.notify_all()
+        try:
+            self._tx_queue.put_nowait(None)
+        except queue.Full:
+            pass
             self._is_listening = False
             self._lock.notify_all()
 

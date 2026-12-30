@@ -738,7 +738,7 @@ class LiveActionLoop:
                 user_speaking = bool(self.runtime.state.user.speaking)
                 session_turns_snapshot = list(self._session_turns)
                 logger.info(
-                    "FridayMode tick=%d task=%s frame=%s win=%s coords_valid=%s has_image=%s has_delta=%s session_turns=%d mem_refs=%d capture_ms=%.0f",
+                    "FridayMode tick=%d task=%s frame=%s win=%s coords_valid=%s has_image=%s has_delta=%s session_turns=%d mem_refs=%d updates=%d capture_ms=%.0f",
                     tick_idx,
                     task_id,
                     snapshot.frame_id or "none",
@@ -748,6 +748,7 @@ class LiveActionLoop:
                     bool(prev_delta_b64),
                     len(session_turns_snapshot),
                     len(memory_refs),
+                    len(pending_updates),
                     capture_ms,
                 )
                 inputs = self.context_builder.build(

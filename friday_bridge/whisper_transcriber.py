@@ -96,12 +96,22 @@ class WhisperTranscriber:
                 import time
                 t0 = time.time()
                 logger.info(f"Loading Whisper ({self.model_size}) speech recognition engine...")
-                loaded = WhisperModel(
-                    self.model_size,
-                    device=self.device,
-                    compute_type=self.compute_type,
-                    cpu_threads=self.cpu_threads
-                )
+                try:
+                    # Prefer locally cached weights so startup never stalls on HuggingFace HTTP checks.
+                    loaded = WhisperModel(
+                        self.model_size,
+                        device=self.device,
+                        compute_type=self.compute_type,
+                        cpu_threads=self.cpu_threads,
+                        local_files_only=True,
+                    )
+                except Exception:
+                    loaded = WhisperModel(
+                        self.model_size,
+                        device=self.device,
+                        compute_type=self.compute_type,
+                        cpu_threads=self.cpu_threads,
+                    )
                 with self._lock:
                     self._model_cache[cache_key] = loaded
                 self._model = loaded

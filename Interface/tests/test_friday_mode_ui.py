@@ -911,3 +911,106 @@ def test_friday_mode_cancelled_steering_stays_listening_and_sanitizes_coord_erro
     finally:
         win.shutdown_workers()
         win.close()
+
+
+def test_audio_worker_continuous_mode_captures_during_transcription_and_adapts_noise():
+    import threading
+    import time
+    import numpy as np
+    from Interface.friday_ui.core.workers import AudioCaptureWorker
+
+    worker = AudioCaptureWorker(endpoint_silence_sec=0.35, base_rms_threshold=0.014)
+    worker.set_continuous_mode(True)
+    worker._is_listening = True
+    worker._generation = 1
+
+    queued_sizes: list[int] = []
+    block_tx = threading.Event()
+    entered_tx = threading.Event()
+
+    def _fake_enqueue(audio, gen):
+        queued_sizes.append(int(audio.size))
+        entered_tx.set()
+        block_tx.wait(timeout=0.5)
+
+    worker._enqueue_transcription = _fake_enqueue  # type: ignore[method-assign]
+
+    voiced = np.full((1024, 1), 0.12, dtype=np.float32)
+    quiet = np.full((1024, 1), 0.002, dtype=np.float32)
+
+    # First utterance: 3 voiced frames + trailing silence -> queued WITHOUT closing _is_listening.
+    with worker._lock:
+        for _ in range(4):
+            worker._capture_frame(voiced, 16000)
+        assert worker._speech_detected is True
+        worker._capture_frame(quiet, 16000)
+    time.sleep(0.38)
+    with worker._lock:
+        worker._capture_frame(quiet, 16000)
+    assert len(queued_sizes) == 1
+    assert worker._is_listening is True
+    assert worker._speech_detected is False
+
+    # Second utterance immediately while first is logically "transcribing" MUST be captured!
+    with worker._lock:
+        for _ in range(4):
+            worker._capture_frame(voiced, 16000)
+        assert worker._speech_detected is True
+        worker._capture_frame(quiet, 16000)
+    time.sleep(0.38)
+    with worker._lock:
+        worker._capture_frame(quiet, 16000)
+    assert len(queued_sizes) == 2
+    assert worker._is_listening is True
+    block_tx.set()
+
+    # Adaptive noise floor rejects steady hum after adaptation.
+    hum = np.full((1024, 1), 0.018, dtype=np.float32)
+    worker2 = AudioCaptureWorker(endpoint_silence_sec=0.35, base_rms_threshold=0.014)
+    worker2._noise_floor_rms = 0.010  # dyn_thresh = 0.024 > 0.018
+    with worker2._lock:
+        for _ in range(10):
+            worker2._capture_frame(hum, 16000)
+    assert worker2._speech_detected is False
+
+
+def test_friday_mode_speech_ended_feedback_capture_retry_and_no_idle_fallthrough(qapp, tmp_path):
+    from unittest.mock import MagicMock
+
+    cfg = ConfigManager(config_path=tmp_path / "config_voice_cont.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_voice_cont.json")
+    mock_audio = MagicMock()
+    win.set_audio_worker(mock_audio)
+    try:
+        assert win.enter_friday_mode() is True
+        mock_audio.set_continuous_mode.assert_called_with(True)
+        mock_audio.preload_async.assert_called()
+
+        # Immediate visual feedback when speech ends before Whisper returns.
+        win.on_speech_ended()
+        assert win._friday_mode.pill is not None
+        assert win._friday_mode.pill.phase == "generating"
+
+        # Empty transcription / listening timeout resets back to listening.
+        win.on_listening_timeout()
+        assert win._friday_mode.pill.phase == "listening"
+
+        # Transient capture errors retry instead of permanently pausing Friday Mode.
+        win.on_capture_error("portaudio hiccup")
+        assert win._friday_mode_user_paused is False
+        win.on_capture_error("portaudio hiccup 2")
+        assert win._friday_mode_user_paused is False
+        win.on_capture_error("portaudio hiccup 3")
+        assert win._friday_mode_user_paused is False
+        win.on_capture_error("portaudio dead")
+        assert win._friday_mode_user_paused is True
+
+        # _return_to_idle_after_reply while running must NOT drop to IDLE/paused.
+        win._friday_mode_user_paused = False
+        win._friday_active_task_id = "friday-still-running"
+        win.set_state(AssistantState.SPEAKING)
+        win._return_to_idle_after_reply()
+        assert win.wave.state == AssistantState.THINKING
+    finally:
+        win.shutdown_workers()
+        win.close()

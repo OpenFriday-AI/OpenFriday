@@ -67,6 +67,8 @@ _IGNORED_DEVICE_TOKENS = (
     "sof-hda-dsp",
     "microphone",
     "acpi",
+    "wmi",
+    "hotkeys",
 )
 
 
@@ -329,6 +331,7 @@ class UserInputOverrideMonitor:
 
     def _run_linux_evdev(self, devices: List[Tuple[str, str]]) -> None:
         fds: List[int] = []
+        fd_names: Dict[int, str] = {}
         ev_struct = _linux_input_event_struct()
         ev_size = ev_struct.size
         rel_accum: Dict[int, int] = {}
@@ -336,10 +339,11 @@ class UserInputOverrideMonitor:
         abs_last_ns: Dict[int, int] = {}
         abs_thresholds: Dict[int, Dict[int, int]] = {}
         try:
-            for path, _name in devices:
+            for path, dev_name in devices:
                 try:
                     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                     fds.append(fd)
+                    fd_names[fd] = dev_name or path
                     rel_accum[fd] = 0
                     abs_last[fd] = {}
                     abs_last_ns[fd] = 0
@@ -387,7 +391,12 @@ class UserInputOverrideMonitor:
                             elif value == 1:
                                 # Never inspect or store `code` beyond distinguishing mouse button vs key.
                                 kind = "mouse" if 0x110 <= code <= 0x117 else "keyboard"
-                                self.report_raw_activity(kind)
+                                if self.report_raw_activity(kind):
+                                    logger.info(
+                                        "Input override source device=%r kind=%s",
+                                        fd_names.get(fd, "?"),
+                                        kind,
+                                    )
                         elif ev_type == _EV_REL and code in (_REL_X, _REL_Y):
                             rel_accum[fd] = rel_accum.get(fd, 0) + abs(int(value))
                             if rel_accum[fd] >= self.pointer_threshold_px:
