@@ -44,6 +44,7 @@ try:
     from PyQt6.QtGui import (
         QColor,
         QFont,
+        QFontMetrics,
         QGuiApplication,
         QPainter,
         QPainterPath,
@@ -72,6 +73,7 @@ except ImportError:
     from PySide6.QtGui import (
         QColor,
         QFont,
+        QFontMetrics,
         QGuiApplication,
         QPainter,
         QPainterPath,
@@ -568,10 +570,24 @@ class FridayAnswerBubbleStack(QWidget):
         lbl.setWordWrap(True)
         lbl.setFont(make_ui_font(12, QFont.Weight.Normal))
         lbl.setMaximumWidth(316)
-        lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._fit_bubble_label(lbl, chunk)
         bl.addWidget(lbl)
         return bubble
+
+    @staticmethod
+    def _fit_bubble_label(lbl: QLabel, chunk: str) -> None:
+        """Compute explicit wrapped width so Wayland surfaces never clip the right bubble border."""
+        max_text_w = 316
+        fm = QFontMetrics(lbl.font())
+        rect = fm.boundingRect(
+            QRect(0, 0, max_text_w, 10_000),
+            int(Qt.TextFlag.TextWordWrap),
+            chunk,
+        )
+        target_w = max(48, min(max_text_w, rect.width() + 8))
+        lbl.setFixedWidth(target_w)
 
     def _sync_bubbles(self, chunks: List[str]) -> None:
         """Update existing bubble labels in-place to avoid widget flicker while streaming."""
@@ -589,6 +605,7 @@ class FridayAnswerBubbleStack(QWidget):
                 lbl = bubble.findChild(QLabel)
                 if lbl is not None and lbl.text() != chunk:
                     lbl.setText(chunk)
+                    self._fit_bubble_label(lbl, chunk)
                     lbl.updateGeometry()
                     bubble.updateGeometry()
             else:
@@ -634,6 +651,7 @@ class FridayModePill(QWidget):
 
     expand_sidebar_requested = pyqtSignal()
     voice_barge_in_requested = pyqtSignal()
+    pause_requested = pyqtSignal()
     emergency_stop_requested = pyqtSignal()
     resume_requested = pyqtSignal()
     approval_decided = pyqtSignal(str, bool)
@@ -704,6 +722,7 @@ class FridayModePill(QWidget):
         self._status_label.setObjectName("fridayModeStatus")
         self._status_label.setTextFormat(Qt.TextFormat.RichText)
         self._status_label.setFont(make_ui_font(11, QFont.Weight.Medium))
+        self._status_label.setMaximumWidth(180)
         cap_layout.addWidget(self._status_label)
 
         self._stop_btn = StopCircleButton(self._capsule)
@@ -824,6 +843,8 @@ class FridayModePill(QWidget):
     def _on_stop_or_resume_clicked(self) -> None:
         if self._phase in ("paused", "interrupted", "idle"):
             self.resume_requested.emit()
+        elif self._phase in ("listening", "prefilling"):
+            self.pause_requested.emit()
         else:
             self.emergency_stop_requested.emit()
 
@@ -887,10 +908,17 @@ class FridayModePill(QWidget):
         if avail.isEmpty():
             return
         self._stage.sync_geometry()
+        if self._bubble_stack.isVisible():
+            self._bubble_stack.adjustSize()
         if self.layout() is not None:
             self.layout().activate()
         sz = self.sizeHint()
-        w, h = max(1, sz.width()), max(1, sz.height())
+        min_w = self._stage.sizeHint().width() + 20
+        if self._bubble_stack.isVisible():
+            min_w = max(min_w, self._bubble_stack.sizeHint().width() + 20)
+        if self._approval_bar.isVisible():
+            min_w = max(min_w, self._approval_bar.sizeHint().width() + 20)
+        w, h = max(1, sz.width(), min_w), max(1, sz.height())
         x = max(avail.left() + 12, avail.right() - w - 32)
         y = max(avail.top() + 12, avail.bottom() - h - 36)
         self._anchor_bottom_center = QPoint(x + w // 2, y + h)
@@ -903,10 +931,17 @@ class FridayModePill(QWidget):
         bubbles expand/collapse upward using a single atomic `setGeometry()`.
         """
         self._stage.sync_geometry()
+        if self._bubble_stack.isVisible():
+            self._bubble_stack.adjustSize()
         if self.layout() is not None:
             self.layout().activate()
         sz = self.sizeHint()
-        w, h = max(1, sz.width()), max(1, sz.height())
+        min_w = self._stage.sizeHint().width() + 20
+        if self._bubble_stack.isVisible():
+            min_w = max(min_w, self._bubble_stack.sizeHint().width() + 20)
+        if self._approval_bar.isVisible():
+            min_w = max(min_w, self._approval_bar.sizeHint().width() + 20)
+        w, h = max(1, sz.width(), min_w), max(1, sz.height())
         if QGuiApplication.platformName().startswith("wayland"):
             # Wayland forbids client-driven window positioning; calling setGeometry(x, y, w, h)
             # fights the compositor and makes the floating pill jump across the screen.

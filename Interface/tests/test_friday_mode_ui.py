@@ -139,21 +139,25 @@ def test_stop_circle_button_and_orb_capsule_overlap(qapp):
         assert "<b>Close browser</b>" in rendered
         assert "tabs &lt;1&gt;" in rendered
 
-        # Paused phase switches button to Play triangle and emits resume_requested on click
+        # Paused/Listening/Active button modes emit distinct signals (Play / Pause / Stop).
         resumed = []
+        paused = []
         stopped = []
         pill.resume_requested.connect(lambda: resumed.append(True))
+        pill.pause_requested.connect(lambda: paused.append(True))
         pill.emergency_stop_requested.connect(lambda: stopped.append(True))
 
         pill.set_phase("listening")
         assert pill._stop_btn.mode == "pause"
         pill._stop_btn.click()
-        assert len(stopped) == 1
+        assert len(paused) == 1
+        assert len(stopped) == 0
 
         pill.set_phase("generating")
         assert pill._stop_btn.mode == "stop"
         pill._stop_btn.click()
-        assert len(stopped) == 2
+        assert len(stopped) == 1
+        assert len(paused) == 1
 
         pill.set_phase("paused")
         assert pill._stop_btn.mode == "play"
@@ -187,7 +191,7 @@ def test_desktop_window_friday_mode_syncs_text_state_and_context(qapp, tmp_path:
         assert pill.phase == "generating"
         assert "Thinking" in pill._status_label.text()
 
-        # Live tool_started event updates two-tone action caption
+        # Live tool_started keeps calm "Thinking" status on capsule (no tool args leaked onto pill)
         win.apply_agent_event(
             {
                 "event_type": "tool_started",
@@ -195,8 +199,8 @@ def test_desktop_window_friday_mode_syncs_text_state_and_context(qapp, tmp_path:
                 "payload": {"tool": "open_app", "args": {"app_name": "Firefox"}},
             }
         )
-        assert "<b>Opening</b>" in pill._status_label.text()
-        assert "Firefox" in pill._status_label.text()
+        assert pill.phase == "generating"
+        assert pill._status_label.text() == "Thinking"
 
         # Streaming & final answer sync to floating bubbles
         win.set_streaming_text("Checking your calendar...")
@@ -395,7 +399,7 @@ def test_friday_mode_stays_listening_after_turn_and_silence_timeout_until_user_p
         assert pill.phase == "listening"
         mock_audio.set_listening.assert_called_with(True)
 
-        # 2. Mid-stream tool_intent_started and hud_highlight update pill & HUD
+        # 2. Mid-stream tool_intent_started keeps calm "Thinking" on pill; hud_highlight still triggers HUD
         win.set_state(AssistantState.THINKING)
         win.apply_agent_event(
             {
@@ -404,7 +408,7 @@ def test_friday_mode_stays_listening_after_turn_and_silence_timeout_until_user_p
                 "payload": {"tool": "click"},
             }
         )
-        assert "<b>Clicking</b>" in pill._status_label.text()
+        assert pill._status_label.text() == "Thinking"
 
         win.apply_agent_event(
             {
@@ -413,8 +417,7 @@ def test_friday_mode_stays_listening_after_turn_and_silence_timeout_until_user_p
                 "payload": {"x": 400, "y": 300, "label": "Search box"},
             }
         )
-        assert "<b>Highlighting</b>" in pill._status_label.text()
-        assert "Search box" in pill._status_label.text()
+        assert pill._status_label.text() == "Thinking"
         assert win.action_hud._auto_hide_timer.isActive() is True
 
         # 3. Task completion enters Speaking briefly (never Paused) and returns to Listening
@@ -704,23 +707,22 @@ def test_friday_mode_user_input_override_does_not_thrash_or_get_overwritten(qapp
 
         pill._relayout_preserve_bottom = _counted_relayout  # type: ignore[method-assign]
 
-        # First override yields motor control WITHOUT pausing hands-free listening.
+        # First override yields motor control WITHOUT pausing or adding noisy text.
         win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
         assert win._friday_mode_user_paused is False
         assert pill.phase == "listening"
-        assert "Listening" in pill._status_label.text()
-        assert "Yielded control" in pill._status_label.text()
+        assert pill._status_label.text() == "Listening"
 
-        # Repeated overrides while already listening with identical caption must NOT thrash layout.
+        # Repeated overrides while already listening must NOT thrash layout.
         relayout_calls["n"] = 0
         win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
         win.apply_agent_event({"event_type": "user_input_override", "ui_mode": "friday_mode", "payload": {}})
         assert relayout_calls["n"] == 0
         assert win._friday_mode_user_paused is False
-        assert "Yielded control" in pill._status_label.text()
+        assert pill._status_label.text() == "Listening"
 
         # Explicit user pause locks paused even if stale runtime cognition.phase="listening" arrives.
-        win._on_friday_mode_emergency_stop()
+        win._on_friday_mode_pause()
         assert win._friday_mode_user_paused is True
         assert pill.phase == "paused"
         relayout_calls["n"] = 0
@@ -807,17 +809,28 @@ def test_friday_mode_voice_transcription_steers_during_thinking_and_keeps_mic_op
         assert all(call.args != (False,) for call in mock_audio.set_listening.call_args_list)
         mock_audio.set_listening.assert_called_with(True)
 
-        # Voice transcription arriving while THINKING steers live instead of being dropped!
+        # Voice transcription arriving while THINKING steers live with clean "Thinking" status!
         win.receive_transcription("Actually open Chrome")
         mock_bridge.steer_friday_mode.assert_called_once_with("Actually open Chrome", interrupt=True)
-        assert "Switching" in pill._status_label.text()
+        assert pill._status_label.text() == "Thinking"
         assert win._friday_mode_user_paused is False
 
-        # Explicit user pause disarms the mic and drops late transcriptions.
+        # Clicking Stop (■) cancels the active task and returns to Listening (does NOT pause session).
+        mock_audio.set_listening.reset_mock()
+        assert pill._stop_btn.mode == "stop"
+        pill._stop_btn.click()
+        assert win._friday_mode_user_paused is False
+        assert pill.phase == "listening"
+        assert pill._stop_btn.mode == "pause"
+        mock_bridge.emergency_stop.assert_called_once_with("user_stop_task")
+
+        # Clicking Pause (||) explicitly pauses Friday Mode, disarms mic, and drops late transcriptions.
         mock_bridge.steer_friday_mode.reset_mock()
         mock_audio.set_listening.reset_mock()
         pill._stop_btn.click()
         assert win._friday_mode_user_paused is True
+        assert pill.phase == "paused"
+        assert pill._stop_btn.mode == "play"
         mock_audio.set_listening.assert_called_with(False)
         win.receive_transcription("Should be ignored while paused")
         mock_bridge.steer_friday_mode.assert_not_called()
@@ -986,12 +999,17 @@ def test_friday_mode_speech_ended_feedback_capture_retry_and_no_idle_fallthrough
         mock_audio.set_continuous_mode.assert_called_with(True)
         mock_audio.preload_async.assert_called()
 
-        # Immediate visual feedback when speech ends before Whisper returns.
-        win.on_speech_ended()
+        # Speech start/end keep calm "Listening" label (never "Thinking Hearing you").
+        win.on_speech_detected()
         assert win._friday_mode.pill is not None
-        assert win._friday_mode.pill.phase == "generating"
+        assert win._friday_mode.pill.phase == "listening"
+        assert win._friday_mode.pill._status_label.text() == "Listening"
 
-        # Empty transcription / listening timeout resets back to listening.
+        win.on_speech_ended()
+        assert win._friday_mode.pill.phase == "listening"
+        assert win._friday_mode.pill._status_label.text() == "Listening"
+
+        # Empty transcription / listening timeout keeps listening.
         win.on_listening_timeout()
         assert win._friday_mode.pill.phase == "listening"
 
@@ -1011,6 +1029,91 @@ def test_friday_mode_speech_ended_feedback_capture_retry_and_no_idle_fallthrough
         win.set_state(AssistantState.SPEAKING)
         win._return_to_idle_after_reply()
         assert win.wave.state == AssistantState.THINKING
+    finally:
+        win.shutdown_workers()
+        win.close()
+
+
+def test_friday_mode_never_auto_pauses_on_interrupted_or_leaks_tool_args_and_fits_bubbles(qapp, tmp_path):
+    cfg = ConfigManager(config_path=tmp_path / "config_clean_pill.json")
+    win = DesktopAssistantWindow(config_manager=cfg, history_path=tmp_path / "history_clean_pill.json")
+    try:
+        assert win.enter_friday_mode() is True
+        pill = win.friday_mode_controller.pill
+        assert pill is not None
+
+        # Runtime cognition.phase="interrupted" during voice steering must stay Listening (not Paused).
+        win._on_runtime_state_changed(
+            {
+                "emergency_stopped": False,
+                "unattended_allowed": True,
+                "cognition": {"phase": "interrupted"},
+                "tasks": [],
+            }
+        )
+        assert pill.phase == "listening"
+        assert pill._status_label.text() == "Listening"
+        assert pill._stop_btn.mode == "pause"
+
+        # Speech onset while THINKING switches cleanly to Listening.
+        win.set_state(AssistantState.THINKING)
+        assert pill._status_label.text() == "Thinking"
+        win.on_speech_detected()
+        assert pill.phase == "listening"
+        assert pill._status_label.text() == "Listening"
+
+        # Long type_text tool_started must NOT leak raw arguments onto the capsule.
+        win.apply_agent_event(
+            {
+                "event_type": "tool_started",
+                "ui_mode": "friday_mode",
+                "task_id": "friday-tool-1",
+                "payload": {
+                    "tool": "type_text",
+                    "args": {"text": "I didn't get it. I see you're asking about cats and dogs and fish"},
+                },
+            }
+        )
+        assert pill._status_label.text() == "Thinking"
+
+        # Clicking Stop (■) returns to Listening; stale emergency_stopped / late task_finished must NOT re-pause.
+        win._friday_active_task_id = "friday-tool-1"
+        pill._stop_btn.click()
+        assert win._friday_mode_user_paused is False
+        assert pill.phase == "listening"
+        win._on_runtime_state_changed(
+            {
+                "emergency_stopped": True,
+                "unattended_allowed": True,
+                "cognition": {"phase": "interrupted"},
+                "tasks": [],
+            }
+        )
+        assert pill.phase == "listening"
+        win._handle_friday_mode_answer(
+            {"status": "cancelled", "text": "", "error": ""},
+            task_id="friday-tool-1",
+        )
+        assert pill.phase == "listening"
+        win.apply_agent_event(
+            {
+                "event_type": "task_finished",
+                "ui_mode": "friday_mode",
+                "task_id": "friday-tool-1",
+                "payload": {"status": "cancelled"},
+            }
+        )
+        assert pill.phase == "listening"
+
+        # Long streaming bubble text fits inside pill window width without right-edge clipping.
+        long_reply = (
+            'I see you\'re asking about "cats" and "dogs and fish" in live mode. '
+            "Let me check the current conversation context and see what's available across the desktop right now."
+        )
+        pill.set_answer_text(long_reply, streaming=True)
+        qapp.processEvents()
+        assert pill._bubble_stack.isVisible()
+        assert pill._bubble_stack.sizeHint().width() + 20 <= max(pill.sizeHint().width(), pill.width())
     finally:
         win.shutdown_workers()
         win.close()
