@@ -37,7 +37,7 @@ OpenFriday is committed to providing a welcoming, inclusive, and harassment-free
 
 ## Runtime Engine
 
-The shared persistent `FridayRuntimeService` (`FRIDAY_RUNTIME_ENGINE=runtime`) is the sole production execution path for both Docked Mode and Friday Mode. `FRIDAY_RUNTIME_ENGINE=legacy` remains only for targeted compatibility tests.
+The shared persistent `FridayRuntimeService` (`FRIDAY_RUNTIME_ENGINE=runtime`) is the sole production execution path for both Docked Mode and Friday Mode. `FRIDAY_RUNTIME_ENGINE=legacy` remains only for targeted compatibility tests — see the removal checklist in [docs/LEGACY_CLEANUP.md](docs/LEGACY_CLEANUP.md).
 
 Run `python3 scripts/probe_omni_backend.py` to print the verified `LlamaServerOmniAdapter` capability matrix as JSON.
 

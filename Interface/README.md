@@ -1,6 +1,6 @@
 # FRIDAY.AI Desktop Interface
 
-FRIDAY.AI is a native Qt sidebar for the local assistant. The layout follows [the approved HTML reference](FRIDAY.AI-desktop-reference.html). The launcher uses the same agent harness for desktop actions, progress, and confirmation decisions.
+FRIDAY.AI is a native Qt sidebar for the local assistant. The launcher uses the same agent harness for desktop actions, progress, and confirmation decisions.
 
 ## Run the assistant
 
