@@ -23,13 +23,11 @@ dependencies = [
     "pyperclip>=1.8.2",
     "pywinctl>=0.3",
     "requests>=2.31.0",
+    "websockets>=12.0",
     "pywin32>=306; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-voice = [
-    "faster-whisper>=1.0.0",
-]
 docs = [
     "openpyxl>=3.1.0",
 ]
@@ -76,6 +74,7 @@ pythonVersion = "3.10"
 extraPaths = [".", "Interface"]
 include = [
     "friday_bridge/omni_adapter.py",
+    "friday_bridge/realtime_client.py",
     "friday_harness/runtime/docked_plan.py",
     "friday_harness/runtime/events.py",
     "friday_harness/runtime/flags.py",

@@ -60,8 +60,8 @@ for arg in "$@"; do
             echo "Usage: bash scripts/install_macos.sh [options]"
             echo ""
             echo "Options:"
-            echo "  --with-voice        Install optional offline Whisper STT (faster-whisper)"
-            echo "  --with-extras       Install all optional extras (faster-whisper, openpyxl)"
+            echo "  --with-voice        Retained flag (native audio streams over llama-server /v1/realtime)"
+            echo "  --with-extras       Install optional extras (openpyxl)"
             echo "  --skip-llama        Skip automatic llama.cpp (llama-server) provisioning"
             echo "  --skip-models       Do not automatically run model downloader"
             echo "  --skip-brew         Skip Homebrew system dependencies installation"
@@ -213,15 +213,12 @@ else
 fi
 
 if [ "$WITH_EXTRAS" = true ]; then
-    echo "  Installing optional extras (faster-whisper, openpyxl)..."
-    "$VENV_PY" -m pip install "faster-whisper>=1.0.0" "openpyxl>=3.1.0" || {
+    echo "  Installing optional extras (openpyxl)..."
+    "$VENV_PY" -m pip install "openpyxl>=3.1.0" || {
         echo -e "${YELLOW}  Warning: One or more optional extras failed to install. Core features remain available.${RESET}"
     }
 elif [ "$WITH_VOICE" = true ]; then
-    echo "  Installing optional voice extra (faster-whisper)..."
-    "$VENV_PY" -m pip install "faster-whisper>=1.0.0" || {
-        echo -e "${YELLOW}  Warning: faster-whisper failed to install. Core features remain available.${RESET}"
-    }
+    echo "  Native streaming audio is included via llama-server /v1/realtime (websockets)."
 fi
 
 echo -e "${GREEN}[OK] Python dependencies installed.${RESET}"

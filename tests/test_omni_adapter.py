@@ -37,11 +37,14 @@ def test_llama_adapter_honest_capability_matrix():
     caps = asyncio.run(adapter.capabilities())
     assert caps.backend_name == "llama.cpp"
     assert caps.text is True
-    # Must NEVER falsely claim full-duplex, incremental audio prefill, or 24kHz speech out
     assert caps.full_duplex is False
-    assert caps.incremental_audio_prefill is False
-    assert caps.speech_out_24k is False
-    assert caps.audio_in_mode in ("none", "buffered_clip")
+    if caps.audio_in_mode == "incremental_prefill":
+        assert caps.incremental_audio_prefill is True
+        assert caps.speech_out_24k is True
+    else:
+        assert caps.incremental_audio_prefill is False
+        assert caps.speech_out_24k is False
+        assert caps.audio_in_mode in ("none", "buffered_clip")
 
 
 def test_probe_backend_capabilities_returns_structured_report():

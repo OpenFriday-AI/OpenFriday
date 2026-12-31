@@ -1,7 +1,7 @@
 """
 Background Worker Architecture for Friday
-Ensures audio capture, Faster-Whisper speech recognition, and multi-step agent
-harness execution never block the main Qt GUI thread or drop animation frames.
+Ensures audio capture and multi-step agent harness execution never block
+the main Qt GUI thread or drop animation frames.
 """
 
 import os
@@ -38,7 +38,7 @@ logger = logging.getLogger("FridayWorkers")
 
 
 def _downsample_to_16k(audio: np.ndarray, orig_sr: int) -> np.ndarray:
-    """Fast sample-rate conversion to 16kHz float32 mono for Whisper."""
+    """Fast sample-rate conversion to 16kHz float32 mono."""
     flat = audio.flatten()
     if orig_sr == 16000:
         return flat.astype(np.float32)
@@ -59,6 +59,7 @@ class AudioCaptureWorker(QObject):
     speech_detected = pyqtSignal()
     speech_ended = pyqtSignal()
     transcription_ready = pyqtSignal(str)
+    audio_utterance_ready = pyqtSignal(bytes)
     listening_timeout = pyqtSignal()
     capture_error = pyqtSignal(str)
     finished = pyqtSignal()
@@ -114,21 +115,8 @@ class AudioCaptureWorker(QObject):
             self._muted = new_muted
 
     def preload_async(self) -> None:
-        """Warm Whisper model weights off-thread before the user finishes speaking."""
-        with self._lock:
-            if self._preload_started or self._stopped:
-                return
-            self._preload_started = True
-
-        def _warm() -> None:
-            try:
-                from friday_bridge.whisper_transcriber import WhisperTranscriber
-
-                WhisperTranscriber.get_instance().load_model()
-            except Exception:
-                logger.debug("Whisper preload failed", exc_info=True)
-
-        threading.Thread(target=_warm, name="FridayWhisperPreload", daemon=True).start()
+        """Retained interface hook; native LFM3-Omni audio streams over llama-server."""
+        self._preload_started = True
 
     def _ensure_tx_worker(self) -> None:
         if self._tx_thread is not None and self._tx_thread.is_alive():
@@ -310,27 +298,24 @@ class AudioCaptureWorker(QObject):
                 self.capture_error.emit(message)
 
     def _transcribe_and_dispatch(self, pcm_audio: np.ndarray, generation: int) -> None:
-        """Verify that the capture still belongs to the current listening session."""
+        """Forward captured 16 kHz mono audio as int16 PCM bytes for native Omni streaming."""
         try:
-            from friday_bridge.whisper_transcriber import WhisperTranscriber
-            from friday_harness.action_parser import ActionParser
-
             with self._transcription_lock:
                 with self._lock:
                     if generation != self._generation:
                         return
-                transcript = WhisperTranscriber.get_instance().transcribe(pcm_audio)
-            clean_text = ActionParser.strip_emojis(transcript or "").strip()
+                clipped = np.clip(pcm_audio.astype(np.float32), -1.0, 1.0)
+                pcm_bytes = (clipped * 32767.0).astype("<i2").tobytes()
             with self._lock:
                 if generation != self._generation:
                     return
-                if clean_text:
-                    self.transcription_ready.emit(clean_text)
+                if pcm_bytes:
+                    self.audio_utterance_ready.emit(pcm_bytes)
                 else:
                     self.listening_timeout.emit()
         except Exception:
-            logger.warning("Local speech transcription failed.", exc_info=True)
-            self._fail_session(generation, "Friday couldn't transcribe the recording.")
+            logger.warning("Audio utterance dispatch failed.", exc_info=True)
+            self._fail_session(generation, "Friday couldn't process the recording.")
 
     @pyqtSlot()
     def stop_capture(self) -> None:

@@ -950,8 +950,8 @@ class FridayRuntimeService:
         """
         Automatically bind `AudioService` device streams to match negotiated backend
         `CapabilityMatrix` when entering Friday Mode:
-        - `native`: incremental 16 kHz audio input + 24 kHz LiquidCodec output (zero Whisper)
-        - `output_only`: 24 kHz LiquidCodec output stream with AEC ref tap (Whisper dictation input)
+        - `native`: incremental 16 kHz audio input + 24 kHz LiquidCodec output
+        - `output_only`: 24 kHz LiquidCodec output stream with AEC ref tap
         - `stt_fallback`: legacy dictation fallback while backend lacks streaming audio
         """
         caps = self.capabilities

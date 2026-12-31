@@ -226,8 +226,6 @@ class InferenceConnector:
                 except Exception:
                     tmp_img_path = None
 
-            # If the user speech was already transcribed by Faster-Whisper into prompt text,
-            # route through the warm persistent llama-server for instant sub-second streaming.
             # Strip `<session_history>...</session_history>` before checking for a live
             # `User: ` utterance so turn 2+ voice-only follow-ups never drop raw audio.
             stripped_prompt = (prompt or "").strip()

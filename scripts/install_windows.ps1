@@ -11,9 +11,9 @@
 .PARAMETER SkipLlama
     Skips the automated llama.cpp (llama-server) binary provisioning.
 .PARAMETER WithVoice
-    Installs optional offline Whisper STT support (faster-whisper).
+    Retained flag (native audio streams over llama-server /v1/realtime).
 .PARAMETER WithExtras
-    Installs all optional extras (faster-whisper, openpyxl).
+    Installs optional extras (openpyxl).
 .PARAMETER NoShortcuts
     Skips creating Start Menu and Desktop shortcuts.
 .PARAMETER OpenPermissions
@@ -42,8 +42,8 @@ if ($Help) {
     Write-Host "Usage: powershell -ExecutionPolicy Bypass -File scripts\install_windows.ps1 [options]" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Options:"
-    Write-Host "  -WithVoice       Install optional offline Whisper STT (faster-whisper)"
-    Write-Host "  -WithExtras      Install all optional extras (faster-whisper, openpyxl)"
+    Write-Host "  -WithVoice       Retained flag (native audio streams over llama-server /v1/realtime)"
+    Write-Host "  -WithExtras      Install optional extras (openpyxl)"
     Write-Host "  -SkipLlama       Skip automatic llama.cpp (llama-server) provisioning"
     Write-Host "  -SkipModels      Skip the automatic foundation model download"
     Write-Host "  -NoShortcuts     Skip creating Start Menu and Desktop shortcuts"
@@ -190,19 +190,14 @@ if (Test-Path (Join-Path $RootDir "requirements.txt")) {
 }
 
 if ($WithExtras) {
-    Write-Host "  Installing optional extras (faster-whisper, openpyxl)..."
+    Write-Host "  Installing optional extras (openpyxl)..."
     try {
-        & $VenvPy -m pip install "faster-whisper>=1.0.0" "openpyxl>=3.1.0"
+        & $VenvPy -m pip install "openpyxl>=3.1.0"
     } catch {
         Write-Host "[WARNING] One or more optional extras failed to install. Core features remain available." -ForegroundColor Yellow
     }
 } elseif ($WithVoice) {
-    Write-Host "  Installing optional voice extra (faster-whisper)..."
-    try {
-        & $VenvPy -m pip install "faster-whisper>=1.0.0"
-    } catch {
-        Write-Host "[WARNING] faster-whisper failed to install. Core features remain available." -ForegroundColor Yellow
-    }
+    Write-Host "  Native streaming audio is included via llama-server /v1/realtime (websockets)."
 }
 
 Write-Host "[OK] Dependencies installed successfully." -ForegroundColor Green

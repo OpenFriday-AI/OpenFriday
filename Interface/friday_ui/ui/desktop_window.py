@@ -1529,7 +1529,7 @@ class DesktopAssistantWindow(AssistantWindow):
 
     @pyqtSlot()
     def on_speech_ended(self) -> None:
-        """Keep calm Listening state while Whisper transcribes instead of showing noisy sub-captions."""
+        """Keep calm Listening state while audio streams instead of showing noisy sub-captions."""
         if not self.is_friday_mode or self._friday_mode_user_paused:
             return
         if self._friday_mode.pill is not None:
@@ -1657,7 +1657,7 @@ class DesktopAssistantWindow(AssistantWindow):
         if worker is None:
             return
         if self.is_friday_mode:
-            # When AudioService owns native 16 kHz capture, disarm Whisper fallback (no dual-mic race).
+            # When AudioService owns native 16 kHz capture, disarm the UI capture worker (no dual-mic race).
             if self._friday_audio_io_mode == "native":
                 worker.set_listening(False)
                 return

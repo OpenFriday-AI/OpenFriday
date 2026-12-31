@@ -837,7 +837,7 @@ def test_friday_mode_voice_transcription_steers_during_thinking_and_keeps_mic_op
         win.close()
 
 
-def test_friday_mode_native_audio_chunk_lip_sync_and_whisper_disarm(qapp, tmp_path: Path):
+def test_friday_mode_native_audio_chunk_lip_sync_and_worker_disarm(qapp, tmp_path: Path):
     from unittest.mock import MagicMock
     import numpy as np
 
@@ -848,7 +848,7 @@ def test_friday_mode_native_audio_chunk_lip_sync_and_whisper_disarm(qapp, tmp_pa
     win.set_audio_worker(mock_audio)
     try:
         assert win.enter_friday_mode() is True
-        # When native AudioService owns 16 kHz capture, legacy Whisper worker is disarmed (no dual-mic race).
+        # When native AudioService owns 16 kHz capture, the UI capture worker is disarmed (no dual-mic race).
         mock_audio.set_listening.reset_mock()
         win.apply_agent_event(
             {

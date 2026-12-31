@@ -23,7 +23,7 @@
 
 OpenFriday runs on **Linux**, **macOS**, and **Windows** using a ~1.3 GB local model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp` today and native `lfm3-rs` in development). No cloud AI, no API keys, no subscriptions. Update checks and telemetry are **off by default**.
 
-> **Status (`v5` Harness Contract):** Full Skydive-parity `v5` motor harness, persistent `<15 ms` screen capture ring buffer, `ultrafast` motor mode, `draw_overlay` vector HUD, and stateful `TaskGraph` orchestration are implemented and verified. Native `lfm3-rs` real-weight execution and `Friday v2` model checkpoints are in progress.
+> **Status (`v5` Harness Contract):** Full Skydive-parity `v5` motor harness, persistent screen capture ring buffer (`headless_ring` verified in CI; live PipeWire/ScreenCaptureKit/DXGI `<15 ms` benchmarks pending hardware runs), `ultrafast` motor mode, `draw_overlay` vector HUD, and stateful `TaskGraph` orchestration are implemented and verified. Native `lfm3-rs` real-weight execution and `Friday v2` model checkpoints are in progress.
 
 ## Install
 
@@ -83,7 +83,7 @@ Manage live checks in **Settings → Permissions**.
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt && pip install -e ".[dev,voice]"
+pip install -r requirements.txt && pip install -e ".[dev]"
 python scripts/verify.py all --simulate-macos-tmpdir
 ```
 

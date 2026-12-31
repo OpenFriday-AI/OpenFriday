@@ -35,7 +35,7 @@ python3 -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\activate
 python3 -m pip install --upgrade pip setuptools wheel
 python3 -m pip install -r requirements.txt
-python3 -m pip install -e ".[dev,voice]"
+python3 -m pip install -e ".[dev]"
 python3 scripts/download_models.py
 ```
 

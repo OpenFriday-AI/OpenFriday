@@ -8,7 +8,7 @@
 ## Repository Orientation
 - **Feature Map:** [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) — source of truth for modules, state models, and verify targets.
 - **Ecosystem Spec & Root Guide:** [../ARCHITECTURE.md](../ARCHITECTURE.md) · [../AGENTS.md](../AGENTS.md) · [docs/INSTALL.md](docs/INSTALL.md)
-- **Verification CLI:** Run `test_venv/bin/python scripts/verify.py --help` (or active `.venv/bin/python` with `pip install -e ".[dev,voice]"`).
+- **Verification CLI:** Run `test_venv/bin/python scripts/verify.py --help` (or active `.venv/bin/python` with `pip install -e ".[dev]"`).
 
 ## Verification Requirements for PRs
 1. Run `test_venv/bin/python scripts/verify.py all --simulate-macos-tmpdir` (static guardrails, `ruff`, `pyright`, headless `pytest` + `hypothesis`, `capture-bench`, and `runtime-proof`).

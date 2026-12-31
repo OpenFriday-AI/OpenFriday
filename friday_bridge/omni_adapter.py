@@ -310,6 +310,7 @@ class LlamaServerOmniAdapter(OmniAdapter):
         self._inference_semaphore = asyncio.Semaphore(1)  # Serialize single weight instance
         self._cached_capabilities: Optional[CapabilityMatrix] = None
         self._active_worker: Optional[threading.Thread] = None
+        self._realtime_clients: Dict[str, Any] = {}
         self.last_abort_wedged: bool = False
 
     def _probe_sync(self) -> CapabilityMatrix:
@@ -343,19 +344,28 @@ class LlamaServerOmniAdapter(OmniAdapter):
         notes: List[str] = []
         if not has_model:
             notes.append("No LFM3-Omni-2B GGUF weights found under models/LFM3-Omni-2B-GGUF/.")
-        if has_mmproj and has_mtmd_bin:
+        if has_mmproj and has_server_bin:
+            audio_in = True
+            audio_mode = "incremental_prefill"
+            incremental_prefill = True
+            speech_out = True
+            notes.append(
+                "16 kHz PCM input and 24 kHz PCM output stream over llama-server /v1/realtime WebSocket."
+            )
+        elif has_mmproj and has_mtmd_bin:
             audio_in = True
             audio_mode = "buffered_clip"
+            incremental_prefill = False
+            speech_out = False
             notes.append(
-                "16 kHz audio input uses utterance-buffered WAV clips via llama-mtmd-cli "
-                "(incremental audio prefill not supported by llama.cpp backend)."
+                "16 kHz audio input uses utterance-buffered WAV clips via llama-mtmd-cli."
             )
         else:
             audio_in = False
             audio_mode = "none"
-            notes.append("Audio clip input unavailable (requires mmproj GGUF and llama-mtmd-cli).")
-
-        notes.append("24 kHz LiquidCodec speech output and full-duplex are not supported by llama.cpp.")
+            incremental_prefill = False
+            speech_out = False
+            notes.append("Audio I/O unavailable (requires mmproj GGUF and llama-server).")
 
         available = bool(has_model and has_server_bin) or (self._connector is not None)
         return CapabilityMatrix(
@@ -366,8 +376,8 @@ class LlamaServerOmniAdapter(OmniAdapter):
             image=bool(has_mmproj and (has_server_bin or has_mtmd_bin)),
             audio_in_16k=audio_in,
             audio_in_mode=audio_mode,
-            speech_out_24k=False,
-            incremental_audio_prefill=False,
+            speech_out_24k=speech_out,
+            incremental_audio_prefill=incremental_prefill,
             full_duplex=False,
             streaming_text=True,
             cancel_supported=True,
@@ -402,17 +412,39 @@ class LlamaServerOmniAdapter(OmniAdapter):
         self._sessions[session.session_id] = session
         return session
 
+    def _resolve_realtime_server_url(self) -> Optional[str]:
+        connector = self._connector
+        if connector is None:
+            return None
+        engine = getattr(connector, "_engine", None)
+        if engine is None or not getattr(engine, "use_server", False):
+            return None
+        url = getattr(engine, "server_url", None)
+        return str(url).strip() if isinstance(url, str) and url.strip() else None
+
+    def _get_or_create_realtime_client(self, session: OmniSession, server_url: str) -> Any:
+        from friday_bridge.realtime_client import LlamaRealtimeClient
+
+        client = self._realtime_clients.get(session.session_id)
+        if client is None or getattr(client, "server_url", None) != server_url:
+            client = LlamaRealtimeClient(server_url)
+            self._realtime_clients[session.session_id] = client
+        return client
+
     async def append_audio(self, session: OmniSession, pcm_16k: bytes) -> None:
         if session.closed:
             raise RuntimeError(f"Session '{session.session_id}' is closed.")
         if not pcm_16k:
             return
-        # llama.cpp backend buffers utterances cleanly for clip submission.
         with session._lock:
             session._audio_buffer.extend(pcm_16k)
             if len(session._audio_buffer) > self._max_audio_buffer_bytes:
                 overflow = len(session._audio_buffer) - self._max_audio_buffer_bytes
                 del session._audio_buffer[:overflow]
+        client = self._realtime_clients.get(session.session_id)
+        if client is not None and getattr(client, "connected", False):
+            await client.append_audio(pcm_16k)
+            session.consume_audio_buffer()
 
     async def generate(
         self,
@@ -430,6 +462,61 @@ class LlamaServerOmniAdapter(OmniAdapter):
         if inputs.audio_path is not None and inputs.audio_16k_pcm is None:
             raw_audio = None
 
+        gen_id = f"gen-{uuid.uuid4().hex[:10]}"
+        session._abort_event.clear()
+        session._cancel_requested_ns = None
+        session.active_generation_id = gen_id
+        session.turn_count += 1
+
+        wants_audio_out = bool(inputs.request_speech_out or session.config.enable_speech_out)
+        has_voice_input = bool(raw_audio or inputs.audio_path)
+        rt_url = self._resolve_realtime_server_url()
+        if rt_url and (has_voice_input or wants_audio_out) and not inputs.grammar and not inputs.json_schema:
+            client = self._get_or_create_realtime_client(session, rt_url)
+            modalities = ["text", "audio"] if wants_audio_out else ["text"]
+            instructions = inputs.system_prompt or session.config.system_prompt or ""
+            async with self._inference_semaphore:
+                try:
+                    await client.ensure_connected(
+                        instructions=instructions,
+                        output_modalities=modalities,
+                    )
+                    pcm_payload = raw_audio
+                    if pcm_payload is None and inputs.audio_path and os.path.exists(inputs.audio_path):
+                        with wave.open(inputs.audio_path, "rb") as wf:
+                            pcm_payload = wf.readframes(wf.getnframes())
+                    if pcm_payload:
+                        await client.append_audio(pcm_payload)
+                        await client.commit_audio()
+                    if inputs.text or inputs.image_base64:
+                        await client.send_user_message(
+                            text=inputs.text,
+                            image_base64=inputs.image_base64,
+                        )
+                    async for rt_chunk in client.stream_response(
+                        generation_id=gen_id,
+                        abort_event=session._abort_event,
+                        on_cancel=lambda: setattr(
+                            session,
+                            "last_cancel_latency_ms",
+                            (time.monotonic_ns() - session._cancel_requested_ns) / 1_000_000.0
+                            if session._cancel_requested_ns is not None
+                            else session.last_cancel_latency_ms,
+                        ),
+                    ):
+                        if rt_chunk.kind == "cancelled":
+                            session.last_interrupted = True
+                        yield rt_chunk
+                except Exception as exc:
+                    if session._abort_event.is_set():
+                        session.last_interrupted = True
+                        yield OmniChunk(kind="cancelled", metadata={"generation_id": gen_id})
+                    else:
+                        yield OmniChunk(kind="error", text=str(exc), metadata={"generation_id": gen_id})
+                finally:
+                    session.active_generation_id = None
+            return
+
         tmp_wav_path: Optional[str] = None
         effective_audio_path = inputs.audio_path
         if effective_audio_path is None and raw_audio:
@@ -437,12 +524,6 @@ class LlamaServerOmniAdapter(OmniAdapter):
                 tf.write(pcm16_to_wav_bytes(raw_audio))
                 tmp_wav_path = tf.name
             effective_audio_path = tmp_wav_path
-
-        gen_id = f"gen-{uuid.uuid4().hex[:10]}"
-        session._abort_event.clear()
-        session._cancel_requested_ns = None
-        session.active_generation_id = gen_id
-        session.turn_count += 1
 
         token_q: "queue.Queue[Optional[OmniChunk]]" = queue.Queue()
         connector = self._get_connector()
@@ -594,6 +675,9 @@ class LlamaServerOmniAdapter(OmniAdapter):
         session._cancel_requested_ns = time.monotonic_ns()
         session._abort_event.set()
         session.last_interrupted = True
+        client = self._realtime_clients.get(session.session_id)
+        if client is not None and getattr(client, "connected", False):
+            await client.cancel_response()
         if self._connector is not None and hasattr(self._connector, "abort_active"):
             try:
                 self._connector.abort_active()
@@ -602,6 +686,9 @@ class LlamaServerOmniAdapter(OmniAdapter):
 
     async def close(self, session: OmniSession) -> None:
         await self.cancel(session)
+        client = self._realtime_clients.pop(session.session_id, None)
+        if client is not None:
+            await client.close()
         session.clear_audio_buffer()
         session.closed = True
         self._sessions.pop(session.session_id, None)

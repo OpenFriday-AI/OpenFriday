@@ -34,8 +34,8 @@ Flags for `scripts/install_linux.sh`:
 | `--setup-permissions` | Install scoped `/dev/uinput` `TAG+="uaccess"` udev rule + `modules-load.d` entry via `packaging/linux/setup_uinput.sh` |
 | `--legacy-input-group` | Opt-in non-systemd fallback using `GROUP="input"` (only if `logind`/`uaccess` is unavailable) |
 | `--skip-permissions` | Skip the Wayland `/dev/uinput` prompt |
-| `--with-voice` | Install optional offline Whisper STT (`faster-whisper`) |
-| `--with-extras` | Install optional extras (`faster-whisper`, `openpyxl`, `evdev`) |
+| `--with-voice` | Retained flag (native streaming audio uses `llama-server /v1/realtime`; no Whisper needed) |
+| `--with-extras` | Install optional extras (`openpyxl`, `evdev`) |
 | `--skip-system-deps` | Skip `apt` / `dnf` / `pacman` / `zypper` system package installation |
 | `--skip-llama` | Skip `llama-server` auto-provisioning |
 | `--skip-models` | Skip automatic GGUF model download |
@@ -64,8 +64,8 @@ Flags for `scripts/install_macos.sh`:
 
 | Flag | Effect |
 | :--- | :--- |
-| `--with-voice` | Install optional offline Whisper STT (`faster-whisper`) |
-| `--with-extras` | Install optional extras (`faster-whisper`, `openpyxl`) |
+| `--with-voice` | Retained flag (native streaming audio uses `llama-server /v1/realtime`; no Whisper needed) |
+| `--with-extras` | Install optional extras (`openpyxl`) |
 | `--skip-brew` | Skip Homebrew installation (`portaudio`, `ffmpeg`, `cmake`, Python if needed) |
 | `--skip-llama` | Skip `llama.cpp` / `llama-server` provisioning |
 | `--skip-models` | Skip automatic GGUF model download |
@@ -86,8 +86,8 @@ Flags for `scripts/install_windows.ps1`:
 
 | Flag | Effect |
 | :--- | :--- |
-| `-WithVoice` | Install optional offline Whisper STT (`faster-whisper`) |
-| `-WithExtras` | Install optional extras (`faster-whisper`, `openpyxl`) |
+| `-WithVoice` | Retained flag (native streaming audio uses `llama-server /v1/realtime`; no Whisper needed) |
+| `-WithExtras` | Install optional extras (`openpyxl`) |
 | `-SkipLlama` | Skip `llama-server.exe` provisioning |
 | `-SkipModels` | Skip automatic GGUF model download |
 | `-NoShortcuts` | Skip creating Start Menu and Desktop `.lnk` shortcuts |
