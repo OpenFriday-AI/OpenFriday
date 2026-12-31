@@ -4,14 +4,14 @@
 
 # OpenFriday
 
-**Your local AI assistant, running 100% on your own desktop.**
+**Your local AI desktop co-pilot, running 100% on your own machine.**
 
 [![CI](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenFriday-AI/OpenFriday/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 ![Platforms](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-2f81f7)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
-[Install](#install) · [Quick start](#quick-start) · [Permissions](#permissions) · [How it works](#how-it-works) · [Docs](#documentation) · [Development](#development)
+[Install](#install) · [Quick start](#quick-start) · [Permissions](#permissions) · [Architecture](#architecture) · [Docs](#documentation) · [Development](#development)
 
 <br />
 
@@ -21,9 +21,9 @@
 
 <br />
 
-OpenFriday runs on **Linux**, **macOS**, and **Windows** using a ~1.3 GB local model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp`). No cloud AI, no API keys, no subscriptions. Update checks and telemetry are **off by default**.
+OpenFriday runs on **Linux**, **macOS**, and **Windows** using a ~1.3 GB local model ([LFM3-Omni-2B](https://huggingface.co/LiquidAI/LFM3-Omni-2B) via `llama.cpp` today and native `lfm3-rs` in development). No cloud AI, no API keys, no subscriptions. Update checks and telemetry are **off by default**.
 
-> **Preview (`v0.4.5`):** Runs on the stock `LFM3-Omni-2B` base checkpoint. Custom computer-use and voice adapters are in training.
+> **Status (`v5` Harness Contract):** Full Skydive-parity `v5` motor harness, persistent `<15 ms` screen capture ring buffer, `ultrafast` motor mode, `draw_overlay` vector HUD, and stateful `TaskGraph` orchestration are implemented and verified. Native `lfm3-rs` real-weight execution and `Friday v2` model checkpoints are in progress.
 
 ## Install
 
@@ -63,30 +63,31 @@ Manage live checks in **Settings → Permissions**.
 | **macOS** | Accessibility, Screen Recording, Input Monitoring, Mic & Automation under *System Settings → Privacy & Security*. Ad-hoc signed — see [docs/INSTALL.md#macos](docs/INSTALL.md#macos). |
 | **Windows** | Per-user installer (`asInvoker`, no UAC prompt). Data lives in `%LOCALAPPDATA%\OpenFriday`. Checks Mic privacy & VC++ runtime. |
 
-## How it works
+## Architecture
 
-- **Docked Mode** — Right-edge sidebar agent (`<think>`, 24 core tools, knowledge tools, MCP).
-- **Friday Mode** — Floating orb/pill with live screen vision, hands-free voice, and 7 desktop tools.
-- **System 0 & Security** — Always-on `FridayRuntimeService` with fail-closed 5-tier `PolicyBroker`, instant-revoke `GuiLease`, untrusted-data isolation, `bwrap`/`sandbox-exec` sandboxing, and `127.0.0.1` loopback inference.
+- **System 0 (Deterministic · 0 LLM Tokens)** — Persistent `FridayRuntimeService`, single-writer `WorldState` reducer, 6-level priority `Scheduler`, fail-closed 5-tier `PolicyBroker` + `<100 ms` instant-revoke `GuiLease`, SQLite WAL + FTS5 `MemoryCore`, OS sandbox (`bwrap`/`sandbox-exec`), persistent ring-buffer `DisplayController`, and `AudioService`.
+- **Friday Mode (`v5` System-1 Co-Pilot)** — Floating OLED orb/pill, hands-free voice steering, `ultrafast` motor profile, active foveation (`inspect_region`), click-through `draw_overlay` vector/keyframe HUD, and 11 normalized `0–1000` desktop tools (`click`, `drag`, `move_mouse`, `scroll`, `type_text`, `press_key`, `key_hold`, `wait`, `inspect_region`, `draw_overlay`, `delegate_docked`).
+- **Docked Mode (System-2 Orchestrator)** — Right-edge sidebar agent with `<think>`, 24 core OS/file/terminal/browser tools, 4 knowledge delegation tools, stateful multi-step `TaskGraph` planner, and external/specialist models via `MCPManager`.
 
 ## Documentation
 
 | Topic | Guide |
 | :--- | :--- |
 | Install flags, native packages, paths & permissions | [docs/INSTALL.md](docs/INSTALL.md) |
-| Runtime, policy broker & tools | [friday_harness/README.md](friday_harness/README.md) |
-| Desktop UI & Friday Mode | [Interface/README.md](Interface/README.md) |
-| Benchmarks & harness guides | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) · [docs/harness_guides/README.md](docs/harness_guides/README.md) |
-| Container install matrix | [docker/install_matrix/README.md](docker/install_matrix/README.md) |
-| Contributing & CI rules | [CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) |
+| Feature-to-code map & verify targets | [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) |
+| Model weights & checksum verification | [models/README.md](models/README.md) |
+| Agent engineering rules & exit gates | [AGENTS.md](AGENTS.md) |
+| Contributing & PR workflow | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Development
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt && pip install -e ".[dev,voice]"
-FRIDAY_HEADLESS=1 QT_QPA_PLATFORM=offscreen pytest -q tests/ Interface/tests/
+python scripts/verify.py all --simulate-macos-tmpdir
 ```
+
+`scripts/verify.py` runs `scripts/lint_guardrails.py`, `ruff`, `pyright`, headless `pytest` (`tests/` + `Interface/tests/` including `hypothesis` property suites), and `capture-bench` (`p50 < 15 ms`), emitting structured JSON.
 
 ## License
 

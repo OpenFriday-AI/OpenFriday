@@ -45,23 +45,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install -r requirements.txt
-          python -m pip install pytest flake8 pytesseract
-
-      - name: Python syntax check (py_compile)
-        run: |
-          python -m py_compile bridge.py interactive.py
-          python -c "import pathlib, py_compile; [py_compile.compile(str(p), doraise=True) for d in ['friday_bridge', 'friday_harness', 'Interface', 'lfm3_inference_engines', 'scripts', 'tests'] for p in pathlib.Path(d).rglob('*.py') if 'bin' not in p.parts]"
-
-      - name: Lint with flake8
-        run: |
-          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-          flake8 . --max-line-length=127 --extend-ignore=E203,W503 --count --statistics --exit-zero
+          python -m pip install pytest ruff pyright hypothesis pytesseract
 
       - name: Validate model downloader (dry-run & help)
         run: |
           python scripts/download_models.py --help
           python scripts/download_models.py --dry-run
 
-      - name: Run cross-platform tests (pytest)
+      - name: Run unified verification CLI
         run: |
-          pytest -v -o faulthandler_timeout=60 tests/ Interface/tests/
+          python scripts/verify.py all --simulate-macos-tmpdir

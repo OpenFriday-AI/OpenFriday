@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openfriday"
-version = "0.4.5"
+version = "0.5.0"
 description = "OpenFriday — Offline-first multimodal desktop AI assistant with OLED sidebar UI and local GGUF inference"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,7 +38,9 @@ wayland = [
 ]
 dev = [
     "pytest>=8.0",
-    "flake8>=7.0",
+    "ruff>=0.8.0",
+    "pyright>=1.1.390",
+    "hypothesis>=6.100",
 ]
 dist = [
     "pyinstaller>=6.4.0",
@@ -52,9 +54,6 @@ friday-ui = "Interface.interface:main"
 where = ["."]
 include = ["friday_bridge*", "friday_harness*", "Interface*", "lfm3_inference_engines*"]
 
-[tool.setuptools.package-data]
-friday_harness = ["roles/*.md"]
-
 [tool.pytest.ini_options]
 pythonpath = [".", "Interface"]
 testpaths = ["tests"]
@@ -63,3 +62,29 @@ markers = [
     "legacy: Legacy v1 89-tool daily workflow compatibility tests",
     "desktop: Tests exercising live/sandboxed X11 desktop GUI",
 ]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 127
+exclude = [".venv", "test_venv", "models", "build", "dist", "packaging"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82"]
+
+[tool.pyright]
+pythonVersion = "3.10"
+extraPaths = [".", "Interface"]
+include = [
+    "friday_bridge/omni_adapter.py",
+    "friday_harness/runtime/docked_plan.py",
+    "friday_harness/runtime/events.py",
+    "friday_harness/runtime/flags.py",
+    "friday_harness/runtime/policy.py",
+    "friday_harness/runtime/state.py",
+    "friday_harness/tool_registry.py",
+    "scripts/lint_guardrails.py",
+    "scripts/verify.py",
+]
+typeCheckingMode = "basic"
+reportMissingImports = "warning"
+reportMissingTypeStubs = "none"

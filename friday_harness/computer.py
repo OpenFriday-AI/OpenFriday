@@ -1614,9 +1614,19 @@ class FridayComputer:
             y = kwargs.get("y")
             button = kwargs.get("button", "left")
             clicks = max(1, int(kwargs.get("clicks", 1) or 1))
+            action = str(kwargs.get("action", "click") or "click")
+            modifier = str(kwargs.get("modifier", "none") or "none")
             from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
-            self.click(x=x, y=y, button=button, clicks=clicks, from_model_coords=from_model)
-            return {"success": True, "action": f"Clicked ({button}, x{clicks}) at ({x}, {y})"}
+            self.click(
+                x=x,
+                y=y,
+                button=button,
+                clicks=clicks,
+                from_model_coords=from_model,
+                action=action,
+                modifier=modifier,
+            )
+            return {"success": True, "action": f"Clicked ({button}, {action}, mod={modifier}, x{clicks}) at ({x}, {y})"}
 
         elif name == "double_click":
             x = kwargs.get("x")
@@ -1633,12 +1643,35 @@ class FridayComputer:
             return {"success": True, "action": f"Right-clicked at ({x}, {y})"}
 
         elif name == "drag":
+            from_x = kwargs.get("from_x")
+            from_y = kwargs.get("from_y")
             to_x = int(kwargs.get("to_x", kwargs.get("x", 0)))
             to_y = int(kwargs.get("to_y", kwargs.get("y", 0)))
             button = kwargs.get("button", "left")
+            modifier = str(kwargs.get("modifier", "none") or "none")
             from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
-            self.drag(to_x=to_x, to_y=to_y, button=button, from_model_coords=from_model)
-            return {"success": True, "action": f"Dragged ({button}) to ({to_x}, {to_y})"}
+            self.drag(
+                to_x=to_x,
+                to_y=to_y,
+                button=button,
+                from_model_coords=from_model,
+                from_x=int(from_x) if from_x is not None else None,
+                from_y=int(from_y) if from_y is not None else None,
+                modifier=modifier,
+            )
+            return {"success": True, "action": f"Dragged ({button}, mod={modifier}) from ({from_x}, {from_y}) to ({to_x}, {to_y})"}
+
+        elif name == "move_mouse":
+            x = int(kwargs.get("x", 0))
+            y = int(kwargs.get("y", 0))
+            from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
+            phys_x, phys_y = self.mouse.move(x=x, y=y, from_model_coords=from_model)
+            return {"success": True, "action": "move_mouse", "physical_coords": (phys_x, phys_y)}
+
+        elif name == "key_hold":
+            key = str(kwargs.get("key") or "space")
+            duration_ms = int(kwargs.get("duration_ms", 300) or 300)
+            return self.key_hold(key=key, duration_ms=duration_ms)
 
         elif name == "click_element":
             eid = kwargs.get("element_id") if kwargs.get("element_id") is not None else kwargs.get("id")
@@ -1673,9 +1706,23 @@ class FridayComputer:
             }
 
         elif name == "scroll":
-            clicks = int(kwargs.get("clicks", 0))
-            self.scroll(clicks=clicks)
-            return {"success": True, "action": f"Scrolled {clicks}"}
+            clicks = int(kwargs.get("clicks", 0) or 0)
+            dx = int(kwargs.get("dx", 0) or 0)
+            dy = int(kwargs.get("dy", 0) or 0)
+            axis = str(kwargs.get("axis", "vertical") or "vertical")
+            x = kwargs.get("x")
+            y = kwargs.get("y")
+            from_model = not bool(policy_ctx.get("coordinates_already_scaled", False))
+            self.scroll(
+                clicks=clicks,
+                x=int(x) if x is not None else None,
+                y=int(y) if y is not None else None,
+                dx=dx,
+                dy=dy,
+                axis=axis,
+                from_model_coords=from_model,
+            )
+            return {"success": True, "action": f"Scrolled (clicks={clicks}, dx={dx}, dy={dy}, axis={axis})"}
 
         elif name in ("type_text", "type", "write"):
             text = str(kwargs.get("text") or kwargs.get("query") or "")
@@ -1918,19 +1965,25 @@ class FridayComputer:
         button: str = "left",
         clicks: int = 1,
         from_model_coords: bool = True,
+        action: str = "click",
+        modifier: str = "none",
     ) -> Dict[str, Any]:
-        """Clicks at (x, y) in downscaled `display.model_resolution` coordinates.
-
-        Model-emitted `0–1000` normalized coordinates are scaled to screen pixels
-        upstream by System 0 (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
-        """
+        """Clicks or presses/releases a mouse button at (x, y) with optional modifier."""
         phys_coords = None
         if x is not None and y is not None:
             if from_model_coords and self.display:
                 phys_coords = self.display.model_to_physical(x, y)
             else:
                 phys_coords = (x, y)
-        self.mouse.click(x=x, y=y, button=button, clicks=clicks, from_model_coords=from_model_coords)
+        self.mouse.click(
+            x=x,
+            y=y,
+            button=button,
+            clicks=clicks,
+            from_model_coords=from_model_coords,
+            action=action,
+            modifier=modifier,
+        )
         return {
             "success": True,
             "action": "click",
@@ -1938,6 +1991,8 @@ class FridayComputer:
             "physical_coords": phys_coords,
             "button": button,
             "clicks": clicks,
+            "mouse_action": action,
+            "modifier": modifier,
         }
 
     def double_click(
@@ -2094,29 +2149,61 @@ class FridayComputer:
         to_y: int,
         button: str = "left",
         from_model_coords: bool = True,
+        from_x: Optional[int] = None,
+        from_y: Optional[int] = None,
+        modifier: str = "none",
     ) -> Dict[str, Any]:
-        """Drags mouse to (to_x, to_y) in downscaled `display.model_resolution` coordinates.
-
-        Model-emitted `0–1000` normalized coordinates are scaled upstream by System 0
-        (`scale_coordinate_args()` in `friday_harness/runtime/policy.py`).
-        """
+        """Drags mouse from (from_x, from_y) to (to_x, to_y)."""
         phys_coords = (
             self.display.model_to_physical(to_x, to_y)
             if (from_model_coords and self.display)
             else (to_x, to_y)
         )
-        self.mouse.drag(to_x=to_x, to_y=to_y, button=button, from_model_coords=from_model_coords)
+        self.mouse.drag(
+            to_x=to_x,
+            to_y=to_y,
+            button=button,
+            from_model_coords=from_model_coords,
+            from_x=from_x,
+            from_y=from_y,
+            modifier=modifier,
+        )
         return {
             "success": True,
             "action": "drag",
+            "from_coords": (from_x, from_y),
             "model_coords": (to_x, to_y),
-            "physical_coords": phys_coords
+            "physical_coords": phys_coords,
+            "modifier": modifier,
         }
 
-    def scroll(self, clicks: int) -> Dict[str, Any]:
-        """Scrolls mouse wheel."""
-        self.mouse.scroll(clicks=clicks)
-        return {"success": True, "action": "scroll", "clicks": clicks}
+    def scroll(
+        self,
+        clicks: int = 0,
+        *,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        dx: int = 0,
+        dy: int = 0,
+        axis: str = "vertical",
+        from_model_coords: bool = True,
+    ) -> Dict[str, Any]:
+        """Scrolls vertically or horizontally at an optional target."""
+        self.mouse.scroll(
+            clicks=clicks,
+            x=x,
+            y=y,
+            dx=dx,
+            dy=dy,
+            axis=axis,
+            from_model_coords=from_model_coords,
+        )
+        return {"success": True, "action": "scroll", "clicks": clicks, "dx": dx, "dy": dy, "axis": axis}
+
+    def key_hold(self, key: str, duration_ms: int = 300) -> Dict[str, Any]:
+        """Holds a keyboard key down for `duration_ms` milliseconds."""
+        self.keyboard.key_hold(key, duration_ms=duration_ms)
+        return {"success": True, "action": "key_hold", "key": key, "duration_ms": int(duration_ms)}
 
     def type_text(
         self,

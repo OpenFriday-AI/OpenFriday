@@ -386,3 +386,26 @@ class KeyboardController:
 
         if pyautogui:
             pyautogui.hotkey(*norm_keys)
+
+    def key_hold(self, key: str, duration_ms: int = 300) -> None:
+        """Holds a single key down for `duration_ms` milliseconds and releases it."""
+        clamped_ms = max(50, min(5000, int(duration_ms)))
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            return
+        normalized = self._normalize_key(key)
+        if self._is_wayland:
+            uk = self._init_uinput_kbd()
+            kc = self._evdev_key_code(normalized) if uk else None
+            if uk and kc is not None:
+                uk.write(_EV_KEY, kc, 1)
+                uk.syn()
+                time.sleep(clamped_ms / 1000.0)
+                uk.write(_EV_KEY, kc, 0)
+                uk.syn()
+                return
+        if pyautogui:
+            pyautogui.keyDown(normalized)
+            try:
+                time.sleep(clamped_ms / 1000.0)
+            finally:
+                pyautogui.keyUp(normalized)

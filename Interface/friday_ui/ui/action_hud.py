@@ -490,6 +490,7 @@ class _VisualInteractionCanvas(QWidget):
         self.typing_effects: List[TypingEffect] = []
         self.scrolls: List[ScrollEffect] = []
         self.hotkeys: List[HotkeyEffect] = []
+        self.vector_overlays: List[VectorOverlayEffect] = []
         self.cursor_beacon: LiveCursorBeacon = LiveCursorBeacon()
 
         self.control_active: bool = False
@@ -511,6 +512,7 @@ class _VisualInteractionCanvas(QWidget):
             or self.typing_effects
             or self.scrolls
             or self.hotkeys
+            or self.vector_overlays
             or (self.cursor_beacon_enabled and self.cursor_beacon.active and self.cursor_beacon.opacity > 0.01)
             or (self.control_active and (self.edge_glow_enabled or bool(self.wayland_banner_text)))
             or self._edge_opacity > 0.01
@@ -571,6 +573,7 @@ class _VisualInteractionCanvas(QWidget):
         self.typing_effects.clear()
         self.scrolls.clear()
         self.hotkeys.clear()
+        self.vector_overlays.clear()
         self.cursor_beacon.active = False
         self.cursor_beacon.opacity = 0.0
         self.cursor_beacon.current_pos = None
@@ -676,6 +679,35 @@ class _VisualInteractionCanvas(QWidget):
         self.hotkeys = [effect]
         self.ensure_visible()
 
+    def clear_vector_overlays(self) -> None:
+        self.vector_overlays.clear()
+        if not self.has_active_effects() and self.isVisible():
+            self.hide()
+        else:
+            self.update()
+
+    def add_vector_overlay(self, payload: Mapping[str, Any]) -> None:
+        if bool(payload.get("clear", False)):
+            self.vector_overlays.clear()
+        raw_frames = payload.get("frames")
+        raw_prims = payload.get("primitives")
+        frames: List[List[Dict[str, Any]]] = []
+        if isinstance(raw_frames, list) and raw_frames:
+            for frame in raw_frames:
+                if isinstance(frame, list):
+                    frames.append([dict(p) for p in frame if isinstance(p, Mapping)])
+        elif isinstance(raw_prims, list) and raw_prims:
+            frames.append([dict(p) for p in raw_prims if isinstance(p, Mapping)])
+        if not frames:
+            self.update()
+            return
+        ttl_ms = max(250, min(30000, int(payload.get("ttl_ms", 3000) or 3000)))
+        fps = max(1.0, min(15.0, float(payload.get("fps", 4.0) or 4.0)))
+        self.vector_overlays.append(
+            VectorOverlayEffect(frames=frames, fps=fps, duration_s=ttl_ms / 1000.0)
+        )
+        self.ensure_visible()
+
     def begin_fade_out(self, fade_s: float = 0.42, accent: Optional[QColor] = None) -> None:
         safe_fade = max(0.08, float(fade_s))
         for item in self.target_rects:
@@ -743,6 +775,10 @@ class _VisualInteractionCanvas(QWidget):
         self.hotkeys = [
             h for h in self.hotkeys
             if _advance_effect(h, dt) < h.duration_s
+        ]
+        self.vector_overlays = [
+            v for v in self.vector_overlays
+            if _advance_effect(v, dt) < v.duration_s
         ]
 
         # 5. Live cursor beacon spring smoothing & idle fade
@@ -839,8 +875,81 @@ class _VisualInteractionCanvas(QWidget):
             self._paint_cursor_beacon(p)
         for hotkey_fx in self.hotkeys:
             self._paint_hotkey(p, hotkey_fx)
+        for vec_fx in self.vector_overlays:
+            self._paint_vector_overlay(p, vec_fx)
         if self.wayland_banner_text and QGuiApplication.platformName().startswith("wayland"):
             self._paint_wayland_banner(p)
+
+    def _paint_vector_overlay(self, p: QPainter, fx: VectorOverlayEffect) -> None:
+        primitives = fx.current_primitives()
+        if not primitives:
+            return
+        w = max(1.0, float(self.width()))
+        h = max(1.0, float(self.height()))
+        fade_tail = max(0.0, min(1.0, (fx.duration_s - fx.elapsed_s) / 0.35))
+
+        def _nx(val: Any) -> float:
+            return max(0.0, min(1000.0, float(val))) * w / 1000.0
+
+        def _ny(val: Any) -> float:
+            return max(0.0, min(1000.0, float(val))) * h / 1000.0
+
+        p.save()
+        p.setOpacity(fade_tail)
+        for prim in primitives:
+            kind = str(prim.get("type") or "").strip().lower()
+            color = QColor(str(prim.get("color") or "#60A5FA"))
+            if not color.isValid():
+                color = QColor(_COLOR_ACCENT)
+            stroke = max(1.0, min(16.0, float(prim.get("stroke_width", 3.0) or 3.0)))
+            pen = QPen(color, stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+
+            if kind == "circle" and _is_finite_number(prim.get("x")) and _is_finite_number(prim.get("y")):
+                cx, cy = _nx(prim["x"]), _ny(prim["y"])
+                r = max(4.0, float(prim.get("r", 25.0) or 25.0) * min(w, h) / 1000.0)
+                p.drawEllipse(QPointF(cx, cy), r, r)
+            elif kind == "rect" and all(_is_finite_number(prim.get(k)) for k in ("x", "y", "w", "h")):
+                rx, ry = _nx(prim["x"]), _ny(prim["y"])
+                rw, rh = max(2.0, _nx(prim["w"])), max(2.0, _ny(prim["h"]))
+                p.drawRoundedRect(QRectF(rx, ry, rw, rh), 6.0, 6.0)
+            elif kind == "arrow" and all(_is_finite_number(prim.get(k)) for k in ("x1", "y1", "x2", "y2")):
+                x1, y1 = _nx(prim["x1"]), _ny(prim["y1"])
+                x2, y2 = _nx(prim["x2"]), _ny(prim["y2"])
+                p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+                ang = math.atan2(y2 - y1, x2 - x1)
+                head = 12.0
+                p.drawLine(
+                    QPointF(x2, y2),
+                    QPointF(x2 - head * math.cos(ang - 0.5), y2 - head * math.sin(ang - 0.5)),
+                )
+                p.drawLine(
+                    QPointF(x2, y2),
+                    QPointF(x2 - head * math.cos(ang + 0.5), y2 - head * math.sin(ang + 0.5)),
+                )
+            elif kind == "path":
+                pts = prim.get("points")
+                if isinstance(pts, list) and len(pts) >= 2:
+                    path = QPainterPath()
+                    started = False
+                    for pt in pts:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2 and _is_finite_number(pt[0]) and _is_finite_number(pt[1]):
+                            qp = QPointF(_nx(pt[0]), _ny(pt[1]))
+                            if not started:
+                                path.moveTo(qp)
+                                started = True
+                            else:
+                                path.lineTo(qp)
+                    if started:
+                        p.drawPath(path)
+            elif kind == "text" and _is_finite_number(prim.get("x")) and _is_finite_number(prim.get("y")):
+                label = _strip_emojis(str(prim.get("text") or prim.get("label") or ""), fallback="")
+                if label:
+                    tx, ty = _nx(prim["x"]), _ny(prim["y"])
+                    p.setFont(self._callout_font)
+                    p.drawText(QPointF(tx, ty), label)
+        p.restore()
 
     def _paint_edge_glow(self, p: QPainter) -> None:
         """Subtle luminous perimeter frame signaling that Friday is actively driving the desktop."""
@@ -1369,6 +1478,25 @@ class _VisualInteractionCanvas(QWidget):
             badge_rect.height(),
         )
         p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
+
+
+@dataclass
+class VectorOverlayEffect:
+    """Click-through vector primitives and optional multi-frame keyframe animation in 0-1000 space."""
+
+    frames: List[List[Dict[str, Any]]]
+    fps: float = 4.0
+    duration_s: float = 3.0
+    elapsed_s: float = 0.0
+
+    def current_primitives(self) -> List[Dict[str, Any]]:
+        if not self.frames:
+            return []
+        if len(self.frames) == 1:
+            return self.frames[0]
+        rate = max(1.0, min(15.0, float(self.fps)))
+        idx = int(self.elapsed_s * rate) % len(self.frames)
+        return self.frames[idx]
 
 
 def _advance_effect(effect: Any, dt: float) -> float:
@@ -2279,6 +2407,10 @@ class ActionHudOverlay(QWidget):
             )
             return True
 
+        if ev_type in ("hud_draw_overlay", "hud.draw_overlay"):
+            self.show_vector_overlay(payload)
+            return True
+
         if ev_type == "task_finished":
             self.hide_hud()
             return True
@@ -2439,6 +2571,14 @@ class ActionHudOverlay(QWidget):
     # ------------------------------------------------------------------
     # Internal Geometry, Parsing & Animation Helpers
     # ------------------------------------------------------------------
+
+    def show_vector_overlay(self, payload: Mapping[str, Any]) -> None:
+        """Render temporary click-through vector annotations or keyframe animations."""
+        self.canvas_overlay.add_vector_overlay(payload)
+        self._ensure_anim_running()
+
+    def clear_vector_overlays(self) -> None:
+        self.canvas_overlay.clear_vector_overlays()
 
     def _ensure_anim_running(self) -> None:
         if not self._reduced_motion and not self._anim_timer.isActive():

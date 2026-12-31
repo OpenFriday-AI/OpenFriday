@@ -259,6 +259,7 @@ class FridayRuntimeService:
             context_builder=self.live_context_builder,
             tool_executor=self.tool_executor,
             perception=self.perception,
+            docked_delegate_cb=self._delegate_docked_from_live,
             cancel_cb=self._abort_adapter_sync,
         )
         # Enable full-phase barge-in across generating, settling, tool exec, and speaking,
@@ -901,6 +902,50 @@ class FridayRuntimeService:
             )
         return delivered
 
+    def set_motor_profile(self, profile: str) -> str:
+        """Switch live motor & capture pipeline between 'standard' and 'ultrafast'."""
+        resolved = "ultrafast" if str(profile or "").lower() == "ultrafast" else "standard"
+        self.live_action_loop.motor_profile = resolved
+        self.live_action_loop.atomic_coord_batch = resolved == "ultrafast"
+        self.live_action_loop.enable_accessibility_hints = resolved != "ultrafast"
+        self.live_action_loop.post_action_settle_sec = 0.05 if resolved == "ultrafast" else 0.25
+        if hasattr(self.computer, "display") and hasattr(self.computer.display, "set_motor_profile"):
+            self.computer.display.set_motor_profile(resolved)
+        if hasattr(self.computer, "mouse") and hasattr(self.computer.mouse, "set_motor_profile"):
+            self.computer.mouse.set_motor_profile(resolved)
+        return resolved
+
+    async def _delegate_docked_from_live(self, goal: str, wait: bool = False) -> Dict[str, Any]:
+        """Bridge Friday Mode `delegate_docked` requests to the Docked Mode TurnRunner/MCP stack."""
+        clean_goal = str(goal or "").strip()
+        if not clean_goal:
+            return {"dispatched": False, "error": "Empty goal"}
+        job_id = f"docked-bg-{int(time.monotonic_ns() % 1_000_000_000)}"
+        self._notify(
+            "agent_event",
+            {
+                "event_type": "friday_delegated_docked",
+                "task_id": job_id,
+                "ui_mode": "docked",
+                "payload": {"goal": clean_goal[:240], "wait": bool(wait)},
+            },
+        )
+        if not wait:
+            if self._loop is not None and not self._loop.is_closed():
+                self._loop.create_task(
+                    self.turn_runner.run(task_id=job_id, text=clean_goal),
+                    name=f"friday-delegate-{job_id}",
+                )
+            return {"dispatched": True, "job_id": job_id, "async": True}
+        res = await self.turn_runner.run(task_id=job_id, text=clean_goal)
+        return {
+            "dispatched": True,
+            "job_id": job_id,
+            "async": False,
+            "status": res.status,
+            "text": res.text[:500],
+        }
+
     async def _negotiate_friday_audio_io(self) -> str:
         """
         Automatically bind `AudioService` device streams to match negotiated backend
@@ -1449,7 +1494,7 @@ class FridayRuntimeService:
         self,
         manifest: Any,
         *,
-        current_app_version: str = "0.4.5",
+        current_app_version: str = "0.5.0",
         installed_model_versions: Optional[Dict[str, str]] = None,
         public_key_bytes: Optional[bytes] = None,
         verifier: Optional[Callable[[bytes, bytes, bytes], bool]] = None,

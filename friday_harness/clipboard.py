@@ -4,6 +4,7 @@ Friday Harness - Clipboard Module
 Cross-platform system clipboard access (macOS, Windows, Linux).
 """
 
+import os
 import subprocess
 import platform
 
@@ -25,6 +26,8 @@ class ClipboardController:
             except Exception:
                 pass
 
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            return False
         system = platform.system()
         if system == "Darwin":
             try:
@@ -58,6 +61,8 @@ class ClipboardController:
             except Exception:
                 pass
 
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            return False
         system = platform.system()
         if system == "Darwin":
             try:

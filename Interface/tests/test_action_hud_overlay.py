@@ -474,3 +474,38 @@ def test_capture_mute_preserves_active_cues_across_screenshot(hud: ActionHudOver
     assert hud.isVisible() is True
     assert len(hud.active_target_rects) == 1
     assert hud.live_cursor_beacon.active is True
+
+
+def test_vector_overlay_primitives_keyframes_and_capture_mute(hud: ActionHudOverlay, qapp: QApplication) -> None:
+    payload = {
+        "frames": [
+            [
+                {"type": "circle", "x": 500, "y": 500, "r": 40, "color": "#60A5FA"},
+                {"type": "arrow", "x1": 300, "y1": 300, "x2": 480, "y2": 480},
+                {"type": "text", "x": 500, "y": 420, "text": "Wave 1"},
+            ],
+            [
+                {"type": "path", "points": [[450, 500], [500, 460], [550, 500]], "color": "#4ADE80"},
+                {"type": "rect", "x": 400, "y": 400, "w": 200, "h": 200},
+            ],
+        ],
+        "fps": 4.0,
+        "ttl_ms": 2000,
+    }
+    assert hud.handle_agent_event({"event_type": "hud.draw_overlay", "payload": payload}) is True
+    assert len(hud.canvas_overlay.vector_overlays) == 1
+    assert hud.canvas_overlay.isVisible() is True
+    qapp.processEvents()
+    assert not hud.canvas_overlay.grab().isNull()
+
+    fx = hud.canvas_overlay.vector_overlays[0]
+    assert fx.current_primitives()[0]["type"] == "circle"
+    hud.canvas_overlay.tick(0.3)
+    assert fx.current_primitives()[0]["type"] == "path"
+
+    hud.set_capture_muted(True)
+    assert hud.canvas_overlay.isVisible() is False
+    hud.set_capture_muted(False)
+    assert hud.canvas_overlay.isVisible() is True
+    hud.clear_vector_overlays()
+    assert len(hud.canvas_overlay.vector_overlays) == 0

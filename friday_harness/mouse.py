@@ -287,24 +287,14 @@ class MouseController:
         y: int,
         smooth: bool = True,
         duration: float = 0.25,
-        from_model_coords: bool = True
+        from_model_coords: bool = True,
     ) -> Tuple[int, int]:
-        """
-        Moves the mouse cursor to (x, y).
-
-        :param from_model_coords: If True, treats (x, y) as downscaled
-                                 `display.model_resolution` coordinates (legacy
-                                 screenshot space, e.g. 1024x576) and maps them to
-                                 physical pixels. Coordinates beyond
-                                 `display.model_resolution` are passed through as
-                                 physical pixels. Model-emitted `0–1000` normalized
-                                 coordinates are converted upstream by System 0 via
-                                 `scale_coordinate_args()` in
-                                 `friday_harness/runtime/policy.py`.
-        """
+        """Moves the mouse cursor to (x, y); instant when motor_profile == 'ultrafast'."""
+        if getattr(self, "motor_profile", "standard") == "ultrafast":
+            smooth = False
+            duration = 0.0
         if self.display and from_model_coords:
             scaled_w, scaled_h = self.display.model_resolution
-            # If coordinates are already beyond scaled model bounds, treat as physical pixels
             if x <= scaled_w and y <= scaled_h:
                 target_x, target_y = self.display.model_to_physical(x, y)
             else:
@@ -312,11 +302,16 @@ class MouseController:
         else:
             target_x, target_y = x, y
 
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            self._last_known_pos = (target_x, target_y)
+            self._emit_cursor(target_x, target_y, "hovering", force=True)
+            return target_x, target_y
+
         ui = self._init_uinput() if self._is_wayland else None
         if ui:
             start_x, start_y = self._last_known_pos if self._last_known_pos is not None else self._get_wayland_cursor()
             steps = max(5, int(duration * 60)) if smooth else 1
-            sleep_step = (duration / steps) if (smooth and duration > 0) else 0.005
+            sleep_step = (duration / steps) if (smooth and duration > 0) else 0.0
             self._emit_cursor(start_x, start_y, "moving", force=True)
 
             for i in range(1, steps + 1):
@@ -331,12 +326,12 @@ class MouseController:
                 if sleep_step > 0:
                     time.sleep(sleep_step)
 
-            # Final exact target sync + brief settle so Wayland compositor updates pointer hover
             abs_tx, abs_ty = self._phys_to_uinput_abs(target_x, target_y)
             ui.write(_EV_ABS, _ABS_X, abs_tx)
             ui.write(_EV_ABS, _ABS_Y, abs_ty)
             ui.syn()
-            time.sleep(0.03)
+            if smooth:
+                time.sleep(0.03)
             self._last_known_pos = (target_x, target_y)
             self._emit_cursor(target_x, target_y, "hovering", force=True)
             return target_x, target_y
@@ -376,50 +371,72 @@ class MouseController:
         self._emit_cursor(target_x, target_y, "hovering", force=True)
         return target_x, target_y
 
+    def set_motor_profile(self, profile: str) -> None:
+        self.motor_profile = "ultrafast" if str(profile).lower() == "ultrafast" else "standard"
+
     def click(
         self,
         x: Optional[int] = None,
         y: Optional[int] = None,
         button: str = "left",
         clicks: int = 1,
-        from_model_coords: bool = True
+        from_model_coords: bool = True,
+        action: str = "click",
+        modifier: str = "none",
     ) -> None:
-        """Clicks at (x, y) or at current cursor position.
-
-        :param from_model_coords: Passed through to :meth:`move`; see its docstring
-                                 for legacy `display.model_resolution` scaling vs.
-                                 System 0 `0–1000` conversion via
-                                 `scale_coordinate_args()` (`friday_harness/runtime/policy.py`).
-        """
+        """Clicks or presses/releases a mouse button at (x, y) with optional modifier."""
+        ultrafast = getattr(self, "motor_profile", "standard") == "ultrafast"
         if x is not None and y is not None:
-            tx, ty = self.move(x, y, smooth=True, from_model_coords=from_model_coords)
+            tx, ty = self.move(x, y, smooth=not ultrafast, duration=0.0 if ultrafast else 0.25, from_model_coords=from_model_coords)
             self._emit_cursor(tx, ty, "clicking", force=True)
         else:
             cx, cy = self._last_known_pos
             self._emit_cursor(cx, cy, "clicking", force=True)
 
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            return
+
+        mod_key = str(modifier or "none").strip().lower()
+        mod_active = mod_key in {"shift", "ctrl", "alt", "cmd"}
+        pg_mod = {"cmd": "command"}.get(mod_key, mod_key)
+
         ui = self._init_uinput() if self._is_wayland else None
         if ui:
-            # Brief settle delay between pointer move and button press so hover/focus is active
-            if x is not None and y is not None:
+            if x is not None and y is not None and not ultrafast:
                 time.sleep(0.05)
-            if button == "right":
-                btn_code = _BTN_RIGHT
-            elif button == "middle":
-                btn_code = _BTN_MIDDLE
-            else:
-                btn_code = _BTN_LEFT
+            btn_code = _BTN_RIGHT if button == "right" else (_BTN_MIDDLE if button == "middle" else _BTN_LEFT)
+            if action == "down":
+                ui.write(_EV_KEY, btn_code, 1)
+                ui.syn()
+                return
+            if action == "up":
+                ui.write(_EV_KEY, btn_code, 0)
+                ui.syn()
+                return
             for idx in range(clicks):
                 ui.write(_EV_KEY, btn_code, 1)
                 ui.syn()
-                time.sleep(0.06)
+                if not ultrafast:
+                    time.sleep(0.06)
                 ui.write(_EV_KEY, btn_code, 0)
                 ui.syn()
-                time.sleep(0.08 if idx + 1 < clicks else 0.04)
+                if not ultrafast:
+                    time.sleep(0.08 if idx + 1 < clicks else 0.04)
             return
 
         if pyautogui:
-            pyautogui.click(button=button, clicks=clicks, interval=0.08)
+            try:
+                if mod_active:
+                    pyautogui.keyDown(pg_mod)
+                if action == "down":
+                    pyautogui.mouseDown(button=button)
+                elif action == "up":
+                    pyautogui.mouseUp(button=button)
+                else:
+                    pyautogui.click(button=button, clicks=clicks, interval=0.0 if ultrafast else 0.08)
+            finally:
+                if mod_active:
+                    pyautogui.keyUp(pg_mod)
 
     def double_click(self, x: Optional[int] = None, y: Optional[int] = None, from_model_coords: bool = True) -> None:
         """Performs a double left-click."""
@@ -435,37 +452,40 @@ class MouseController:
         to_y: int,
         button: str = "left",
         duration: float = 0.5,
-        from_model_coords: bool = True
+        from_model_coords: bool = True,
+        from_x: Optional[int] = None,
+        from_y: Optional[int] = None,
+        modifier: str = "none",
     ) -> None:
-        """Drags mouse to destination coordinates (supports native Wayland uinput and pyautogui).
+        """Drags mouse from (from_x, from_y) to (to_x, to_y) with optional modifier."""
+        ultrafast = getattr(self, "motor_profile", "standard") == "ultrafast"
+        eff_duration = 0.05 if ultrafast else duration
+        if from_x is not None and from_y is not None:
+            self.move(from_x, from_y, smooth=not ultrafast, duration=0.0 if ultrafast else 0.12, from_model_coords=from_model_coords)
 
-        :param from_model_coords: If True, treats `(to_x, to_y)` as downscaled
-                                 `display.model_resolution` coordinates and maps them
-                                 to physical pixels via `display.model_to_physical`.
-                                 Model-emitted `0–1000` normalized coordinates are
-                                 converted upstream by System 0 via
-                                 `scale_coordinate_args()` in
-                                 `friday_harness/runtime/policy.py`.
-        """
         if self.display and from_model_coords:
             phys_x, phys_y = self.display.model_to_physical(to_x, to_y)
         else:
             phys_x, phys_y = to_x, to_y
 
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            self._last_known_pos = (phys_x, phys_y)
+            self._emit_cursor(phys_x, phys_y, "hovering", force=True)
+            return
+
+        mod_key = str(modifier or "none").strip().lower()
+        mod_active = mod_key in {"shift", "ctrl", "alt", "cmd"}
+        pg_mod = {"cmd": "command"}.get(mod_key, mod_key)
+
         ui = self._init_uinput() if self._is_wayland else None
         if ui:
-            if button == "right":
-                btn_code = _BTN_RIGHT
-            elif button == "middle":
-                btn_code = _BTN_MIDDLE
-            else:
-                btn_code = _BTN_LEFT
+            btn_code = _BTN_RIGHT if button == "right" else (_BTN_MIDDLE if button == "middle" else _BTN_LEFT)
             start_x, start_y = self._last_known_pos if self._last_known_pos is not None else self._get_wayland_cursor()
-            steps = max(8, int(duration * 60))
+            steps = max(4 if ultrafast else 8, int(eff_duration * 60))
             self._emit_cursor(start_x, start_y, "dragging", force=True)
             ui.write(_EV_KEY, btn_code, 1)
             ui.syn()
-            sleep_step = (duration / steps) if duration > 0 else 0.005
+            sleep_step = (eff_duration / steps) if eff_duration > 0 else 0.0
             for i in range(1, steps + 1):
                 t = i / steps
                 cur_x = int(start_x + (phys_x - start_x) * t)
@@ -475,7 +495,8 @@ class MouseController:
                 ui.write(_EV_ABS, _ABS_Y, abs_y)
                 ui.syn()
                 self._emit_cursor(cur_x, cur_y, "dragging")
-                time.sleep(sleep_step)
+                if sleep_step > 0:
+                    time.sleep(sleep_step)
             ui.write(_EV_KEY, btn_code, 0)
             ui.syn()
             self._last_known_pos = (phys_x, phys_y)
@@ -485,25 +506,58 @@ class MouseController:
         if pyautogui:
             start_x, start_y = pyautogui.position()
             self._emit_cursor(start_x, start_y, "dragging", force=True)
-            pyautogui.dragTo(phys_x, phys_y, button=button, duration=duration)
+            try:
+                if mod_active:
+                    pyautogui.keyDown(pg_mod)
+                pyautogui.dragTo(phys_x, phys_y, button=button, duration=eff_duration)
+            finally:
+                if mod_active:
+                    pyautogui.keyUp(pg_mod)
         self._last_known_pos = (phys_x, phys_y)
         self._emit_cursor(phys_x, phys_y, "hovering", force=True)
 
-    def scroll(self, clicks: int) -> None:
-        """
-        Scrolls the mouse wheel.
-        Positive = scroll up, Negative = scroll down.
-        """
+    def scroll(
+        self,
+        clicks: int = 0,
+        *,
+        x: Optional[int] = None,
+        y: Optional[int] = None,
+        dx: int = 0,
+        dy: int = 0,
+        axis: str = "vertical",
+        from_model_coords: bool = True,
+    ) -> None:
+        """Scrolls vertically or horizontally, optionally targeting normalized/physical (x, y)."""
+        ultrafast = getattr(self, "motor_profile", "standard") == "ultrafast"
+        if x is not None and y is not None:
+            self.move(x, y, smooth=not ultrafast, duration=0.0 if ultrafast else 0.1, from_model_coords=from_model_coords)
         cx, cy = self._last_known_pos
         self._emit_cursor(cx, cy, "scrolling", force=True)
+        if os.environ.get("FRIDAY_HEADLESS") == "1":
+            return
+
+        eff_dy = int(dy) if dy else (int(clicks) if axis != "horizontal" else 0)
+        eff_dx = int(dx) if dx else (int(clicks) if axis == "horizontal" else 0)
+
         ui = self._init_uinput() if self._is_wayland else None
         if ui:
-            val = int(clicks)
-            step_dir = 1 if val > 0 else -1
-            for _ in range(abs(val)):
-                ui.write(_EV_REL, _REL_WHEEL, step_dir)
-                ui.syn()
-                time.sleep(0.02)
+            if eff_dy:
+                step_dir = 1 if eff_dy > 0 else -1
+                for _ in range(abs(eff_dy)):
+                    ui.write(_EV_REL, _REL_WHEEL, step_dir)
+                    ui.syn()
+                    if not ultrafast:
+                        time.sleep(0.02)
+            if eff_dx:
+                step_dir = 1 if eff_dx > 0 else -1
+                for _ in range(abs(eff_dx)):
+                    ui.write(_EV_REL, _REL_HWHEEL, step_dir)
+                    ui.syn()
+                    if not ultrafast:
+                        time.sleep(0.02)
             return
         if pyautogui:
-            pyautogui.scroll(clicks)
+            if eff_dy:
+                pyautogui.scroll(eff_dy)
+            if eff_dx and hasattr(pyautogui, "hscroll"):
+                pyautogui.hscroll(eff_dx)

@@ -52,9 +52,11 @@ GUI_ACTION_TOOLS: FrozenSet[str] = frozenset(
         "click",
         "double_click",
         "right_click",
+        "move_mouse",
         "drag",
         "scroll",
         "press_key",
+        "key_hold",
         "hotkey",
         "type_text",
     }
@@ -69,9 +71,13 @@ COORDINATE_GUI_TOOLS: FrozenSet[str] = frozenset(
         "click",
         "double_click",
         "right_click",
+        "move_mouse",
         "drag",
+        "scroll",
     }
 )
+
+COORDINATE_READONLY_TOOLS: FrozenSet[str] = frozenset({"inspect_region", "highlight"})
 
 NORMALIZED_COORD_SCALE = 1000
 
@@ -93,7 +99,7 @@ def scale_coordinate_args(
     origin: tuple[int, int] = (0, 0),
 ) -> Dict[str, Any]:
     """Scale model-emitted 0-1000 normalized GUI coordinates into screen pixels."""
-    if tool not in COORDINATE_GUI_TOOLS and tool != "highlight":
+    if tool not in COORDINATE_GUI_TOOLS and tool not in COORDINATE_READONLY_TOOLS:
         return dict(args)
     try:
         width, height = int(dimensions[0]), int(dimensions[1])
@@ -103,13 +109,13 @@ def scale_coordinate_args(
     if width <= 0 or height <= 0:
         return dict(args)
     scaled = dict(args)
-    for x_key in ("x", "to_x"):
+    for x_key in ("x", "from_x", "to_x"):
         if x_key in scaled and scaled[x_key] is not None:
             try:
                 scaled[x_key] = scale_normalized_coord(float(scaled[x_key]), width, ox)
             except (TypeError, ValueError):
                 pass
-    for y_key in ("y", "to_y"):
+    for y_key in ("y", "from_y", "to_y"):
         if y_key in scaled and scaled[y_key] is not None:
             try:
                 scaled[y_key] = scale_normalized_coord(float(scaled[y_key]), height, oy)
@@ -131,6 +137,9 @@ READ_ONLY_TOOLS: FrozenSet[str] = frozenset(
         "take_screenshot",
         "gui.observe",
         "wait",
+        "inspect_region",
+        "draw_overlay",
+        "delegate_docked",
         "highlight",
     }
 )

@@ -187,6 +187,7 @@ class LiveActionLoop:
     DEFAULT_MAX_TICKS = 20
     DEFAULT_MAX_RETRIES = 2
     DEFAULT_MAX_ACTIONS_PER_TICK = 3
+    DEFAULT_ULTRAFAST_ACTIONS_PER_TICK = 4
     DEFAULT_DEADLINE_SEC = 120.0
     DEFAULT_MAX_NEW_TOKENS = 224
     DEFAULT_DELTA_MAX_DIM = 320
@@ -210,6 +211,9 @@ class LiveActionLoop:
         include_episodic_memory: bool = True,
         max_no_progress_ticks: int = 3,
         persist_episodic_outcomes: bool = True,
+        motor_profile: str = "standard",
+        atomic_coord_batch: bool = False,
+        docked_delegate_cb: Optional[Callable[[str, bool], Any]] = None,
         cancel_cb: Optional[Callable[[], Any]] = None,
     ) -> None:
         self.runtime = runtime
@@ -218,20 +222,28 @@ class LiveActionLoop:
         self.perception = perception
         self.max_ticks = max(1, int(max_ticks))
         self.max_retries = max(0, int(max_retries))
-        self.max_actions_per_tick = max(1, min(5, int(max_actions_per_tick)))
+        self.motor_profile = "ultrafast" if str(motor_profile or "").lower() == "ultrafast" else "standard"
+        self.atomic_coord_batch = bool(atomic_coord_batch) or (self.motor_profile == "ultrafast")
+        eff_batch = max_actions_per_tick
+        if self.motor_profile == "ultrafast" and max_actions_per_tick == self.DEFAULT_MAX_ACTIONS_PER_TICK:
+            eff_batch = self.DEFAULT_ULTRAFAST_ACTIONS_PER_TICK
+        self.max_actions_per_tick = max(1, min(5, int(eff_batch)))
         if hasattr(self.context_builder, "max_actions_per_tick"):
             self.context_builder.max_actions_per_tick = self.max_actions_per_tick
         self.deadline_sec = max(1.0, float(deadline_sec))
-        self.post_action_settle_min_sec = max(0.0, float(post_action_settle_min_sec))
-        self.post_action_settle_sec = max(self.post_action_settle_min_sec, float(post_action_settle_sec))
-        self.settle_poll_sec = max(0.01, float(settle_poll_sec))
-        # "auto" sends compact prev_image_base64 only when a prior action actually changed the UI;
-        # True/"always" sends on every frame transition; False disables second-image delta encoding.
+        self.post_action_settle_min_sec = 0.01 if self.motor_profile == "ultrafast" else max(0.0, float(post_action_settle_min_sec))
+        self.post_action_settle_sec = (
+            0.05
+            if self.motor_profile == "ultrafast"
+            else max(self.post_action_settle_min_sec, float(post_action_settle_sec))
+        )
+        self.settle_poll_sec = 0.01 if self.motor_profile == "ultrafast" else max(0.01, float(settle_poll_sec))
         self.enable_delta_frames = enable_delta_frames
-        self.enable_accessibility_hints = bool(enable_accessibility_hints)
+        self.enable_accessibility_hints = False if self.motor_profile == "ultrafast" else bool(enable_accessibility_hints)
         self.include_episodic_memory = bool(include_episodic_memory)
         self.max_no_progress_ticks = max(2, int(max_no_progress_ticks))
         self.persist_episodic_outcomes = bool(persist_episodic_outcomes)
+        self._docked_delegate_cb = docked_delegate_cb
         self._cancel_cb = cancel_cb
 
         self._recent_actions: Deque[str] = deque(maxlen=max(1, context_builder.max_recent_actions))
@@ -514,16 +526,33 @@ class LiveActionLoop:
 
         self.last_settle_ms = (time.monotonic_ns() - start_ns) / 1_000_000.0
 
-    async def _interruptible_sleep(self, seconds: float) -> bool:
-        """Sleep up to `seconds`, waking early on stop/override/steering. Returns True if interrupted."""
+    async def _interruptible_sleep(
+        self,
+        seconds: float,
+        *,
+        until: str = "timeout",
+        prev_dhash: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        """Sleep up to `seconds`, waking on stop/override/steering or event trigger (`change`/`speech`)."""
         remaining = max(0.0, float(seconds))
+        mode = str(until or "timeout").strip().lower()
         while remaining > 0.0:
             if self._should_abort_now() or self._interrupt_requested or self._steering_queue:
-                return True
+                return True, "interrupted"
+            if mode == "speech" and bool(self.runtime.state.user.speaking):
+                return False, "speech"
+            if (
+                mode == "change"
+                and prev_dhash is not None
+                and self.perception is not None
+                and hasattr(self.perception, "has_frame_changed")
+                and self.perception.has_frame_changed(prev_dhash)
+            ):
+                return False, "change"
             step = min(0.025, remaining)
             await asyncio.sleep(step)
             remaining -= step
-        return False
+        return False, "timeout"
 
     async def _query_accessibility_hint(self) -> str:
         """Time-bounded (<= 25 ms) focused element hint from AccessibilityProvider."""
@@ -630,9 +659,13 @@ class LiveActionLoop:
         on_audio: Optional[Callable[[bytes, Dict[str, Any]], Any]] = None,
         on_tool_intent: Optional[Callable[[str], Any]] = None,
         on_highlight: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        on_draw_overlay: Optional[Callable[[Dict[str, Any]], Any]] = None,
         on_response: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> TurnRunResult:
         started_ns = time.monotonic_ns()
+        prev_tick_ns: Optional[int] = None
+        pending_inspect_crop_b64: Optional[str] = None
+        pending_inspect_crop_bounds: Optional[Tuple[int, int, int, int]] = None
         deadline_ns = started_ns + int(self.deadline_sec * 1_000_000_000)
         resolved_output_mode = "text" if str(output_mode).strip().lower() == "text" else "voice"
         effective_speech_out = bool(request_speech_out) and (resolved_output_mode == "voice")
@@ -741,6 +774,10 @@ class LiveActionLoop:
 
                 user_speaking = bool(self.runtime.state.user.speaking)
                 session_turns_snapshot = list(self._session_turns)
+                now_ns = time.monotonic_ns()
+                ts_ms = int((now_ns - started_ns) // 1_000_000)
+                dt_ms = int((now_ns - prev_tick_ns) // 1_000_000) if prev_tick_ns is not None else 0
+                prev_tick_ns = now_ns
                 logger.info(
                     "FridayMode tick=%d task=%s frame=%s win=%s coords_valid=%s has_image=%s has_delta=%s session_turns=%d mem_refs=%d updates=%d capture_ms=%.0f",
                     tick_idx,
@@ -767,15 +804,22 @@ class LiveActionLoop:
                     ui_changed=ui_changed,
                     delta_summary=delta_summary,
                     accessibility_hint=acc_hint,
+                    ts_ms=ts_ms,
+                    dt_ms=dt_ms,
+                    motor_profile=self.motor_profile,
                     audio_16k_pcm=pending_audio,
                     audio_path=audio_path if tick_idx == 1 else None,
                     image_path=snapshot.image_path,
                     image_base64=snapshot.image_base64,
                     prev_image_base64=prev_delta_b64,
+                    inspect_crop_base64=pending_inspect_crop_b64,
+                    inspect_crop_bounds=pending_inspect_crop_bounds,
                     max_new_tokens=min(max(32, int(max_new_tokens)), 384),
                     request_speech_out=effective_speech_out,
                     metadata={**last_meta, "tick": tick_idx, "ui_mode": "friday_mode"},
                 )
+                pending_inspect_crop_b64 = None
+                pending_inspect_crop_bounds = None
                 last_meta = dict(inputs.metadata or {})
                 # Clear one-shot audio, interrupt, and steering-guard flags after attaching to this tick.
                 # Keep `pending_updates` for turn context and final session history recording.
@@ -933,15 +977,18 @@ class LiveActionLoop:
                         break
 
                     if call.tool == "wait":
-                        seconds = call.args.get("seconds", 0.25)
+                        seconds = call.args.get("seconds", 0.5)
+                        until = str(call.args.get("until", "timeout") or "timeout")
                         try:
-                            delay = min(max(0.0, float(seconds)), 2.0)
+                            delay = min(max(0.0, float(seconds)), 10.0 if until != "timeout" else 2.0)
                         except (TypeError, ValueError):
-                            delay = 0.25
-                        logger.info("FridayMode tick=%d task=%s tool=wait seconds=%.2f", tick_idx, task_id, delay)
+                            delay = 0.5
+                        logger.info("FridayMode tick=%d task=%s tool=wait seconds=%.2f until=%s", tick_idx, task_id, delay, until)
                         last_action_sig = _format_action_brief(call, True)
                         self._recent_actions.append(last_action_sig)
-                        waited_interrupted = await self._interruptible_sleep(delay)
+                        waited_interrupted, wake_reason = await self._interruptible_sleep(
+                            delay, until=until, prev_dhash=snapshot.dhash
+                        )
                         if waited_interrupted and self._should_abort_now():
                             cancelled = True
                             status = "cancelled"
@@ -949,8 +996,127 @@ class LiveActionLoop:
                         elif waited_interrupted and self._steering_queue:
                             pending_interrupted = True
                             pivoted_mid_batch = True
-                        # `wait` continues to the next tick to re-observe instead of exiting!
+                        last_meta["last_wait_wake"] = wake_reason
                         break
+
+                    if call.tool == "inspect_region":
+                        rx = int(call.args.get("x", 500) or 500)
+                        ry = int(call.args.get("y", 500) or 500)
+                        rad = max(40, min(400, int(call.args.get("radius", 160) or 160)))
+                        raw_img = self._image_cache.get(snapshot.frame_id)
+                        crop_b64: Optional[str] = None
+                        bounds = (max(0, rx - rad), max(0, ry - rad), min(1000, rx + rad), min(1000, ry + rad))
+                        disp = getattr(self.tool_executor.computer, "display", None)
+                        if disp is not None and hasattr(disp, "capture_region"):
+                            crop_b64, bounds = await asyncio.to_thread(
+                                disp.capture_region, rx, ry, rad, raw_image=raw_img, return_format="base64"
+                            )
+                        pending_inspect_crop_b64 = crop_b64
+                        pending_inspect_crop_bounds = bounds
+                        proposal = self.tool_executor.build_proposal(
+                            task_id=task_id,
+                            tool="inspect_region",
+                            args=dict(call.args),
+                            expected_effect=f"Inspect native-res region {bounds}.",
+                        )
+                        res = ToolExecutionResult(
+                            proposal=proposal,
+                            decision=PolicyDecision(allowed=True, risk_class=RiskClass.READ_ONLY, reason="Read-only foveation crop."),
+                            executed=True,
+                            success=True,
+                            verified=True,
+                            output={"bounds": list(bounds), "has_crop": bool(crop_b64)},
+                            untrusted_summary=f"Captured high-res crop for normalized region {bounds}.",
+                        )
+                        step_rec.tool_results.append(res)
+                        all_tool_results.append(res)
+                        last_action_sig = _format_action_brief(call, True)
+                        self._recent_actions.append(last_action_sig)
+                        break
+
+                    if call.tool == "draw_overlay":
+                        payload = {
+                            "task_id": task_id,
+                            "primitives": list(call.args.get("primitives") or []) if isinstance(call.args.get("primitives"), list) else [],
+                            "frames": list(call.args.get("frames") or []) if isinstance(call.args.get("frames"), list) else None,
+                            "fps": float(call.args.get("fps", 4.0) or 4.0),
+                            "ttl_ms": int(call.args.get("ttl_ms", 3000) or 3000),
+                            "clear": bool(call.args.get("clear", False)),
+                        }
+                        if on_draw_overlay is not None:
+                            with contextlib.suppress(Exception):
+                                on_draw_overlay(payload)
+                        with contextlib.suppress(Exception):
+                            await self.runtime.emit(
+                                "hud.draw_overlay",
+                                payload,
+                                source="live_loop",
+                                priority=EventPriority.LIVE_CONVERSATION,
+                                task_id=task_id,
+                            )
+                        proposal = self.tool_executor.build_proposal(
+                            task_id=task_id,
+                            tool="draw_overlay",
+                            args=dict(call.args),
+                            expected_effect="Render vector overlay on HUD.",
+                        )
+                        res = ToolExecutionResult(
+                            proposal=proposal,
+                            decision=PolicyDecision(allowed=True, risk_class=RiskClass.READ_ONLY, reason="Read-only HUD overlay."),
+                            executed=True,
+                            success=True,
+                            verified=True,
+                            output=payload,
+                            untrusted_summary="Rendered vector overlay on screen.",
+                        )
+                        step_rec.tool_results.append(res)
+                        all_tool_results.append(res)
+                        last_action_sig = _format_action_brief(call, True)
+                        self._recent_actions.append(last_action_sig)
+                        if batch_idx == len(batch) - 1 and not self._steering_queue:
+                            should_break_turn = True
+                        continue
+
+                    if call.tool == "delegate_docked":
+                        goal = str(call.args.get("goal") or "").strip()
+                        wait_flag = bool(call.args.get("wait", False))
+                        delegate_out: Dict[str, Any] = {"goal": goal, "wait": wait_flag, "dispatched": True}
+                        if self._docked_delegate_cb is not None:
+                            cb_res = self._docked_delegate_cb(goal, wait_flag)
+                            if asyncio.iscoroutine(cb_res):
+                                cb_res = await cb_res
+                            delegate_out["result"] = cb_res
+                        with contextlib.suppress(Exception):
+                            await self.runtime.emit(
+                                "friday.delegate_docked",
+                                {"task_id": task_id, "goal": goal, "wait": wait_flag},
+                                source="live_loop",
+                                priority=EventPriority.FOREGROUND_TASK,
+                                task_id=task_id,
+                            )
+                        proposal = self.tool_executor.build_proposal(
+                            task_id=task_id,
+                            tool="delegate_docked",
+                            args={"goal": goal, "wait": wait_flag},
+                            expected_effect=f"Delegate '{goal[:80]}' to Docked Mode.",
+                        )
+                        res = ToolExecutionResult(
+                            proposal=proposal,
+                            decision=PolicyDecision(allowed=True, risk_class=RiskClass.READ_ONLY, reason="Async Docked Mode handoff."),
+                            executed=True,
+                            success=bool(goal),
+                            verified=bool(goal),
+                            output=delegate_out,
+                            untrusted_summary=f"Delegated to Docked Mode: {goal[:120]}",
+                        )
+                        step_rec.tool_results.append(res)
+                        all_tool_results.append(res)
+                        last_action_sig = _format_action_brief(call, bool(goal))
+                        self._recent_actions.append(last_action_sig)
+                        if not wait_flag and batch_idx == len(batch) - 1 and not self._steering_queue:
+                            final_text = f"Started in background: {goal}"
+                            should_break_turn = True
+                        continue
 
                     if call.tool == "highlight":
                         raw_x = call.args.get("x")
@@ -1024,9 +1190,7 @@ class LiveActionLoop:
                             should_break_turn = True
                         continue
 
-                    # Never run a second coordinate-targeted action blindly on a stale pre-batch frame
-                    # after a prior coordinate action already mutated the UI (re-observe first!).
-                    if call.tool in COORDINATE_GUI_TOOLS and coord_action_executed:
+                    if call.tool in COORDINATE_GUI_TOOLS and coord_action_executed and not self.atomic_coord_batch:
                         logger.info(
                             "FridayMode tick=%d splitting micro-batch before second coordinate tool=%s to re-observe.",
                             tick_idx,

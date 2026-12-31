@@ -851,6 +851,8 @@ def run_permission_checks(target_os: Optional[str] = None) -> List[PermissionChe
 
 def open_settings_uri(uri: str) -> bool:
     """Open a single OS Privacy/Security settings pane URI."""
+    if os.environ.get("FRIDAY_HEADLESS") == "1":
+        return False
     clean = (uri or "").strip()
     if not clean:
         return False

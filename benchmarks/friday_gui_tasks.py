@@ -302,7 +302,7 @@ def _oracle_drag_card(app: MockDesktopApp) -> List[str]:
     ex, ey = app.widget_center_norm("kanban_done")
     return [
         format_xml_call("click", {"x": sx, "y": sy}),
-        format_xml_call("drag", {"to_x": ex, "to_y": ey}),
+        format_xml_call("drag", {"from_x": sx, "from_y": sy, "to_x": ex, "to_y": ey}),
         "Moved API card to Done.",
     ]
 

@@ -124,14 +124,14 @@ def _default_cursor_pos() -> Optional[Tuple[int, int]]:
             return None
     if sys_name == "Darwin":
         try:
-            from AppKit import NSEvent  # type: ignore
+            from AppKit import NSEvent  # type: ignore[import-not-found]
 
             loc = NSEvent.mouseLocation()
             return (int(loc.x), int(loc.y))
         except Exception:
             pass
     try:
-        import pyautogui  # type: ignore
+        import pyautogui  # type: ignore[import-not-found]
 
         p = pyautogui.position()
         return (int(p.x), int(p.y))

@@ -28,7 +28,19 @@ def test_grammar_friday_mode_zero_thinking_tool_or_plain_text() -> None:
     assert "root ::= (tool-call | plain-text)" in grammar
     assert "thought-prefix" not in grammar
     assert "plain-text ::= [^<]+" in grammar
-    for tool in ("click", "drag", "scroll", "type_text", "press_key", "highlight", "wait"):
+    for tool in (
+        "click",
+        "delegate_docked",
+        "drag",
+        "draw_overlay",
+        "inspect_region",
+        "key_hold",
+        "move_mouse",
+        "press_key",
+        "scroll",
+        "type_text",
+        "wait",
+    ):
         assert f'"{tool}"' in grammar
 
     strict_grammar = build_xml_tool_grammar(
@@ -40,11 +52,11 @@ def test_grammar_friday_mode_zero_thinking_tool_or_plain_text() -> None:
     assert "plain-text" not in strict_grammar
 
 
-def test_friday_mode_tool_registry_profile_is_7_pure_desktop_tools() -> None:
+def test_friday_mode_tool_registry_profile_is_11_v5_skydive_tools() -> None:
     reg = ToolRegistry(profile="friday_mode")
     names = set(reg.list_names())
     assert names == set(FRIDAY_MODE_TOOL_NAMES)
-    assert len(names) == 7
+    assert len(names) == 11
     for forbidden in (
         "bash",
         "read_file",
@@ -62,6 +74,9 @@ def test_friday_mode_tool_registry_profile_is_7_pure_desktop_tools() -> None:
     click_props = reg.get("click").parameters["properties"]
     assert "button" in click_props
     assert "clicks" in click_props
+    assert "action" in click_props
+    assert "modifier" in click_props
+    assert set(reg.get("drag").parameters["required"]) == {"from_x", "from_y", "to_x", "to_y"}
 
 
 def test_press_key_handles_single_key_and_plus_combos() -> None:
@@ -379,11 +394,11 @@ def test_computer_dispatch_tool_supports_drag_clicks_and_no_double_scaling() -> 
         res_click = comp.dispatch_tool("click", x=400, y=300, button="left", clicks=2)
         assert res_click["success"] is True
         comp.mouse.click.assert_called_once_with(
-            x=400, y=300, button="left", clicks=2, from_model_coords=False
+            x=400, y=300, button="left", clicks=2, from_model_coords=False, action="click", modifier="none"
         )
 
-        res_drag = comp.dispatch_tool("drag", to_x=500, to_y=400, button="left")
+        res_drag = comp.dispatch_tool("drag", from_x=100, from_y=120, to_x=500, to_y=400, button="left")
         assert res_drag["success"] is True
         comp.mouse.drag.assert_called_once_with(
-            to_x=500, to_y=400, button="left", from_model_coords=False
+            to_x=500, to_y=400, button="left", from_model_coords=False, from_x=100, from_y=120, modifier="none"
         )

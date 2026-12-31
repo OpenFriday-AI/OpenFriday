@@ -30,7 +30,7 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     },
     {
         "name": "click",
-        "description": "Clicks at the specified screen coordinate (supports left/right/middle and single/double click).",
+        "description": "Clicks or presses/releases a mouse button at the specified normalized screen coordinate.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -38,6 +38,8 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
                 "y": {"type": "integer", "description": "Normalized Y coordinate (0-1000, top to bottom)"},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                 "clicks": {"type": "integer", "default": 1, "description": "Number of clicks (1 or 2)"},
+                "action": {"type": "string", "enum": ["click", "down", "up"], "default": "click"},
+                "modifier": {"type": "string", "enum": ["none", "shift", "ctrl", "alt", "cmd"], "default": "none"},
             },
             "required": ["x", "y"],
         },
@@ -56,15 +58,18 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     },
     {
         "name": "drag",
-        "description": "Drags the mouse cursor to the specified target coordinates.",
+        "description": "Drags the mouse cursor from (from_x, from_y) to (to_x, to_y) in normalized 0-1000 screen coordinates.",
         "parameters": {
             "type": "object",
             "properties": {
+                "from_x": {"type": "integer", "description": "Normalized start X coordinate (0-1000, left to right)"},
+                "from_y": {"type": "integer", "description": "Normalized start Y coordinate (0-1000, top to bottom)"},
                 "to_x": {"type": "integer", "description": "Normalized target X coordinate (0-1000, left to right)"},
                 "to_y": {"type": "integer", "description": "Normalized target Y coordinate (0-1000, top to bottom)"},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "modifier": {"type": "string", "enum": ["none", "shift", "ctrl", "alt", "cmd"], "default": "none"},
             },
-            "required": ["to_x", "to_y"],
+            "required": ["from_x", "from_y", "to_x", "to_y"],
         },
     },
     {
@@ -208,11 +213,17 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     },
     {
         "name": "scroll",
-        "description": "Scrolls the mouse wheel (negative scrolls down, positive scrolls up).",
+        "description": "Scrolls vertically or horizontally at an optional normalized (x, y) target.",
         "parameters": {
             "type": "object",
-            "properties": {"clicks": {"type": "integer"}},
-            "required": ["clicks"],
+            "properties": {
+                "clicks": {"type": "integer", "default": 0, "description": "Vertical wheel clicks (negative down, positive up)"},
+                "x": {"type": "integer", "description": "Optional normalized X coordinate (0-1000)"},
+                "y": {"type": "integer", "description": "Optional normalized Y coordinate (0-1000)"},
+                "dx": {"type": "integer", "default": 0, "description": "Horizontal scroll delta (negative left, positive right)"},
+                "dy": {"type": "integer", "default": 0, "description": "Vertical scroll delta (negative down, positive up)"},
+                "axis": {"type": "string", "enum": ["vertical", "horizontal"], "default": "vertical"},
+            },
         },
     },
     {
@@ -262,10 +273,13 @@ _CORE_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     },
     {
         "name": "wait",
-        "description": "Waits for the specified number of seconds.",
+        "description": "Waits up to the specified seconds or until a visual/speech trigger fires, then re-observes.",
         "parameters": {
             "type": "object",
-            "properties": {"seconds": {"type": "number", "default": 2.0}},
+            "properties": {
+                "seconds": {"type": "number", "default": 0.5},
+                "until": {"type": "string", "enum": ["timeout", "change", "speech"], "default": "timeout"},
+            },
         },
     },
     {
@@ -335,14 +349,72 @@ CORE_TOOL_NAMES: Tuple[str, ...] = CORE_NON_GUI_TOOLS + CORE_GUI_TOOLS
 
 FRIDAY_MODE_EXTRA_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
     {
-        "name": "highlight",
-        "description": "Highlights a screen coordinate on the HUD overlay without clicking to guide the user.",
+        "name": "delegate_docked",
+        "description": "Delegates multi-step file, web, terminal, or MCP orchestration work asynchronously to Docked Mode.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "Concise task specification for Docked Mode"},
+                "wait": {"type": "boolean", "default": False, "description": "Wait for result before continuing"},
+            },
+            "required": ["goal"],
+        },
+    },
+    {
+        "name": "draw_overlay",
+        "description": "Draws temporary click-through vector annotations or keyframe animations on the desktop HUD in 0-1000 coordinates.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "primitives": {
+                    "type": "array",
+                    "description": "List of vector primitives (path, circle, rect, arrow, text) in 0-1000 coordinates",
+                    "items": {"type": "object"},
+                },
+                "frames": {
+                    "type": "array",
+                    "description": "Optional animation keyframes; each frame is an array of vector primitives",
+                    "items": {"type": "array", "items": {"type": "object"}},
+                },
+                "fps": {"type": "number", "default": 4.0, "description": "Animation playback rate (1-15 fps)"},
+                "ttl_ms": {"type": "integer", "default": 3000, "description": "Overlay lifetime in milliseconds"},
+                "clear": {"type": "boolean", "default": False, "description": "Clear existing overlay drawings first"},
+            },
+        },
+    },
+    {
+        "name": "inspect_region",
+        "description": "Captures a lossless native-resolution zoom crop around normalized (x, y) for dense UI inspection.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "integer", "description": "Normalized center X coordinate (0-1000, left to right)"},
+                "y": {"type": "integer", "description": "Normalized center Y coordinate (0-1000, top to bottom)"},
+                "radius": {"type": "integer", "default": 160, "description": "Normalized half-width crop radius (40-400)"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "name": "key_hold",
+        "description": "Holds a keyboard key down for duration_ms milliseconds and then releases it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string", "description": "Key name to hold (e.g. w, space, shift)"},
+                "duration_ms": {"type": "integer", "default": 300, "description": "Hold duration in milliseconds (50-5000)"},
+            },
+            "required": ["key"],
+        },
+    },
+    {
+        "name": "move_mouse",
+        "description": "Moves the mouse cursor to normalized (x, y) without clicking (for hover tooltips, menus, handles).",
         "parameters": {
             "type": "object",
             "properties": {
                 "x": {"type": "integer", "description": "Normalized X coordinate (0-1000, left to right)"},
                 "y": {"type": "integer", "description": "Normalized Y coordinate (0-1000, top to bottom)"},
-                "label": {"type": "string", "default": "", "description": "Optional short caption"},
             },
             "required": ["x", "y"],
         },
@@ -351,11 +423,15 @@ FRIDAY_MODE_EXTRA_TOOL_SCHEMAS: Tuple[Dict[str, Any], ...] = (
 
 FRIDAY_MODE_TOOL_NAMES: Tuple[str, ...] = (
     "click",
+    "delegate_docked",
     "drag",
+    "draw_overlay",
+    "inspect_region",
+    "key_hold",
+    "move_mouse",
+    "press_key",
     "scroll",
     "type_text",
-    "press_key",
-    "highlight",
     "wait",
 )
 
@@ -365,7 +441,11 @@ _CORE_CATEGORY_BY_NAME: Dict[str, str] = {
     **{t: "web" for t in ("search", "get_web_content", "open_url")},
     **{t: "os" for t in ("open_app", "focus_window")},
     **{t: "gui" for t in CORE_GUI_TOOLS},
-    "highlight": "gui",
+    "move_mouse": "gui",
+    "key_hold": "gui",
+    "inspect_region": "gui",
+    "draw_overlay": "gui",
+    "delegate_docked": "orchestration",
 }
 
 _BUILTIN_RISK_TIERS: Dict[str, RiskTier] = {
@@ -376,7 +456,9 @@ _BUILTIN_RISK_TIERS: Dict[str, RiskTier] = {
     "get_web_content": RiskTier.READ_ONLY,
     "take_screenshot": RiskTier.READ_ONLY,
     "wait": RiskTier.READ_ONLY,
-    "highlight": RiskTier.READ_ONLY,
+    "inspect_region": RiskTier.READ_ONLY,
+    "draw_overlay": RiskTier.READ_ONLY,
+    "delegate_docked": RiskTier.READ_ONLY,
     "write_file": RiskTier.LOCAL_MUTATION,
     "edit_file": RiskTier.LOCAL_MUTATION,
     "move_file": RiskTier.LOCAL_MUTATION,
@@ -388,12 +470,14 @@ _BUILTIN_RISK_TIERS: Dict[str, RiskTier] = {
     "click": RiskTier.LOCAL_MUTATION,
     "double_click": RiskTier.LOCAL_MUTATION,
     "right_click": RiskTier.LOCAL_MUTATION,
+    "move_mouse": RiskTier.LOCAL_MUTATION,
     "type_text": RiskTier.LOCAL_MUTATION,
     "press_key": RiskTier.LOCAL_MUTATION,
+    "key_hold": RiskTier.LOCAL_MUTATION,
     "hotkey": RiskTier.LOCAL_MUTATION,
     "scroll": RiskTier.LOCAL_MUTATION,
     "drag": RiskTier.LOCAL_MUTATION,
-    "bash": RiskTier.LOCAL_MUTATION,  # Command-level classification refined by SafetyPolicy.classify_bash
+    "bash": RiskTier.LOCAL_MUTATION,
 }
 
 _SAFE_IDENT_RE = re.compile(r"[^a-z0-9_]+")

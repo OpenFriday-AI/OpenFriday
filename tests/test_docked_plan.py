@@ -20,7 +20,7 @@ def test_planner_training_parity(goals):
 
 @pytest.mark.parametrize("bad", [
     "DIRECT", "{}", '[""]', '["Open", "open"]', '["<tool_call>"]', '["Goal", 5]',
-    json.dumps(["x" * 97]), json.dumps(list("abcde")), '["incomplete"',
+    json.dumps(["x" * 97]), json.dumps([f"step{i}" for i in range(17)]), '["incomplete"',
 ])
 def test_invalid_plans_are_rejected(bad):
     with pytest.raises(ValueError):

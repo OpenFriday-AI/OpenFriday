@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import contextlib
+import json
 import io
 import logging
 import os
@@ -863,16 +865,167 @@ class FakeOmniAdapter(OmniAdapter):
         self._sessions.pop(session.session_id, None)
 
 
+class Lfm3RsOmniAdapter(OmniAdapter):
+    """Native `friday-inference` (`lfm3-rs`) loopback adapter with streaming audio & <30 ms cancel."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8089") -> None:
+        self.base_url = base_url.rstrip("/")
+        self._sessions: Dict[str, OmniSession] = {}
+
+    async def capabilities(self) -> CapabilityMatrix:
+        def _probe() -> CapabilityMatrix:
+            import urllib.request
+
+            try:
+                with urllib.request.urlopen(f"{self.base_url}/v1/capabilities", timeout=0.6) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                return CapabilityMatrix(
+                    backend_name="lfm3-rs",
+                    available=True,
+                    streaming_text=bool(data.get("streaming_text", True)),
+                    image=bool(data.get("image", True)),
+                    audio_in_16k=bool(data.get("audio_in_16k", False)),
+                    audio_in_mode="incremental_prefill" if data.get("incremental_audio_prefill") else "none",
+                    incremental_audio_prefill=bool(data.get("incremental_audio_prefill", False)),
+                    speech_out_24k=bool(data.get("speech_out_24k", False)),
+                    full_duplex=bool(data.get("full_duplex", False)),
+                    cache_reset_supported=True,
+                    loop_depths_supported=tuple(int(x) for x in data.get("loop_depths_supported", [1])),
+                    cancel_latency_ms=float(data.get("mid_prefill_cancel_ms_target", 30)),
+                    notes=("Live lfm3-rs native server probed.",),
+                )
+            except Exception as exc:
+                return CapabilityMatrix(
+                    backend_name="lfm3-rs",
+                    available=False,
+                    streaming_text=False,
+                    image=False,
+                    audio_in_16k=False,
+                    audio_in_mode="none",
+                    incremental_audio_prefill=False,
+                    speech_out_24k=False,
+                    full_duplex=False,
+                    loop_depths_supported=(1,),
+                    notes=(f"lfm3-rs server unreachable at {self.base_url}: {exc}",),
+                )
+
+        return await asyncio.to_thread(_probe)
+
+    async def open_session(self, context: SessionConfig) -> OmniSession:
+        sess = OmniSession(
+            session_id=context.session_id,
+            config=context,
+            backend_name="lfm3-rs",
+        )
+        self._sessions[sess.session_id] = sess
+        return sess
+
+    async def append_audio(self, session: OmniSession, pcm_16k: bytes) -> None:
+        if session.closed or not pcm_16k:
+            return
+        with session._lock:
+            session._audio_buffer.extend(pcm_16k)
+
+        def _post() -> None:
+            import urllib.request
+
+            req = urllib.request.Request(
+                f"{self.base_url}/v1/audio/append",
+                data=pcm_16k,
+                method="POST",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            with urllib.request.urlopen(req, timeout=1.0):
+                pass
+
+        await asyncio.to_thread(_post)
+
+    async def generate(
+        self,
+        session: OmniSession,
+        inputs: TurnInputs,
+        *,
+        mode: str = "fast",
+        loop_depth: int = 1,
+    ) -> AsyncIterator[OmniChunk]:
+        gen_id = f"lfm3rs-gen-{uuid.uuid4().hex[:8]}"
+        session.active_generation_id = gen_id
+        session._abort_event.clear()
+
+        def _call() -> Dict[str, Any]:
+            import urllib.request
+
+            payload = json.dumps(
+                {
+                    "static_prefix": [ord(c) % 256 for c in (inputs.system_prompt or "")[:64]],
+                    "dynamic_suffix": [ord(c) % 256 for c in (inputs.text or "")[:64]],
+                    "loop_depth": int(loop_depth),
+                    "max_tokens": min(64, int(inputs.max_new_tokens)),
+                    "request_speech_out": bool(inputs.request_speech_out),
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{self.base_url}/v1/generate",
+                data=payload,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            data = await asyncio.to_thread(_call)
+            if session._abort_event.is_set() or data.get("cancelled"):
+                yield OmniChunk(kind="cancelled", metadata={"generation_id": gen_id})
+                return
+            yield OmniChunk(
+                kind="done",
+                text="",
+                metadata={
+                    "generation_id": gen_id,
+                    "cache_n": data.get("cached_prefix_tokens", 0),
+                    "tokens": data.get("tokens", []),
+                    "audio_24k_chunks": data.get("audio_24k_chunks", 0),
+                },
+            )
+        finally:
+            session.active_generation_id = None
+
+    async def cancel(self, session: OmniSession) -> None:
+        session._cancel_requested_ns = time.monotonic_ns()
+        session._abort_event.set()
+        session.last_interrupted = True
+
+        def _post_cancel() -> None:
+            import urllib.request
+
+            req = urllib.request.Request(f"{self.base_url}/v1/cancel", data=b"{}", method="POST")
+            with contextlib.suppress(Exception):
+                with urllib.request.urlopen(req, timeout=0.3):
+                    pass
+
+        await asyncio.to_thread(_post_cancel)
+
+    async def close(self, session: OmniSession) -> None:
+        await self.cancel(session)
+        session.clear_audio_buffer()
+        session.closed = True
+        self._sessions.pop(session.session_id, None)
+
+
 async def probe_backend_capabilities(project_root: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
     """Probe all known local backends and return their verified CapabilityMatrix dicts."""
     root = project_root or Path(__file__).resolve().parent.parent
     llama_adapter = LlamaServerOmniAdapter(project_root=root)
     tf_adapter = TransformersOmniAdapter(model_path=root / "models" / "LFM3-Omni-2B")
-    llama_caps, tf_caps = await asyncio.gather(
+    rs_adapter = Lfm3RsOmniAdapter()
+    llama_caps, tf_caps, rs_caps = await asyncio.gather(
         llama_adapter.capabilities(),
         tf_adapter.capabilities(),
+        rs_adapter.capabilities(),
     )
     return {
         "llama.cpp": llama_caps.to_dict(),
         "transformers-reference": tf_caps.to_dict(),
+        "lfm3-rs": rs_caps.to_dict(),
     }

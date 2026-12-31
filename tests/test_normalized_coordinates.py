@@ -57,10 +57,14 @@ def test_tool_schemas_and_prompt_specify_normalized_0_1000() -> None:
     reg_friday = ToolRegistry(profile="friday_mode")
     assert "0-1000" in reg_friday.get("click").parameters["properties"]["x"]["description"]
     assert "0-1000" in reg_friday.get("click").parameters["properties"]["y"]["description"]
+    assert "0-1000" in reg_friday.get("drag").parameters["properties"]["from_x"]["description"]
+    assert "0-1000" in reg_friday.get("drag").parameters["properties"]["from_y"]["description"]
     assert "0-1000" in reg_friday.get("drag").parameters["properties"]["to_x"]["description"]
     assert "0-1000" in reg_friday.get("drag").parameters["properties"]["to_y"]["description"]
-    assert "0-1000" in reg_friday.get("highlight").parameters["properties"]["x"]["description"]
-    assert "0-1000" in reg_friday.get("highlight").parameters["properties"]["y"]["description"]
+    assert "0-1000" in reg_friday.get("inspect_region").parameters["properties"]["x"]["description"]
+    assert "0-1000" in reg_friday.get("inspect_region").parameters["properties"]["y"]["description"]
+    assert "0-1000" in reg_friday.get("move_mouse").parameters["properties"]["x"]["description"]
+    assert "0-1000" in reg_friday.get("move_mouse").parameters["properties"]["y"]["description"]
     reg_core = ToolRegistry(profile="core")
     for tool in ("click", "double_click", "right_click"):
         props = reg_core.get(tool).parameters["properties"]
